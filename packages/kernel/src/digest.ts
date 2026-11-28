@@ -2,7 +2,7 @@
 //   - the class A decisions that wait for the owner (all of them, also the old ones), and the answered ones;
 //   - the class B decisions (the work continued; the owner did not confirm them);
 //   - the results whose pass rule changed, the runs with a pass rule that did not complete, and the checks that failed;
-//   - the checks that are recorded as not run.
+//   - the checks that are recorded as not run, and the reported rows (not scored) of a check that have no value.
 // It reads the records only (simra/decisions, simra/experiments, simra/checks). It runs no tool and writes nothing.
 // A list is cut after a few entries; its count is never cut.
 
@@ -46,6 +46,13 @@ export interface DigestNotRun {
 	not_selected: number;
 	/** A check: the rows whose experiment completed without a value for the row (not measured). They are not in count. */
 	not_measured: number;
+	/**
+	 * A check: the reported rows (measured for the reader, not scored) that are not run or not measured. They are not
+	 * in count and not in not_measured, and they do not change the status of the check.
+	 */
+	reported: number;
+	/** Of reported: the rows that the check did not select. */
+	reported_not_selected: number;
 	items: string[];
 }
 
@@ -180,7 +187,7 @@ export function buildDigest(root: string, since: Date, now = new Date()): Digest
 		}
 		if (result.status !== "completed") digest.not_completed[result.status] = (digest.not_completed[result.status] ?? 0) + 1;
 		const items = notRunItems(result);
-		if (items.length) digest.not_run.push({ where: `run ${id} ${kind}`, count: items.length, not_selected: 0, not_measured: 0, items });
+		if (items.length) digest.not_run.push({ where: `run ${id} ${kind}`, count: items.length, not_selected: 0, not_measured: 0, reported: 0, reported_not_selected: 0, items });
 	}
 	for (const v of scan.verdicts) {
 		if (!within(v.created_at, since)) continue;
@@ -189,16 +196,26 @@ export function buildDigest(root: string, since: Date, now = new Date()): Digest
 		if (v.status === "fail") digest.pass_rule.failed.push({ id: v.id, kind: "check", status: "fail", text: `${c.fail} row${c.fail === 1 ? "" : "s"} fail of ${v.rows.length}` });
 		const rows = v.rows.filter((r) => r.status === "not_run");
 		const unmeasured = v.rows.filter((r) => r.status === "not_measured");
-		if (rows.length || unmeasured.length) {
+		// A reported row is not scored, so it is not in the counts of the verdict. A reported row without a value is
+		// still a value that the reader was to get and did not get: it is named, with the words "reported, not scored".
+		const reported = (Array.isArray(v.reported) ? v.reported : []).filter((r) => r.status === "not_run" || r.status === "not_measured");
+		if (rows.length || unmeasured.length || reported.length) {
 			// A gate row gives the reason of its row after its own words ("no result at the required corner ss: not selected in this check").
 			const named = rows.filter((r) => !(r.reason === NOT_SELECTED || r.reason?.endsWith(`: ${NOT_SELECTED}`)));
+			const reportedNamed = reported.filter((r) => r.reason !== NOT_SELECTED);
 			const name = (r: (typeof rows)[number]) => `${r.requirement}${r.condition === null ? "" : ` @ ${r.condition}`}`;
 			digest.not_run.push({
 				where: `check ${v.id}`,
 				count: rows.length,
 				not_selected: rows.length - named.length,
 				not_measured: unmeasured.length,
-				items: [...named.map((r) => `${name(r)}${r.reason ? `: ${r.reason}` : ""}`), ...unmeasured.map((r) => `${name(r)}: not measured${r.reason ? `: ${r.reason}` : ""}`)],
+				reported: reported.length,
+				reported_not_selected: reported.length - reportedNamed.length,
+				items: [
+					...named.map((r) => `${name(r)}${r.reason ? `: ${r.reason}` : ""}`),
+					...unmeasured.map((r) => `${name(r)}: not measured${r.reason ? `: ${r.reason}` : ""}`),
+					...reportedNamed.map((r) => `${name(r)}: reported, not scored (${r.reported_reason}): ${r.status === "not_measured" ? "not measured" : "not run"}${r.reason ? `: ${r.reason}` : ""}`),
+				],
 			});
 		}
 	}
@@ -276,13 +293,14 @@ export function formatDigest(d: Digest, max = 5): string {
 	const total = d.not_run.reduce((n, x) => n + x.count, 0);
 	const unmeasured = d.not_run.reduce((n, x) => n + x.not_measured, 0);
 	const records = d.not_run.filter((x) => x.count > 0).length;
-	lines.push("", `NOT RUN: ${total} item${total === 1 ? "" : "s"} in ${records} record${records === 1 ? "" : "s"}${unmeasured ? `; NOT MEASURED: ${unmeasured} row${unmeasured === 1 ? "" : "s"}` : ""}`);
+	const reported = d.not_run.reduce((n, x) => n + (x.reported ?? 0), 0);
+	lines.push("", `NOT RUN: ${total} item${total === 1 ? "" : "s"} in ${records} record${records === 1 ? "" : "s"}${unmeasured ? `; NOT MEASURED: ${unmeasured} row${unmeasured === 1 ? "" : "s"}` : ""}${reported ? `; REPORTED WITHOUT A VALUE: ${reported} row${reported === 1 ? "" : "s"} (not scored)` : ""}`);
 	lines.push(
 		...some(
 			d.not_run,
 			max,
 			(x) => [
-				`  ${x.where}: ${x.count} not run${x.not_selected ? ` (${x.not_selected} not selected)` : ""}${x.not_measured ? `, ${x.not_measured} not measured` : ""}`,
+				`  ${x.where}: ${x.count} not run${x.not_selected ? ` (${x.not_selected} not selected)` : ""}${x.not_measured ? `, ${x.not_measured} not measured` : ""}${x.reported ? `, ${x.reported} reported without a value${x.reported_not_selected ? ` (${x.reported_not_selected} not selected)` : ""}` : ""}`,
 				...x.items.slice(0, 3).map((i) => `    ${cut(i, 130)}`),
 				...(x.items.length > 3 ? [`    ... ${x.items.length - 3} more`] : []),
 			],

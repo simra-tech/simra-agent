@@ -835,7 +835,10 @@ NOT RUN: 4 items in 2 records
 - `NOT RUN`: the rows of a check with the status `not_run`, and the runs whose record says "not run" (a measurement,
   an item of a pack check, a report line or a diagnostic). Two lines with the same check name are one item; two
   checks are two items. The rows of a check with the status `not_measured` are named with the words "not measured",
-  and the heading has their count (`NOT MEASURED`).
+  and the heading has their count (`NOT MEASURED`). A [reported row](#reported-rows) that is `not_run` or
+  `not_measured` is named with the words "reported, not scored" and the reason of the report; the heading has the
+  count (`REPORTED WITHOUT A VALUE`). Such a row does not change the status of its check, and it is not in the two
+  other counts. In the record of `--json`, the fields are `reported` and `reported_not_selected`.
 - Each list shows 5 entries and the number of the others. A count is never cut. A decision file that cannot be read is
   named.
 

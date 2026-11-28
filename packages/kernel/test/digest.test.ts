@@ -179,3 +179,41 @@ test("the digest gives the full name of who answered, names a class C decision t
 	assert.throws(() => parseSince("999999999999999d"), /since "999999999999999d": give an ISO date or time/);
 	assert.throws(() => parseSince("2026-13-45"), /since "2026-13-45": give an ISO date or time/);
 });
+
+test("NOT RUN: a reported row without a value is named as reported, and the check stays a pass", async (t) => {
+	// The gain is scored at tt and reported at ff and at ss. The bench gives no value at ff.
+	const file = (ff: number | null) => ({
+		schema: "simra.requirements/0",
+		conditions: { tt: { inputs: { values: { gain_db: 62 } } }, ff: { inputs: { values: { gain_db: ff } } }, ss: { inputs: { values: { gain_db: 55 } } } },
+		experiments: { ac: { adapter: "fake", operation: "run", inputs: { mode: "values", units: { gain_db: "dB" } } } },
+		requirements: [{ id: "gain", experiment: "ac", measurement: "gain_db", unit: "dB", op: ">=", limit: 58, conditions: ["tt"], reported: { conditions: ["ff", "ss"], reason: "for information" } }],
+	});
+	const root = designRoot(t, file(null));
+	const { verdict } = await runCheck({ root });
+	assert.equal(verdict.status, "pass", "a reported row is not scored");
+	assert.deepEqual(verdict.counts, { pass: 1, fail: 0, not_measured: 0, not_run: 0 });
+	assert.deepEqual(verdict.reported?.map((r) => [r.condition, r.status]), [["ff", "not_measured"], ["ss", "fail"]]);
+	const digest = buildDigest(root, hourAgo());
+	assert.deepEqual(digest.not_run.map((x) => [x.where, x.count, x.not_measured, x.reported, x.reported_not_selected]), [[`check ${verdict.id}`, 0, 0, 1, 0]]);
+	assert.equal(digest.not_run[0].items.length, 1);
+	assert.match(digest.not_run[0].items[0], /^gain @ ff: reported, not scored \(for information\): not measured: experiment \S+ gave no value for gain_db$/);
+	const text = formatDigest(digest);
+	assert.match(text, /^NOT RUN: 0 items in 0 records; REPORTED WITHOUT A VALUE: 1 row \(not scored\)$/m);
+	assert.match(text, new RegExp(`^  check ${verdict.id}: 0 not run, 1 reported without a value$`, "m"));
+	assert.match(text, /^ {4}gain @ ff: reported, not scored \(for information\): not measured: /m);
+	assert.doesNotMatch(text, /FAILED check/, "the check is not among the failed checks");
+
+	// A reported row that the check did not select is counted, as a row that is not selected.
+	const part = await runCheck({ root, conditions: ["tt"] });
+	const second = buildDigest(root, hourAgo()).not_run.find((x) => x.where === `check ${part.verdict.id}`);
+	assert.deepEqual([second?.count, second?.reported, second?.reported_not_selected, second?.items], [0, 2, 2, []]);
+	assert.match(formatDigest(buildDigest(root, hourAgo())), new RegExp(`^  check ${part.verdict.id}: 0 not run, 2 reported without a value \\(2 not selected\\)$`, "m"));
+
+	// Control: every reported row has a value. The digest has nothing to name (a reported fail is in the summary of the check).
+	const whole = designRoot(t, file(64));
+	const { verdict: complete } = await runCheck({ root: whole });
+	assert.equal(complete.status, "pass");
+	const quiet = buildDigest(whole, hourAgo());
+	assert.deepEqual(quiet.not_run, []);
+	assert.match(formatDigest(quiet), /^NOT RUN: 0 items in 0 records$/m);
+});
