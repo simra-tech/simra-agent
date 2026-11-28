@@ -11,7 +11,12 @@ NUMBER = r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
 LIB_LOAD = re.compile(r"Reading (?:timing|cell) library for the '([^']+)' corner at '([^']+)'")
 ENDPOINTS = re.compile(r"Found (\d+) endpoints with (hold|setup) violations")
 INSERTED = re.compile(r"Inserted (\d+) (hold )?buffers")
-CORNER_NAME = re.compile(r"^(?P<rc>[a-z]+)_(?P<process>[a-z]+)_(?P<v>\d+)p(?P<vf>\d+)V_(?P<m>m?)(?P<t>\d+)C$")
+# The words of a corner name (between '_' signs) that state a condition. The reader knows the forms of the words,
+# not the names of a PDK. A voltage: digits, a decimal mark (p, v or a point) and digits, with or without V at the
+# end (1p08V, 1v60, 1P8), or a number with V (5V). A temperature: digits with C at the end, with m, n or a minus
+# sign in front for a value below zero (125C, 025C, m40C, n40C). Capital and small letters are the same.
+VOLTAGE_WORD = re.compile(r"^(\d+)(?:[pv.](\d+)v?|v)$", re.I)
+TEMPERATURE_WORD = re.compile(r"^([mn-]?)(\d+)(?:[p.](\d+))?c$", re.I)
 
 
 def read_text(path):
@@ -210,15 +215,33 @@ def library_loads(text):
     return seen
 
 
+OPERATING_CONDITIONS = re.compile(r"\s*operating_conditions\s*\(\s*\"?([^\")]*?)\"?\s*\)\s*\{(.*)$")
+
+
 def liberty_conditions(path, limit=400):
-    """The header of a Liberty file: {library, process, voltage, temperature, operating_conditions}. It reads the
-    first lines only (the header is before the first cell)."""
-    out = {"library": None, "process": None, "voltage": None, "temperature": None, "operating_conditions": None}
+    """The header of a Liberty file: {library, process, voltage, temperature, operating_conditions, conditions}.
+    process, voltage and temperature are the nom_process, nom_voltage and nom_temperature lines.
+    operating_conditions is the name in the default_operating_conditions line; conditions is the group of that
+    name, {name, process, voltage, temperature}, or None when the header has no such group. A header can state its
+    conditions in both places. It reads the first lines only (the header is before the first cell)."""
+    out = {"library": None, "process": None, "voltage": None, "temperature": None, "operating_conditions": None, "conditions": None}
+    groups, group = {}, None
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rt", errors="replace") as f:
         for number, line in enumerate(f):
             if number >= limit or re.match(r"\s*cell\s*\(", line):
                 break
+            m = OPERATING_CONDITIONS.match(line)
+            if m:
+                group, line = groups.setdefault(m.group(1), {"name": m.group(1), "process": None, "voltage": None, "temperature": None}), m.group(2)
+            if group is not None:
+                for name in ("process", "voltage", "temperature"):
+                    m = re.search(r"(?:^|[\s;{])" + name + r"\s*:\s*(" + NUMBER + r")", line)
+                    if m:
+                        group[name] = float(m.group(1))
+                if "}" in line:
+                    group = None
+                continue
             m = re.match(r"\s*library\s*\(\s*\"?([^\")\s]+)", line)
             if m and out["library"] is None:
                 out["library"] = m.group(1)
@@ -226,9 +249,10 @@ def liberty_conditions(path, limit=400):
                 m = re.match(r"\s*" + key + r"\s*:\s*(" + NUMBER + r")", line)
                 if m:
                     out[name] = float(m.group(1))
-            m = re.match(r"\s*default_operating_conditions\s*:\s*\"?([^\";\s]+)", line)
+            m = re.match(r"\s*default_operating_conditions\s*:\s*\"?([^\";]*[^\";\s])", line)
             if m:
                 out["operating_conditions"] = m.group(1)
+    out["conditions"] = groups.get(out["operating_conditions"])
     return out
 
 
@@ -250,29 +274,80 @@ def liberty_time_unit(path, limit=400):
     return None
 
 
+def _corner_words(corner):
+    """The voltage words and the temperature words of a corner name, and the other words:
+    ([(word, volts)], [(word, degrees)], [word])."""
+    voltages, temperatures, others = [], [], []
+    for word in str(corner).split("_"):
+        v, t = VOLTAGE_WORD.match(word), TEMPERATURE_WORD.match(word)
+        if v:
+            voltages.append((word, float("{}.{}".format(v.group(1), v.group(2) or "0"))))
+        elif t:
+            temperatures.append((word, float("{}.{}".format(t.group(2), t.group(3) or "0")) * (-1 if t.group(1) else 1)))
+        elif word:
+            others.append(word)
+    return voltages, temperatures, others
+
+
 def corner_conditions(corner):
-    """The conditions that a corner name of the form nom_slow_1p08V_125C states: {process, voltage, temperature},
-    or None when the name has another form."""
-    m = CORNER_NAME.match(corner)
-    if not m:
+    """The conditions that a corner name states: {process, voltage, temperature}, or None when the name states
+    neither a voltage nor a temperature in a form that the reader knows. The forms are those of VOLTAGE_WORD and
+    TEMPERATURE_WORD, in any order: nom_slow_1p08V_125C, nom_ss_100C_1v60, min_ff_n40C_1v95. A value is None when
+    the name has no word for it, or more than one (the reader does not choose). process: the last other word of the
+    name (slow, ss), as it is written."""
+    voltages, temperatures, others = _corner_words(corner)
+    voltage = voltages[0][1] if len(voltages) == 1 else None
+    temperature = temperatures[0][1] if len(temperatures) == 1 else None
+    if voltage is None and temperature is None:
         return None
-    temperature = float(m.group("t")) * (-1 if m.group("m") else 1)
-    return {"process": m.group("process"), "voltage": float("{}.{}".format(m.group("v"), m.group("vf"))),
-            "temperature": temperature}
+    return {"process": others[-1] if others else None, "voltage": voltage, "temperature": temperature}
+
+
+def label_check(corner, header, v_tol=0.011, t_tol=0.6):
+    """The conditions in a corner name against the header of the library that the corner loads:
+    {status, differences, not_checked}. header: the result of liberty_conditions. A header can state a condition in
+    two places: the nom_voltage (nom_temperature) line, and the group of its default operating conditions.
+    status: "mismatch" when a condition of the header differs from the name in each place that states it
+    (differences: one text for each condition), else "not checked" when the voltage or the temperature was not
+    compared (not_checked: one text for each, with the reason: the name does not state it in a known form, the
+    header does not have it, or the two places of the header do not agree with each other), else "match".
+    A name that the reader cannot read is never a match."""
+    voltages, temperatures, _ = _corner_words(corner)
+    group = header.get("conditions") or {}
+    differences, not_checked = [], []
+    for what, unit, words, tolerance in (("voltage", "V", voltages, v_tol), ("temperature", "C", temperatures, t_tol)):
+        stated = [(place, value) for place, value in (("nom_" + what, header.get(what)), (
+            "operating_conditions {}".format(group.get("name")), group.get(what))) if value is not None]
+        if len(words) != 1:
+            not_checked.append("the corner name {} {} (the reader knows forms such as {})".format(
+                corner, "states no {}".format(what) if not words else "has {} {} words ({})".format(
+                    len(words), what, ", ".join(word for word, _ in words)),
+                "1p08V, 1v60 and 1P8" if what == "voltage" else "125C, 025C, m40C and n40C"))
+            continue
+        named = words[0][1]
+        differ = [(place, value) for place, value in stated if abs(value - named) > tolerance]
+        if not stated:
+            not_checked.append("the header of the library has no nom_{} line and no group of default operating conditions "
+                               "before its first cell".format(what))
+        elif not differ:
+            continue
+        elif len(differ) < len(stated):
+            not_checked.append("the header of the library states two {}s: {} (the corner name says {:g} {})".format(
+                what, " and ".join("{:g} {} ({})".format(value, unit, place) for place, value in stated), named, unit))
+        elif len({value for _, value in differ}) == 1:
+            differences.append("{} {:g} {} (the corner name says {:g} {})".format(what, differ[0][1], unit, named, unit))
+        else:
+            differences.append("{} {} (the corner name says {:g} {})".format(
+                what, " and ".join("{:g} {} ({})".format(value, unit, place) for place, value in differ), named, unit))
+    status = "mismatch" if differences else ("not checked" if not_checked else "match")
+    return {"status": status, "differences": differences, "not_checked": not_checked}
 
 
 def label_mismatch(corner, header, v_tol=0.011, t_tol=0.6):
     """The differences between the conditions in a corner name and the header of the library that the corner loads:
-    a list of texts, empty when they agree or when the name or the header gives no conditions."""
-    stated = corner_conditions(corner)
-    if not stated:
-        return []
-    out = []
-    if header.get("voltage") is not None and abs(header["voltage"] - stated["voltage"]) > v_tol:
-        out.append("voltage {:g} V (the corner name says {:g} V)".format(header["voltage"], stated["voltage"]))
-    if header.get("temperature") is not None and abs(header["temperature"] - stated["temperature"]) > t_tol:
-        out.append("temperature {:g} C (the corner name says {:g} C)".format(header["temperature"], stated["temperature"]))
-    return out
+    a list of texts (the differences of label_check). An empty list is not a pass: it is also the result for a
+    name or a header without conditions. Use label_check to tell 'match' from 'not checked'."""
+    return label_check(corner, header, v_tol, t_tol)["differences"]
 
 
 # ------------------------------------------------------------------ timing reports

@@ -5,11 +5,15 @@ Usage: openroad_adapter.py <request.json>
 
 Operation "parse". Inputs:
   log       a log of OpenROAD (a flow step log, or the output of a script), relative to the design root; .gz is read
-  liberty   optional; a list of Liberty files: the report gives the library name and the nominal conditions of each
+  liberty   optional; a list of Liberty files: the report gives the library name and the nominal conditions of each,
+            and each library that the log loaded for a corner is compared with the conditions in the corner name
 It reads the files and runs no tool. Measurements: errors, warnings (message counts); for each repair table n
 (repair_timing, repair_design; n counts from 1): repair<n>_rows, repair<n>_wns_ns, repair<n>_tns_ns,
 repair<n>_buffers of its last row; route_usage_pct, route_overflow, route_wirelength_um when the log has a
-congestion report of global_route (the usage is over all routing resources of the die). Diagnostics: one error for
+congestion report of global_route (the usage is over all routing resources of the die); corner_label_check when
+the log names the library of a corner (1 when each loaded library agrees with its corner name; failed with the
+reason "mismatch"; missing with the reason "not checked" when a name or a header cannot be read or the library is
+not an input: never a pass). Diagnostics: one warning for each library that differs or was not checked; one error for
 each error message code; one warning for each repair table that did not close and shows a known pattern
 (the maximum buffer count, one pass for each end point, a constant worst slack), or that closed with a
 margin-only message. The report has one line for each table, message code and loaded library.
@@ -118,12 +122,14 @@ def parse(request):
         if message["severity"] in ("error", "critical"):
             diagnostics.append({"severity": "error", "message": "[{}] {}".format(message["code"], message["text"]),
                                 "source": "{}:{}".format(shown, message["line"])})
-    for entry in orlog.library_loads(text):
+    loads = orlog.library_loads(text)
+    for entry in loads:
         report.append("library of corner {}: {}".format(entry["corner"], entry["path"]))
     with open(path, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
     files = [{"path": shown, "sha256": digest, "bytes": os.path.getsize(path), "role": "log"}]
     complete = True
+    headers = {}
     for lib in inputs.get("liberty") or []:
         lib_path = lib if os.path.isabs(lib) else os.path.join(root, lib)
         if not os.path.isfile(lib_path):
@@ -131,11 +137,61 @@ def parse(request):
             diagnostics.append({"severity": "warning", "message": "the Liberty file {} is not there".format(lib), "source": "adapter"})
             continue
         header = orlog.liberty_conditions(lib_path)
+        headers[library_file_name(lib_path)] = header
+        files.append(hashed(lib_path, display(lib_path, root), "liberty")["files"][0])
         report.append("liberty {}: library {} voltage {} V temperature {} C process {}".format(
             lib, header["library"], header["voltage"], header["temperature"], header["process"]))
+    if loads:
+        label = corner_labels(loads, headers)
+        measurements["corner_label_check"] = label["measurement"] or measured(1, "", shown)
+        report += label["report"]
+        diagnostics += [{"severity": "warning", "message": message, "source": shown} for message in label["warnings"]]
     return {"contract": CONTRACT, "status": "completed", "tool": {"name": "openroad", "version": None},
             "input_files": {"complete": complete, "files": files}, "outputs": [], "measurements": measurements,
             "diagnostics": diagnostics, "report": report}
+
+
+def library_file_name(path):
+    """The file name of a Liberty file without .gz: a log can name a .lib file that the kit has as .lib.gz."""
+    name = os.path.basename(path)
+    return name[:-3] if name.endswith(".gz") else name
+
+
+def corner_labels(loads, headers):
+    """The check of each library that the log loaded for a corner against the conditions in the corner name:
+    {measurement, report, warnings}. headers: the header of each input Liberty file, by file name. measurement:
+    None when each library agrees with its corner name; failed with the reason 'mismatch' when one differs; else
+    missing with the reason 'not checked' (a name that the reader cannot read, a header without the conditions,
+    a library that is not an input). A check that was not made is never a pass."""
+    report, warnings, wrong, unchecked = [], [], [], []
+    for entry in loads:
+        name = library_file_name(entry["path"])
+        if name not in headers:
+            why = "the Liberty file {} is not an input (give it in liberty)".format(name)
+            unchecked.append("corner {}: {}".format(entry["corner"], why))
+            report.append("corner label {} with {}: not checked ({})".format(entry["corner"], name, why))
+            continue
+        check = orlog.label_check(entry["corner"], headers[name])
+        if check["status"] == "mismatch":
+            wrong.append("corner {} with {}: {}".format(entry["corner"], name, "; ".join(check["differences"])))
+            warnings.append(("corner {} loaded {}, and the header of this file (library {}) gives {}. The numbers of this "
+                             "corner are numbers at the conditions of the file, not of the corner name.").format(
+                                 entry["corner"], entry["path"], headers[name].get("library"), " and ".join(check["differences"])))
+        elif check["status"] == "not checked":
+            why = "; ".join(check["not_checked"])
+            unchecked.append("corner {}: {}".format(entry["corner"], why))
+            warnings.append(("the conditions of corner {} were not checked against the library {}: {}. This is not a "
+                             "pass: compare the header of the file with the conditions of the corner.").format(
+                                 entry["corner"], name, why))
+        report.append("corner label {} with {}: {}".format(entry["corner"], name, check["status"] + (
+            " ({})".format("; ".join(check["differences"] or check["not_checked"])) if check["status"] != "match" else "")))
+    measurement = None
+    if wrong:
+        measurement = not_measured("failed", "", "mismatch: " + "; ".join(wrong) + (
+            ". Not checked: " + "; ".join(unchecked) if unchecked else ""))
+    elif unchecked:
+        measurement = not_measured("missing", "", "not checked: " + "; ".join(unchecked))
+    return {"measurement": measurement, "report": report, "warnings": warnings}
 
 
 def input_file(request, key, what):

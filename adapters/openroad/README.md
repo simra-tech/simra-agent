@@ -14,6 +14,30 @@ no tool. It has three operations:
   | `worst_slack_constant` | the worst slack does not change in the last third of the rows, or more |
   | `margin_only` | no negative slack is left; the message "unable to repair ... within margin" is about the margin |
 
+  With the input `liberty`, `parse` compares each library that the log loaded for a corner (the line
+  `Reading timing library for the '<corner>' corner at '<file>'`) with the conditions in the corner name. The
+  measurement `corner_label_check` is there when the log has such a line. It has one of three results:
+
+  | Result | When | Measurement |
+  | --- | --- | --- |
+  | `match` | the voltage and the temperature of each loaded library agree with its corner name | `corner_label_check` is 1 |
+  | `mismatch` | the header of a library states another voltage or temperature than the corner name | failed, with the reason `mismatch`; one warning for each library |
+  | `not checked` | the reader cannot read the corner name, the header has no conditions or states two that differ, or the library is not in `liberty` | missing, with the reason `not checked`; one warning for each library that is in `liberty` |
+
+  Rules of the label check:
+
+  1. A corner name states its conditions as words between `_` signs, in any order. A voltage is digits, a decimal
+     mark (`p`, `v` or a point) and digits, with or without `V` at the end (`1p08V`, `1v60`, `1P8`). A temperature is
+     digits with `C` at the end, with `m`, `n` or a minus sign for a value below zero (`125C`, `025C`, `m40C`,
+     `n40C`). The reader has no list of PDK names: `nom_slow_1p08V_125C`, `nom_ss_100C_1v60` and `min_ff_n40C_1v95`
+     are read with the same rule.
+  2. A name with no such word, or with two words of one kind, is `not checked`. It is never a match.
+  3. The header of a Liberty file states its conditions in the `nom_voltage` and `nom_temperature` lines, in the
+     group of its default operating conditions, or in both. When the two places differ and one of them agrees with
+     the corner name, the result is `not checked`. When each place differs from the name, it is a `mismatch`.
+  4. A library is found in `liberty` by its file name (a log can name `x.lib` for a file `x.lib.gz`). The files of
+     `liberty` are in `input_files` with the role `liberty`.
+
 - `timing`: the log of a timing step in (OpenSTA, or OpenROAD with `report_checks`, `report_wns`, `report_tns`,
   `report_worst_slack`, `report_check_types`). It gives one of three verdicts:
 
@@ -64,8 +88,8 @@ no tool. It has three operations:
   `extract_parasitics -lef_res` and a technology LEF without `RESISTANCE` values.
 
 The inputs and measurements are in [adapter.json](adapter.json). `openroad_log.py` has the readers; the librelane
-adapter uses them too. It also reads the header of a Liberty file (library name, nominal voltage and temperature)
-and compares it with the conditions in a corner name such as `nom_slow_1p08V_125C`.
+adapter uses them too. `label_check` gives the three results of the label check for one corner name and one header;
+`label_mismatch` gives only the differences, so an empty list from it is not a pass.
 
 The adapter has no PDK facts. It needs only the Python standard library (Python 3.6 or later).
 

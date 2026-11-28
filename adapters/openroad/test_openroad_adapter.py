@@ -74,11 +74,109 @@ class OtherReaders(unittest.TestCase):
         self.assertEqual(orlog.corner_conditions("nom_fast_1p32V_m40C")["temperature"], -40)
 
 
+def liberty_header(path, name, voltage, temperature):
+    """A test header, not a PDK file: the nominal conditions of a library."""
+    with open(path, "w") as f:
+        f.write("library ({}) {{\n  nom_process : 1;\n  nom_temperature : {};\n  nom_voltage : {};\n  cell (demo_inv_1) {{\n  }}\n}}\n".format(
+            name, temperature, voltage))
+
+
+class CornerLabels(unittest.TestCase):
+    """The conditions that a corner name states, against the header of the library that the corner loads."""
+
+    def test_corner_names_of_more_than_one_convention(self):
+        # The voltage first with 'p' and 'V', or the temperature first with 'v'; 'm' or 'n' for a value below zero;
+        # a voltage without 'V' at the end; capital or small letters.
+        for name, voltage, temperature in (("nom_slow_1p08V_125C", 1.08, 125), ("nom_fast_1p32V_m40C", 1.32, -40),
+                                           ("nom_ss_100C_1v60", 1.6, 100), ("max_tt_025C_1v80", 1.8, 25),
+                                           ("min_ff_n40C_1v95", 1.95, -40), ("nom_tt_025C_5v00", 5.0, 25),
+                                           ("nom_TT_1P8_25C", 1.8, 25), ("ss_1p08v_125c", 1.08, 125)):
+            stated = orlog.corner_conditions(name)
+            self.assertIsNotNone(stated, name)
+            self.assertAlmostEqual(stated["voltage"], voltage, msg=name)
+            self.assertAlmostEqual(stated["temperature"], temperature, msg=name)
+        self.assertEqual(orlog.corner_conditions("nom_ss_100C_1v60")["process"], "ss")
+        self.assertEqual(orlog.corner_conditions("nom_slow_1p08V_125C")["process"], "slow")
+        self.assertIsNone(orlog.corner_conditions("my_corner"))
+
+    def test_a_typical_library_under_a_slow_label_is_a_mismatch(self):
+        with tempfile.TemporaryDirectory() as work:
+            typical, slow = os.path.join(work, "typical.lib"), os.path.join(work, "slow.lib")
+            liberty_header(typical, "demo__tt_025C_1v80", 1.8, 25)
+            liberty_header(slow, "demo__ss_100C_1v60", "1.6000000000", "100.00000000")
+            check = orlog.label_check("nom_ss_100C_1v60", orlog.liberty_conditions(typical))
+            self.assertEqual(check["status"], "mismatch")
+            self.assertEqual(len(check["differences"]), 2)
+            self.assertIn("1.8 V (the corner name says 1.6 V)", check["differences"][0])
+            self.assertIn("25 C (the corner name says 100 C)", check["differences"][1])
+            # The function that the librelane adapter calls gives the same differences.
+            self.assertEqual(orlog.label_mismatch("nom_ss_100C_1v60", orlog.liberty_conditions(typical)), check["differences"])
+            # Negative control: the slow library under the slow label, and the typical one under the typical label.
+            self.assertEqual(orlog.label_check("nom_ss_100C_1v60", orlog.liberty_conditions(slow)),
+                             {"status": "match", "differences": [], "not_checked": []})
+            self.assertEqual(orlog.label_check("max_tt_025C_1v80", orlog.liberty_conditions(typical))["status"], "match")
+            self.assertEqual(orlog.label_mismatch("min_ff_n40C_1v95", {"voltage": 1.95, "temperature": -40.0}), [])
+
+    def test_a_name_that_the_reader_cannot_read_is_not_checked(self):
+        header = {"voltage": 1.8, "temperature": 25.0}
+        check = orlog.label_check("my_corner", header)
+        self.assertEqual((check["status"], check["differences"]), ("not checked", []))
+        self.assertEqual(len(check["not_checked"]), 2)
+        self.assertIn("my_corner", check["not_checked"][0])
+        # The list of differences stays empty for such a name: 'not checked' is in label_check only.
+        self.assertEqual(orlog.label_mismatch("my_corner", header), [])
+        # Two voltages in one name: the reader does not choose one. The temperature is still compared.
+        two = orlog.label_check("fast_1p32V_3p6V_m40C", {"voltage": 1.32, "temperature": -40.0})
+        self.assertEqual((two["status"], two["differences"]), ("not checked", []))
+        self.assertIn("1p32V, 3p6V", two["not_checked"][0])
+        wrong = orlog.label_check("fast_1p32V_3p6V_m40C", {"voltage": 1.32, "temperature": 25.0})
+        self.assertEqual(wrong["status"], "mismatch")
+        # A header without the nominal conditions.
+        blank = orlog.label_check("nom_ss_100C_1v60", {"voltage": None, "temperature": None})
+        self.assertEqual(blank["status"], "not checked")
+        self.assertIn("no nom_voltage line", blank["not_checked"][0])
+
+    def test_a_header_that_states_its_conditions_in_two_places(self):
+        # A library can have the nom_ lines and a group of default operating conditions. Some public kits have pad
+        # libraries where the two do not agree.
+        text = ("library (\"demo_pad_ff_n40C_1v95\") {{\n\tnom_process : 1.000000;\n\tnom_temperature : {};\n\tnom_voltage : {};\n"
+                "\t operating_conditions (\"ff_1.95_-40\") {{ \n\t\tprocess          : 1.0\t\t;\n\t\ttemperature      : -40\t\t;\n"
+                "\t\tvoltage          : 1.95\t;\n\t\ttree_type        : \"balanced_tree\" ;\n\t}}\n"
+                "\t default_operating_conditions : \"ff_1.95_-40\";\n\tcell (\"demo_pad\") {{\n\t}}\n}}\n")
+        with tempfile.TemporaryDirectory() as work:
+            def header(nom_temperature, nom_voltage):
+                with open(os.path.join(work, "pad.lib"), "w") as f:
+                    f.write(text.format(nom_temperature, nom_voltage))
+                return orlog.liberty_conditions(os.path.join(work, "pad.lib"))
+
+            agree = header("-40.000000", "1.950000")
+            self.assertEqual(agree["conditions"], {"name": "ff_1.95_-40", "process": 1.0, "voltage": 1.95, "temperature": -40.0})
+            self.assertEqual((agree["voltage"], agree["temperature"], agree["operating_conditions"]), (1.95, -40.0, "ff_1.95_-40"))
+            self.assertEqual(orlog.label_check("nom_ff_n40C_1v95", agree)["status"], "match")
+            # The two places differ, and one agrees with the corner name: neither a pass nor a mismatch.
+            split = orlog.label_check("nom_ff_n40C_1v95", header("100.000000", "1.800000"))
+            self.assertEqual((split["status"], split["differences"]), ("not checked", []))
+            self.assertIn("states two voltages: 1.8 V (nom_voltage) and 1.95 V (operating_conditions ff_1.95_-40)", split["not_checked"][0])
+            self.assertEqual(orlog.label_mismatch("nom_ff_n40C_1v95", header("100.000000", "1.800000")), [])
+            # Both places differ from the corner name: a mismatch.
+            wrong = orlog.label_check("nom_ss_100C_1v60", header("-40.000000", "1.950000"))
+            self.assertEqual(wrong["status"], "mismatch")
+            self.assertEqual(wrong["differences"][0], "voltage 1.95 V (the corner name says 1.6 V)")
+            # A header with the group only (no nom_ lines) is compared with the group.
+            with open(os.path.join(work, "group.lib"), "w") as f:
+                f.write("library (demo) {\n  operating_conditions (slow) { process : 1; temperature : 125; voltage : 1.08; }\n"
+                        "  default_operating_conditions : slow;\n  cell (x) {\n  }\n}\n")
+            only = orlog.liberty_conditions(os.path.join(work, "group.lib"))
+            self.assertEqual((only["voltage"], only["conditions"]["voltage"], only["conditions"]["temperature"]), (None, 1.08, 125.0))
+            self.assertEqual(orlog.label_check("nom_slow_1p08V_125C", only)["status"], "match")
+            self.assertEqual(orlog.label_check("nom_typ_1p20V_25C", only)["status"], "mismatch")
+
+
 class ParseOperation(unittest.TestCase):
-    def run_parse(self, inputs):
+    def run_parse(self, inputs, root=FIX):
         with tempfile.TemporaryDirectory() as work:
             request = {"contract": "simra.adapter/0", "experiment": None, "adapter": "openroad", "operation": "parse",
-                       "inputs": inputs, "root": FIX, "work_dir": work, "response_path": os.path.join(work, "response.json")}
+                       "inputs": inputs, "root": root, "work_dir": work, "response_path": os.path.join(work, "response.json")}
             path = os.path.join(work, "request.json")
             with open(path, "w") as f:
                 json.dump(request, f)
@@ -102,6 +200,49 @@ class ParseOperation(unittest.TestCase):
 
     def test_missing_log_fails(self):
         self.assertEqual(self.run_parse({"log": "none.log"})["status"], "failed")
+
+    def test_corner_labels_of_the_loaded_libraries(self):
+        load = "Reading timing library for the '{}' corner at '/pdk/lib/{}'\u2026\n"
+        with tempfile.TemporaryDirectory() as root:
+            liberty_header(os.path.join(root, "demo__tt_025C_1v80.lib"), "demo__tt_025C_1v80", 1.8, 25)
+            liberty_header(os.path.join(root, "demo__ss_100C_1v60.lib"), "demo__ss_100C_1v60", 1.6, 100)
+
+            def parse(text, liberty=None):
+                with open(os.path.join(root, "sta.log"), "w") as f:
+                    f.write(text)
+                return self.run_parse(dict({"log": "sta.log"}, **({"liberty": liberty} if liberty else {})), root=root)
+
+            # The slow corner loaded the typical library.
+            both = ["demo__tt_025C_1v80.lib", "demo__ss_100C_1v60.lib"]
+            wrong = parse(load.format("nom_tt_025C_1v80", "demo__tt_025C_1v80.lib") + load.format("nom_ss_100C_1v60", "demo__tt_025C_1v80.lib"), both)
+            check = wrong["measurements"]["corner_label_check"]
+            self.assertEqual((check["status"], check["value"]), ("failed", None))
+            self.assertTrue(check["reason"].startswith("mismatch: "))
+            warnings = [d["message"] for d in wrong["diagnostics"] if d["severity"] == "warning"]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("nom_ss_100C_1v60", warnings[0])
+            self.assertIn("1.8 V (the corner name says 1.6 V)", warnings[0])
+            self.assertIn("corner label nom_tt_025C_1v80 with demo__tt_025C_1v80.lib: match", wrong["report"])
+            self.assertEqual([f["role"] for f in wrong["input_files"]["files"]], ["log", "liberty", "liberty"])
+            # Negative control: each corner with its library. A log names a .lib file that the kit has as .lib.gz.
+            right = parse(load.format("nom_tt_025C_1v80", "demo__tt_025C_1v80.lib") + load.format("nom_ss_100C_1v60", "demo__ss_100C_1v60.lib.gz"), both)
+            self.assertEqual(right["measurements"]["corner_label_check"]["value"], 1)
+            self.assertEqual(right["diagnostics"], [])
+            # A name that the reader cannot read is 'not checked', with a warning: never a pass.
+            unread = parse(load.format("my_corner", "demo__tt_025C_1v80.lib"), both)
+            check = unread["measurements"]["corner_label_check"]
+            self.assertEqual((check["status"], check["value"]), ("missing", None))
+            self.assertTrue(check["reason"].startswith("not checked: "))
+            self.assertIn("my_corner", check["reason"])
+            self.assertEqual([d["severity"] for d in unread["diagnostics"]], ["warning"])
+            # Without the library as an input the check did not run: the measurement says so.
+            alone = parse(load.format("nom_ss_100C_1v60", "demo__tt_025C_1v80.lib"))
+            check = alone["measurements"]["corner_label_check"]
+            self.assertEqual(check["status"], "missing")
+            self.assertIn("not checked: ", check["reason"])
+            self.assertIn("demo__tt_025C_1v80.lib is not an input", check["reason"])
+            # A log that loads no library has no such check.
+            self.assertNotIn("corner_label_check", parse("[INFO GRT-0001] nothing\n")["measurements"])
 
 
 class TimingCheck(unittest.TestCase):
