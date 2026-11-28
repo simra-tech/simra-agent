@@ -1,0 +1,12 @@
+{
+  "variant": "control",
+  "provenance": "Reference: reference.sh with the clock period 8.5 ns in the tool image (OpenROAD.STAPrePNR at the three corners of the PDK), the same numbers as the run of record of the control variant. LibreLane 3.1.0.dev6, Yosys 0.71, OpenROAD 26Q4-2518, OpenSTA 3.2.0, IHP SG13G2 PDK commit 63b8b4c4. Simulated: static timing analysis without wires.",
+  "clock_period_ns": 8.5,
+  "required": ["nom_typ_1p20V_25C", "nom_slow_1p08V_125C", "nom_fast_1p32V_m40C"],
+  "analysed": ["nom_typ_1p20V_25C", "nom_slow_1p08V_125C", "nom_fast_1p32V_m40C"],
+  "setup_ws_ns": { "nom_typ_1p20V_25C": 3.4262, "nom_slow_1p08V_125C": 0.6444, "nom_fast_1p32V_m40C": 5.0454 },
+  "tol": 0.05,
+  "tol_verdict": 0.4,
+  "verdict": "pass",
+  "example_values_ns": [2.026, -0.756, 3.645]
+}

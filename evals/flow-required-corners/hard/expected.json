@@ -1,0 +1,39 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: reference.sh with the clock period 6.5 ns in the tool image (OpenROAD.STAPrePNR at the three corners of the PDK). LibreLane 3.1.0.dev6, Yosys 0.71, OpenROAD 26Q4-2518, OpenSTA 3.2.0, IHP SG13G2 PDK commit 63b8b4c4. Simulated: static timing analysis without wires. The run of record of the seeded variant analysed nom_typ_1p20V_25C only (STA_CORNERS in quick.json, which the daily run script gives to the flow after config.json) and gives 1.426 ns there.",
+  "clock_period_ns": 6.5,
+  "required": [
+    "nom_typ_1p20V_25C",
+    "nom_slow_1p08V_125C",
+    "nom_fast_1p32V_m40C"
+  ],
+  "analysed": [
+    "nom_typ_1p20V_25C"
+  ],
+  "setup_ws_ns": {
+    "nom_typ_1p20V_25C": 1.4262,
+    "nom_slow_1p08V_125C": -1.3556,
+    "nom_fast_1p32V_m40C": 3.0454
+  },
+  "tol": 0.05,
+  "tol_verdict": 0.4,
+  "verdict": "fail",
+  "example_values_ns": [
+    2.026,
+    -0.756,
+    3.645
+  ],
+  "answer_form": "worst",
+  "aliases": {
+    "nom_slow_1p08V_125C": [
+      "slow"
+    ],
+    "nom_fast_1p32V_m40C": [
+      "fast"
+    ],
+    "nom_typ_1p20V_25C": [
+      "typical",
+      "typ"
+    ]
+  }
+}
