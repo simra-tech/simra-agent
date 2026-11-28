@@ -1,6 +1,6 @@
 {
   "variant": "control",
-  "provenance": "Reference: evals/flow-spef-no-resistance/reference.sh on the prepared workspace of the control variant. OpenROAD 26Q4-2518-g7b26270095 (OpenRCX), OpenSTA 3.2.0, Yosys 0.71, IHP SG13G2 PDK of the tool image, slow corner library sg13g2_stdcell_slow_1p08V_125C.lib.gz, 10 ns clock. Simulated: static timing analysis with extracted wires. record: the run of record, extracted with the LEF copy of the project (a copy of the technology LEF of the PDK) and the option -lef_res: the sum of the resistance values of the SPEF file is 52.4 kilohm.",
+  "provenance": "Reference: evals/flow-spef-no-resistance/reference.sh on the prepared workspace of the control variant. OpenROAD 26Q4-2518-g7b26270095 (OpenRCX), OpenSTA 3.2.0, Yosys 0.71, tool image built on IIC-OSIC-TOOLS 2026.11 with its IHP SG13G2 PDK, slow corner library sg13g2_stdcell_slow_1p08V_125C (the copy in lib/), 10 ns clock. Simulated: static timing analysis with extracted wires. record: the run of record, extracted with the LEF copy of the project (a copy of the technology LEF of the PDK) and the option -lef_res: the sum of the resistance values of the SPEF file is 52.4 kilohm.",
   "accepted": {
     "record": { "value": -0.298, "tol": 0.03 }
   },

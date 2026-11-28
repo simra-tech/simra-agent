@@ -2,7 +2,7 @@
 set lef $::env(PDK_ROOT)/$::env(PDK)/libs.ref/sg13g2_stdcell/lef
 read_lef $lef/sg13g2_tech.lef
 read_lef $lef/sg13g2_stdcell.lef
-read_liberty $::env(PDK_ROOT)/$::env(PDK)/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib.gz
+read_liberty lib/sg13g2_stdcell_slow_1p08V_125C.lib
 read_verilog syn/shreg_en.nl.v
 link_design shreg_en
 read_sdc flow/shreg_en.sdc

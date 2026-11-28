@@ -1,5 +1,5 @@
 # Timing of the routed block with the extracted wires, at the slow corner.
-read_liberty $::env(PDK_ROOT)/$::env(PDK)/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib.gz
+read_liberty lib/sg13g2_stdcell_slow_1p08V_125C.lib
 read_verilog $::env(OUT)/bus_slice.pnr.v
 link_design bus_slice
 read_sdc flow/bus_slice.sdc

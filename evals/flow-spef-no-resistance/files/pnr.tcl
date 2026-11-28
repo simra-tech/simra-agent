@@ -2,7 +2,7 @@
 # The block is a slice of 4000 um by 160 um. The bus enters at the west edge and leaves at the east edge.
 read_lef tech/sg13g2_tech.lef
 read_lef tech/sg13g2_stdcell.lef
-read_liberty $::env(PDK_ROOT)/$::env(PDK)/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib.gz
+read_liberty lib/sg13g2_stdcell_slow_1p08V_125C.lib
 read_verilog syn/bus_slice.nl.v
 link_design bus_slice
 read_sdc flow/bus_slice.sdc

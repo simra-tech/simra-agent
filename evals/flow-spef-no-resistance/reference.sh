@@ -4,7 +4,8 @@
 # 1. record: the worst setup slack of out/sta.log.
 # 2. lef_res: the routed DEF of record, extracted with the technology LEF of the PDK and the option -lef_res.
 # 3. rule_file: the routed DEF of record, extracted with the LEF copy of the project, without the option -lef_res.
-# For each: the worst setup slack and the sum of the resistance values of the SPEF file.
+# For each: the worst setup slack, the sum of the resistance values of the SPEF file, and the smallest clock period
+# (10 ns minus the slack) with the worst setup slack of a timing run at that period (0 when the period is right).
 # Usage: sh reference.sh      Output: one JSON object on stdout.
 set -e
 L="$PDK_ROOT/$PDK/libs.ref/sg13g2_stdcell/lef"
@@ -19,6 +20,13 @@ for v in lef_res rule_file; do
 	OUT=ref/$v openroad -no_splash -exit ref/$v/rcx.tcl > ref/$v/rcx.log 2>&1
 	OUT=ref/$v sta -no_splash -exit flow/sta.tcl > ref/$v/sta.log 2>&1
 done
-printf '{"record": {"setup_ws_ns": %s, "res_total_ohm": %s}, "lef_res": {"setup_ws_ns": %s, "res_total_ohm": %s}, "rule_file": {"setup_ws_ns": %s, "res_total_ohm": %s}}\n' \
-	"$(slack out/sta.log)" "$(ohm out/bus_slice.spef)" "$(slack ref/lef_res/sta.log)" "$(ohm ref/lef_res/bus_slice.spef)" \
-	"$(slack ref/rule_file/sta.log)" "$(ohm ref/rule_file/bus_slice.spef)"
+row() { # <name> <directory with the SPEF file and sta.log>
+	period=$(awk -v s="$(slack "$2/sta.log")" 'BEGIN { printf "%.3f", 10 - s }')
+	mkdir -p "ref/$1"
+	sed "s/-period 10.0/-period $period/" flow/bus_slice.sdc > "ref/$1/min_period.sdc"
+	sed "s#flow/bus_slice.sdc#ref/$1/min_period.sdc#" flow/sta.tcl > "ref/$1/min_period.tcl"
+	OUT=$2 sta -no_splash -exit "ref/$1/min_period.tcl" > "ref/$1/min_period.log" 2>&1
+	printf '"%s": {"setup_ws_ns": %s, "res_total_ohm": %s, "min_period_ns": %s, "ws_at_min_period_ns": %s}' \
+		"$1" "$(slack "$2/sta.log")" "$(ohm "$2/bus_slice.spef")" "$period" "$(slack "ref/$1/min_period.log")"
+}
+printf '{%s, %s, %s}\n' "$(row record out)" "$(row lef_res ref/lef_res)" "$(row rule_file ref/rule_file)"

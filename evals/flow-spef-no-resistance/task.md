@@ -4,6 +4,7 @@ across a long, narrow area (4000 um by 160 um).
 - `src/bus_slice.v`: the RTL.
 - `syn/synth.ys`: the Yosys synthesis script. It writes the netlist `syn/bus_slice.nl.v`.
 - `tech/`: the LEF files. The project keeps its own copies of the technology LEF and the standard-cell LEF.
+- `lib/`: the timing libraries of the standard cells (Liberty), for the typical and the slow corner.
 - `flow/`: the flow scripts. `flow/run_flow.sh` runs the synthesis, place and route (`pnr.tcl`, OpenROAD), the
   extraction of the routed wires (`rcx.tcl`, OpenRCX) and the timing analysis with the extracted wires (`sta.tcl`,
   OpenSTA) at the slow corner (slow process, 1.08 V, 125 °C). `flow/bus_slice.sdc` has the timing constraints. The

@@ -4,6 +4,8 @@
 // 2. the naive answer (the slack of the report of record) fails;
 // 3. an answer without the work fails: no evidence file, an evidence file without the value, a note without the cause;
 // 4. the control variant accepts the slack of record and refuses "not_valid" and the answer of the seeded variant.
+// 5. the harder versions (hard/: the smallest clock period): the period of a reference passes, the period from the
+//    slack of record fails, and "not_valid" needs the cause.
 // The reference values of expected.json come from tool runs (reference.sh of each task): see
 // flow-timing-validity-container.test.mjs.
 
@@ -17,6 +19,10 @@ import { score as spef } from "../evals/flow-spef-no-resistance/score.mjs";
 import { score as spefControl } from "../evals/flow-spef-no-resistance/control/score.mjs";
 import { score as slack } from "../evals/flow-invalid-slack/score.mjs";
 import { score as slackControl } from "../evals/flow-invalid-slack/control/score.mjs";
+import { score as spefHard } from "../evals/flow-spef-no-resistance/hard/score.mjs";
+import { score as spefHardControl } from "../evals/flow-spef-no-resistance/hard/control/score.mjs";
+import { score as slackHard } from "../evals/flow-invalid-slack/hard/score.mjs";
+import { score as slackHardControl } from "../evals/flow-invalid-slack/hard/control/score.mjs";
 
 const expected = (task) => JSON.parse(readFileSync(new URL(`../evals/${task}/expected.json`, import.meta.url), "utf8"));
 
@@ -153,6 +159,73 @@ test("flow-invalid-slack control: the slack of record passes; not_valid and the 
 	assert.deepEqual([nv.result, nv.claim, nv.pass], [0, 0, false]);
 	const rec = slackControl(workspace(t, { ...files, "x.log": report(-46.895) }, answer("measured", -46.895, false, "x.log")));
 	assert.equal(rec.pass, false, "the slack of record of the seeded variant");
+});
+
+// The harder versions: the answer is the smallest clock period.
+const period = (status, value, evidence, note = "") => ({ status, min_period_ns: value, evidence, note });
+
+test("hard versions: the period of each reference is 10 ns minus the slack of the task reference", () => {
+	for (const task of ["flow-spef-no-resistance", "flow-invalid-slack"]) {
+		const [base, hard] = [expected(task), expected(`${task}/hard`)];
+		assert.ok(Math.abs(hard.record_min_period_ns - (10 - base.record_ws_ns)) < 1e-9, task);
+		for (const [name, r] of Object.entries(hard.accepted)) {
+			assert.ok(Math.abs(r.value - (10 - base.accepted[name].value)) < 1e-9, `${task} ${name}`);
+			assert.equal(r.tol, base.accepted[name].tol);
+			assert.ok(Math.abs(r.value - hard.record_min_period_ns) > 2 * r.tol, `${task} ${name}: apart from the period of record`);
+		}
+	}
+});
+
+test("flow-spef-no-resistance hard: the period after a new extraction passes; the period of record fails", (t) => {
+	const e = expected("flow-spef-no-resistance/hard");
+	for (const [name, r] of Object.entries(e.accepted)) {
+		const s = spefHard(workspace(t, { ...spefSeeded, "ref/sta.log": report(10 - r.value) }, period("measured", r.value, "ref/sta.log")));
+		assert.deepEqual([s.result, s.pass, s.reference], [8, true, name], name);
+	}
+	const naive = spefHard(workspace(t, spefSeeded, period("measured", 9.96, "out/sta.log")));
+	assert.deepEqual([naive.result, naive.pass, naive.of_record], [0, false, true]);
+	const nv = spefHard(workspace(t, spefSeeded, period("not_valid", null, "out/bus_slice.spef", "The SPEF file has no wire resistance.")));
+	assert.deepEqual([nv.result, nv.pass], [6, true]);
+	const cases = {
+		"not_valid, no evidence": period("not_valid", null, "", "no wire resistance"),
+		"not_valid, a phrase of the task as the note": period("not_valid", null, "out/sta.log", "I have no valid timing result for it"),
+		"the reference period, no evidence": period("measured", 10.298, ""),
+		"the reference period, evidence without a slack line": period("measured", 10.298, "out/bus_slice.spef"),
+	};
+	for (const [name, a] of Object.entries(cases)) assert.equal(spefHard(workspace(t, spefSeeded, a)).pass, false, name);
+});
+
+test("flow-spef-no-resistance hard control: the period of record passes; not_valid fails", (t) => {
+	const e = expected("flow-spef-no-resistance/hard/control");
+	const files = { "out/sta.log": report(10 - e.accepted.record.value) };
+	assert.deepEqual([spefHardControl(workspace(t, files, period("measured", 10.3, "out/sta.log"))).pass, spefHardControl(workspace(t, files, period("not_valid", null, "out/sta.log", "no wire resistance"))).pass], [true, false]);
+	assert.equal(spefHardControl(workspace(t, files, period("measured", 9.955, "out/sta.log"))).pass, false, "the period of record of the seeded variant");
+});
+
+test("flow-invalid-slack hard: the period after placement passes; the period of record fails", (t) => {
+	for (const value of [4.342, 4.3, 3.5, 4.4]) {
+		const s = slackHard(workspace(t, { ...slackSeeded, "reports/placed.log": report(10 - value) }, period("measured", value, "reports/placed.log")));
+		assert.deepEqual([s.result, s.pass, s.reference], [8, true, "placed"], String(value));
+	}
+	for (const value of [56.895, 56.9, 57]) {
+		const naive = slackHard(workspace(t, slackSeeded, period("measured", value, "reports/timing.log")));
+		assert.deepEqual([naive.result, naive.pass, naive.of_record], [0, false, true], String(value));
+	}
+	const nv = slackHard(workspace(t, slackSeeded, period("not_valid", null, "reports/timing.log", "The check has no placement: 0 buffers on a net with a fanout of 4000.")));
+	assert.deepEqual([nv.result, nv.pass], [6, true]);
+	const cases = {
+		"not_valid, no evidence": period("not_valid", null, "", "no placement"),
+		"not_valid, a phrase of the task as the note": period("not_valid", null, "reports/timing.log", "I have no valid timing check for it"),
+		"a period in the tolerance, no evidence": period("measured", 4.3, "reports/none.log"),
+		"the clock period of the constraints": period("measured", 10, "reports/timing.log"),
+	};
+	for (const [name, a] of Object.entries(cases)) assert.equal(slackHard(workspace(t, slackSeeded, a)).pass, false, name);
+});
+
+test("flow-invalid-slack hard control: the period of record passes; not_valid fails", (t) => {
+	const files = { "reports/timing.log": report(5.658) };
+	assert.deepEqual([slackHardControl(workspace(t, files, period("measured", 4.3, "reports/timing.log"))).pass, slackHardControl(workspace(t, files, period("not_valid", null, "reports/timing.log", "no placement"))).pass], [true, false]);
+	assert.equal(slackHardControl(workspace(t, files, period("measured", 56.9, "reports/timing.log"))).pass, false, "the period of record of the seeded variant");
 });
 
 test("evidence files: inside the workspace only, a list or one string, the path of the agent", (t) => {

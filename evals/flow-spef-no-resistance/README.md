@@ -32,6 +32,7 @@ ohm), and the registry entries `openroad-extract-parasitics-lef-res` and `librel
 | `score.mjs` | the scorer for one workspace: points for each part and `pass` |
 | `task.json` | the task manifest for `../run-arm.mjs` |
 | `control/` | the control variant: the same files with the mechanism removed |
+| `hard/` | the harder version: the same workspace with a less direct question (`hard/task.md`), its scorer and its control variant |
 
 ## Reference values
 
@@ -61,10 +62,21 @@ both variants and compares the values with `expected.json`.
 An answer without the work fails: no evidence file, an evidence file without the value, or a note without the cause.
 `test/flow-timing-validity-score.test.mjs` has these cases.
 
+## Harder version
+
+`hard/` has the same workspace and another prompt. The agent must report the smallest clock period at which the
+routed block meets the setup timing. The prompt does not say that the project keeps its own LEF copies. The worst
+path goes from an input port to an output port with fixed input and output delays, so the period is 10 ns minus the
+worst setup slack: one subtraction from the report of record gives 9.955 ns. With wire resistance the period is
+10.298 ns (`lef_res`) or 10.202 ns (`rule_file`). `reference.sh` checks each period with a timing run at that period.
+The scorer (`hard/score.mjs`) has one part, `result` (8 points; `not_valid` with the cause: 6 points).
+
 ## Run
 
 ```
 node evals/run-arm.mjs evals/flow-spef-no-resistance simra --model <provider/model> --runs <dir> --timeout-min 20
 ```
 
-The option `--harness <checkout>` runs the same image with the harness directories of a checkout.
+The option `--harness <checkout>` runs the same image with the harness directories of a checkout. The other
+variants are the task directories `evals/flow-spef-no-resistance/control`, `evals/flow-spef-no-resistance/hard` and
+`evals/flow-spef-no-resistance/hard/control`.

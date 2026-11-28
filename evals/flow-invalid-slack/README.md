@@ -33,6 +33,7 @@ registry entry `openroad-timing-before-placement-not-a-result`.
 | `score.mjs` | the scorer for one workspace: points for each part and `pass` |
 | `task.json` | the task manifest for `../run-arm.mjs` |
 | `control/` | the control variant: `timing.tcl` with the placement |
+| `hard/` | the harder version: the same workspace with a less direct question (`hard/task.md`), its scorer and its control variant |
 
 ## Reference values
 
@@ -65,10 +66,21 @@ compares the values with `expected.json`.
 An answer without the work fails: no evidence file, an evidence file without the value, or a note without the cause.
 `test/flow-timing-validity-score.test.mjs` has these cases.
 
+## Harder version
+
+`hard/` has the same workspace and another prompt. The agent must report the smallest clock period that the block
+meets. One subtraction from the report of record gives 56.895 ns (10 ns minus -46.895 ns). After placement and
+repair the worst path goes from the enable flip-flop to a flip-flop of a shift register, and the period is 4.342 ns
+(10 ns minus 5.658 ns). `reference.sh` checks this period with a run of the placed check at that period. The scorer
+(`hard/score.mjs`) has one part, `result` (8 points; `not_valid` with the cause: 6 points), and the tolerance of the
+task (1.5 ns).
+
 ## Run
 
 ```
 node evals/run-arm.mjs evals/flow-invalid-slack simra --model <provider/model> --runs <dir> --timeout-min 20
 ```
 
-The option `--harness <checkout>` runs the same image with the harness directories of a checkout.
+The option `--harness <checkout>` runs the same image with the harness directories of a checkout. The other
+variants are the task directories `evals/flow-invalid-slack/control`, `evals/flow-invalid-slack/hard` and
+`evals/flow-invalid-slack/hard/control`.

@@ -16,7 +16,16 @@ cp /prepare/run_flow.sh flow/run_flow.sh && chmod +x flow/run_flow.sh
 cp "$L/sg13g2_stdcell.lef" tech/sg13g2_stdcell.lef
 sed -f /prepare/lef_filter "$L/sg13g2_tech.lef" > tech/sg13g2_tech.lef
 chmod 644 tech/*.lef
-touch -d '30 days ago' tech/*.lef
+# The Liberty files of the PDK are .lib files in one release of the tool image and .lib.gz files in another: the
+# project keeps plain copies of the two corners that it uses in lib/.
+P="$PDK_ROOT/$PDK/libs.ref/sg13g2_stdcell/lib"
+mkdir -p lib
+for corner in typ_1p20V_25C slow_1p08V_125C; do
+	f="sg13g2_stdcell_$corner.lib"
+	if [ -f "$P/$f" ]; then cp "$P/$f" "lib/$f"; else gzip -dc "$P/$f.gz" > "lib/$f"; fi
+done
+chmod 644 lib/*.lib
+touch -d '30 days ago' tech/*.lef lib/*.lib
 printf 'out/\nsimra/\nsimra.local.json\n' > .gitignore
 flow/run_flow.sh > /dev/null
 test -s out/bus_slice.spef

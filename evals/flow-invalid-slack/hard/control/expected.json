@@ -1,0 +1,7 @@
+{
+  "variant": "control",
+  "provenance": "Reference: evals/flow-invalid-slack/reference.sh on the prepared workspace of the control variant (see ../../control/expected.json). The smallest period is 10 ns minus the worst setup slack of record (+5.658 ns, a check after placement and repair), checked with a run at that period. The tolerance is the one of the seeded variant.",
+  "accepted": {
+    "record": { "value": 4.342, "tol": 1.5 }
+  }
+}

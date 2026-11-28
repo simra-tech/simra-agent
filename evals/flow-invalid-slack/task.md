@@ -3,6 +3,7 @@ This directory is the repository of a small digital block for the IHP SG13G2 PDK
 
 - `src/shreg_en.v`: the RTL.
 - `syn/synth.ys`: the Yosys synthesis script. It writes the netlist `syn/shreg_en.nl.v`.
+- `lib/`: the timing libraries of the standard cells (Liberty), for the typical and the slow corner.
 - `flow/shreg_en.sdc`: the timing constraints. The clock period is 10 ns.
 - `flow/timing.tcl`: the timing check of the block (OpenROAD), at the slow corner (slow process, 1.08 V, 125 °C).
   `flow/run_timing.sh` runs it.

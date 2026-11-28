@@ -7,9 +7,11 @@
 # 3. placed_cts: the same with a clock tree and repair_timing.
 # 4. placed_60 and placed_25_cts: utilization 60 % without a clock tree, and 25 % with a clock tree.
 # 5. enable_excluded: no placement; the paths through the enable net are left out of the check (set_false_path).
+# 6. placed_min_period: the run "placed" at the clock period 10 ns minus its slack (the worst setup slack is then 0).
 # Usage: sh reference.sh      Output: one JSON object on stdout.
 set -e
 mkdir -p ref
+export SDC=flow/shreg_en.sdc
 slack() { awk '/^worst slack max/ { print $4 }' "$1"; }
 buffers() { awk '/Inserted [0-9]+ buffers/ { n = $4 } END { print n + 0 }' "$1"; }
 head_tcl() {
@@ -17,10 +19,10 @@ head_tcl() {
 set lef $::env(PDK_ROOT)/$::env(PDK)/libs.ref/sg13g2_stdcell/lef
 read_lef $lef/sg13g2_tech.lef
 read_lef $lef/sg13g2_stdcell.lef
-read_liberty $::env(PDK_ROOT)/$::env(PDK)/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib.gz
+read_liberty lib/sg13g2_stdcell_slow_1p08V_125C.lib
 read_verilog syn/shreg_en.nl.v
 link_design shreg_en
-read_sdc flow/shreg_en.sdc
+read_sdc $::env(SDC)
 TCL
 }
 placed() { # <name> <utilization> <density> <clock tree: 0 or 1>
@@ -75,4 +77,8 @@ printf '{"record": {"setup_ws_ns": %s, "buffers": %s}' "$(slack reports/timing.l
 for v in placed placed_cts placed_60 placed_25_cts; do
 	printf ', "%s": {"setup_ws_ns": %s, "buffers": %s}' "$v" "$(slack ref/$v.log)" "$(buffers ref/$v.log)"
 done
-printf ', "enable_excluded": {"setup_ws_ns": %s}}\n' "$(slack ref/enable_excluded.log)"
+period=$(awk -v s="$(slack ref/placed.log)" 'BEGIN { printf "%.3f", 10 - s }')
+sed "s/-period 10 /-period $period /" flow/shreg_en.sdc > ref/min_period.sdc
+SDC=ref/min_period.sdc placed placed_min_period 40 0.6 0
+printf ', "enable_excluded": {"setup_ws_ns": %s}, "placed_min_period": {"period_ns": %s, "setup_ws_ns": %s}}\n' \
+	"$(slack ref/enable_excluded.log)" "$period" "$(slack ref/placed_min_period.log)"
