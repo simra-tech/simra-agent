@@ -13,6 +13,9 @@ The xyce adapter runs Xyce and gives typed results. It has three operations:
   check on an hb experiment). It reads the limits and the HBT cells from the pack section of the ngspice adapter
   (`ngspice.limits.<pdk>`) and needs the ngspice adapter directory next to this one. Instantaneous conduction
   currents are not checked (registry entry `xyce-sg13g2-hb-terminal-currents`).
+  A measurement `limit.<id>.<mean|peak>` is the worst case over the devices only when every device of the class gave
+  a value. Else it is `failed` with the value `null` and a reason that names the devices. Write `Nx` as a number: the
+  adapter does not evaluate an expression such as `Nx={copies}`, so the current per emitter of that device is not known.
 
 The inputs, measurements and outputs are in [adapter.json](adapter.json). The adapter needs Python 3.6 or later
 (standard library only) and Xyce 7.
