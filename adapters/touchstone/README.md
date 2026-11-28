@@ -11,7 +11,9 @@ The adapter needs Python 3.6 or later and numpy. ngspice and Xyce are necessary 
 ## Method
 
 1. Read the file (Touchstone version 1 or 2, S-parameters, any format and unit; version 2 matrix order and
-   reference impedances).
+   reference impedances). Each frequency point starts on a new line and the frequencies increase. Noise data of a
+   2-port (one line of 5 numbers per frequency, after the network data or after `[Noise Data]`) is counted and
+   not used: a warning gives the count, and `fit.json` has it in `noise_data_points`.
 2. Refuse the run before the fit when the data does not support the use (input `uses`):
    - the data band does not cover the frequencies of the simulation (an extrapolation);
    - the simulation solves a DC point (every SPICE analysis does) and the data has no 0 Hz point, unless
@@ -46,6 +48,8 @@ The adapter needs Python 3.6 or later and numpy. ngspice and Xyce are necessary 
 
 | Condition | Result |
 | --- | --- |
+| the file is not valid: a frequency that does not increase, a point that does not start on a new line, numbers after the last full point, a line after the network data that is not noise data | failed: the file cannot be read, with the line and the reason |
+| noise data in the file | warning: the count, not used |
 | no `uses` | refused: the adapter cannot check the band |
 | data band does not cover `uses` | refused, with the band of the data and the missing frequencies |
 | `uses.dc` true, no 0 Hz point, no `dc_policy` | refused |

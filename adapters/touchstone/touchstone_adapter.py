@@ -477,6 +477,7 @@ def fit_to_spice(request):
         "numbers": "simulated (a rational fit of the data)",
         "input": display_path(full, root), "nports": n, "z0_ohm": z0.tolist(),
         "band_hz": [float(f[0]), float(f[-1])], "points": int(len(f)), "dc_point_in_data": bool(f[0] == 0),
+        "noise_data_points": data["noise_points"],
         "uses": inputs.get("uses"), "dc_policy": dc_policy, "use_error": use_err, "checks": check_results,
         "fit": {"order": model.order, "poles_hz": poles_hz, "search": search, "seconds": round(fit_s, 2),
                 "error_vs_data": err, "limits": {"max_abs_ds": max_ds}, "lq": lq_err},
@@ -495,6 +496,12 @@ def fit_to_spice(request):
             rpt.append("check %s (%s, ports %s): model %.4g, data %.4g at %.6g Hz, relative error %.3g (tolerance %.3g): %s" % (
                 r["name"], "Q" if r["kind"] == "q" else "Re Z", r["ports"], r["model"], r["data"], r["at_hz"], r["max_rel_error"], r["tol_rel"], r["status"]))
     diagnostics = []
+    if data["noise_points"]:
+        diagnostics.append({"severity": "warning", "source": "adapter", "message": (
+            "the file has %d noise data point%s after the network data; the fit does not use noise data. The noise of the "
+            "subcircuit is the thermal noise of the passive model (uses.noise_band_hz), or none" % (
+                data["noise_points"], "" if data["noise_points"] == 1 else "s"))})
+        rpt.append("noise data of the file: %d point%s, not used" % (data["noise_points"], "" if data["noise_points"] == 1 else "s"))
     if dc and f[0] > 0:
         diag = ", ".join("S%d%d(0) = %.4g" % (i + 1, i + 1, s_dc[i, i].real) for i in range(n))
         diagnostics.append({"severity": "warning", "source": "adapter", "message": (

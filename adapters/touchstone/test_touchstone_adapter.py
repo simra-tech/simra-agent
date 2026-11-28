@@ -145,6 +145,65 @@ class TouchstoneTest(unittest.TestCase):
             self.assertLess(np.max(np.abs(d["s"] - s)), 1e-11)
         self.assertEqual(d["version"], 2, "different reference impedances need version 2")
 
+    def test_a_network_row_is_not_noise_data(self):
+        """Noise data of a version 1 2-port is one line of 5 numbers per frequency after the network data. Before, the
+        reader took every row whose frequency did not increase as the start of noise data, so a second network row at
+        1 GHz (9 numbers) was dropped without a word, and one valid noise line was an error."""
+        f = np.linspace(0, 2e10, 101)
+        text = touchstone_text(f, lowpass_2port(f), [50, 50], "lp.s2p")
+        d = rational.parse_touchstone(text, "lp.s2p")
+        self.assertEqual((len(d["f"]), d["noise"]), (101, False))
+        with self.assertRaisesRegex(ValueError, "not noise data"):
+            rational.parse_touchstone(text + "1e9 10 0 10 0 10 0 10 0\n", "lp.s2p")  # a second network row at 1 GHz
+        d = rational.parse_touchstone(text + "1e9 1.5 0.3 0 0.12\n", "lp.s2p")
+        self.assertEqual((len(d["f"]), d["noise"], d["noise_points"]), (101, True, 1))
+        d = rational.parse_touchstone(text + "1e9 1.5 0.3 0 0.12\n2e9 1.8 0.3 10 0.2\n", "lp.s2p")
+        self.assertEqual((len(d["f"]), d["noise_points"]), (101, 2))
+        wrapped = text.replace("# Hz S RI R 50\n", "# Hz S RI R 50\n! one point over two lines\n")
+        last = wrapped.rstrip("\n").split("\n")[-1].split()
+        wrapped = "\n".join(wrapped.rstrip("\n").split("\n")[:-1] + [" ".join(last[:5]), " ".join(last[5:])]) + "\n"
+        self.assertEqual(len(rational.parse_touchstone(wrapped, "lp.s2p")["f"]), 101)
+        refused = [("1e9 1.5 0.3 0 0.12\n1e9 1.5 0.3 0 0.12\n", "noise data do not increase"),
+                   ("1e9 1.5 0.3 0 0.12\n3e10 0.1 0 0.2 0 0.2 0 0.1 0\n", "not noise data"),  # network data after noise data
+                   ("3e10 1.5 0.3 0 0.12\n", "5 numbers after the last full point"),     # above the band: not noise data
+                   ("3e10 0.1 0 0.2 0 0.2 0 0.1 0 4e10 0.1 0 0.2 0 0.2 0 0.1 0\n", "do not start on a new line")]
+        for tail, reason in refused:
+            with self.subTest(tail=tail), self.assertRaisesRegex(ValueError, reason):
+                rational.parse_touchstone(text + tail, "lp.s2p")
+        # The same through the operation: a failed response for the bad row, a completed fit with a note for noise data.
+        inputs = {"touchstone": "lp.s2p", "uses": {"band_hz": [2.5e8, 1.8e10]}, "order": 4, "verify": []}
+        resp, root = run(inputs, {"lp.s2p": text + "1e9 10 0 10 0 10 0 10 0\n"})
+        self.addCleanup(shutil.rmtree, root)
+        self.assertEqual(resp["status"], "failed")
+        self.assertIn("not noise data", resp["diagnostics"][0]["message"])
+        self.assertFalse(os.listdir(os.path.join(root, "work")))
+        resp, root = run(inputs, {"lp.s2p": text + "1e9 1.5 0.3 0 0.12\n"})
+        self.addCleanup(shutil.rmtree, root)
+        self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+        self.assertTrue(any(d["severity"] == "warning" and "1 noise data point" in d["message"] for d in resp["diagnostics"]))
+        with open(os.path.join(root, "work", "fit.json")) as fh:
+            rep = json.load(fh)
+        self.assertEqual((rep["points"], rep["noise_data_points"]), (101, 1))
+        resp, root = run(inputs, {"lp.s2p": text})
+        self.addCleanup(shutil.rmtree, root)
+        self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+        self.assertFalse(any("noise data" in d["message"] for d in resp["diagnostics"]))
+
+    def test_version_2_noise_data_is_counted(self):
+        f = np.linspace(1e8, 2e10, 20)
+        path = os.path.join(tempfile.mkdtemp(), "a.s2p")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path))
+        rational.write_touchstone(path, f, lowpass_2port(f), np.array([50.0, 75.0]), ["synthetic"])
+        with open(path) as fh:
+            text = fh.read()
+        self.assertIn("[Version] 2.0", text)
+        self.assertEqual(rational.parse_touchstone(text, "a.s2p")["noise_points"], 0)
+        with_noise = text.replace("[End]", "[Noise Data]\n1e9 1.5 0.3 0 0.12\n2e9 1.8 0.3 10 0.2\n[End]")
+        d = rational.parse_touchstone(with_noise, "a.s2p")
+        self.assertEqual((len(d["f"]), d["noise"], d["noise_points"]), (20, True, 2))
+        with self.assertRaisesRegex(ValueError, "do not increase"):
+            rational.parse_touchstone(text.replace("[End]", "1e9 0.1 0 0.2 0 0.2 0 0.1 0\n[End]"), "a.s2p")
+
     def test_hamiltonian_crossings_match_the_sampled_singular_values(self):
         f = np.linspace(1e8, 2e10, 200)
         model = rational.fit(f, 1.05 * lowpass_2port(f), 8)
