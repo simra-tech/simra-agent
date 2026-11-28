@@ -11,7 +11,8 @@ adapter in this process and prints the result. Use it in a flow script or a shel
 Common options: --root <design dir> (default: the parent of the runs directory, or the current directory),
 --json (print the response as JSON). The exit code is 0 when the adapter completed and gave no warning or error,
 1 when it gave a warning or an error, 2 for a wrong call. `replay` needs LibreLane in the environment (run it in
-the tool container); its work is in --out (default: <design dir>/replay/<run tag>-<step>-<time>).
+the tool container); its work is in --out (default: <design dir>/replay/<run tag>-<step>-<time>). A second replay
+with the same --out keeps the first one: its files are config-2.json, replay-2.log and out-2.
 """
 
 import json

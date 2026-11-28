@@ -35,6 +35,10 @@ It runs this one step again with `python3 -m librelane.steps run`, on the saved 
 work directory. The run directory is not changed. It puts the tool directory of the `librelane` launcher first in
 PATH, as the launcher does. Measurements: the metrics that the replay computed and that differ from the metrics of
 the step in the run (name, value; the old value is in the report), metrics_changed, views_changed, runtime_s.
+The replay has a result when the step runner ended with exit code 0 and wrote a complete state_out.json. Without
+that the response is "failed": metrics_changed and views_changed are "failed" and no metric is given. A work
+directory that has a replay already keeps it: the files of the next replay are config-<n>.json, replay-<n>.log
+and out-<n> (the report names the state file).
 A replay with "set" that changes no metric and no netlist gives a warning: the setting has no effect at this step.
 A variable in "set" that the step does not read fails the request before the run, with the steps that read it.
 
@@ -301,6 +305,19 @@ def find_step(steps, wanted):
     return None, "the run has no step '{}'. Steps: {}".format(wanted, ", ".join(s["name"] for s in steps))
 
 
+def attempt_names(work):
+    """The names of the files of one replay in the work directory: (configuration, log, output directory). The
+    first replay of a work directory has config.json, replay.log and out. A work directory that has a replay
+    already keeps it: the next replay has config-2.json, replay-2.log and out-2."""
+    number = 1
+    while True:
+        suffix = "" if number == 1 else "-{}".format(number)
+        names = ("config{}.json".format(suffix), "replay{}.log".format(suffix), "out" + suffix)
+        if not any(os.path.lexists(os.path.join(work, name)) for name in names):
+            return names
+        number += 1
+
+
 def replay(request):
     root, work = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
@@ -330,10 +347,12 @@ def replay(request):
     if not os.path.isfile(state_path):
         return failure("the input state {} is not there".format(display(state_path, root)))
     config.update(overrides)
-    replay_config = os.path.join(work, "config.json")
+    # The files of this replay have their own names: a result of an earlier replay in the same work directory
+    # (the command line with the same --out) is not a result of this one.
+    config_name, log_name, out_name = attempt_names(work)
+    replay_config, replay_log, out_dir = (os.path.join(work, name) for name in (config_name, log_name, out_name))
     with open(replay_config, "w") as f:
         json.dump(config, f, indent=1)
-    out_dir = os.path.join(work, "out")
     env = dict(os.environ)
     first = launcher_path()
     if first:
@@ -342,7 +361,7 @@ def replay(request):
             "--hide-progress-bar", "--log-level", "ERROR"]
     started = time.time()
     exit_code = None
-    with open(os.path.join(work, "replay.log"), "w") as log:
+    with open(replay_log, "w") as log:
         try:
             exit_code = subprocess.call(argv, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
         except OSError as e:
@@ -350,11 +369,22 @@ def replay(request):
     runtime = round(time.time() - started, 2)
     commands = [{"argv": argv, "exit_code": exit_code, "runtime_s": runtime}]
     source = display(out_dir, root)
-    new_metrics = run_reader._fresh(out_dir) if os.path.isfile(os.path.join(out_dir, "state_out.json")) else None
+    # The replay has a result when the step runner ended with exit code 0 and wrote a complete output state.
+    state_file = os.path.join(out_dir, "state_out.json")
+    new_state = run_reader.load(state_file)
+    if exit_code != 0:
+        fault = "the step runner did not start" if exit_code is None else "the step runner ended with exit code {}".format(exit_code)
+    elif not os.path.isfile(state_file):
+        fault = "it wrote no state_out.json"
+    elif not isinstance(new_state, dict):
+        fault = "its state_out.json is not a JSON object (a file that is cut or damaged)"
+    else:
+        fault = None
+    new_metrics = run_reader._fresh(out_dir) if fault is None else None
     measurements = {"runtime_s": measured(runtime, "s", "adapter")}
     diagnostics, report = [], []
     logs = sorted(n for n in os.listdir(out_dir) if n.endswith(".log")) if os.path.isdir(out_dir) else []
-    log_path = os.path.join(out_dir, logs[0]) if logs else os.path.join(work, "replay.log")
+    log_path = os.path.join(out_dir, logs[0]) if logs else replay_log
     text = orlog.read_text(log_path) if os.path.isfile(log_path) else ""
     found = orlog.messages(text)
     for table in orlog.repair_tables(text):
@@ -365,8 +395,8 @@ def replay(request):
         if message["severity"] in ("error", "critical"):
             diagnostics.append({"severity": "error", "message": "[{}] {}".format(message["code"], message["text"]),
                                 "source": "{}:{}".format(display(log_path, root), message["line"])})
-    outputs = []
-    for base, dirs, names in os.walk(work):
+    outputs = [file_entry(path, root) for path in (replay_config, replay_log)]
+    for base, dirs, names in os.walk(out_dir):
         dirs.sort()
         for name in sorted(names):
             if name.endswith((".log", ".json", ".rpt", ".v", ".sdc")):
@@ -375,9 +405,11 @@ def replay(request):
     if new_metrics is None:
         tail = [l for l in text.splitlines() if l.strip()][-4:]
         diagnostics.insert(0, {"severity": "error", "source": display(log_path, root), "message":
-                               "not run: the replay of step {} wrote no state_out.json (exit code {}). Last lines: {}".format(
-                                   step["name"], exit_code, " | ".join(tail) or "(empty log)")})
-        measurements["metrics_changed"] = {"value": None, "unit": "", "status": "failed", "source": source}
+                               "not run: the replay of step {} has no result: {}. Last lines: {}".format(
+                                   step["name"], fault, " | ".join(tail) or "(empty log)")})
+        for name in ("metrics_changed", "views_changed"):
+            measurements[name] = {"value": None, "unit": "", "status": "failed", "source": display(log_path, root),
+                                  "reason": "the replay has no result: " + fault}
         return {"contract": CONTRACT, "status": "failed", "tool": tool(), "commands": commands, "input_files": files,
                 "outputs": outputs, "measurements": measurements, "diagnostics": diagnostics}
     old_metrics = step["fresh"]
@@ -385,7 +417,6 @@ def replay(request):
     changed.sort(key=lambda k: (not k.startswith("timing__"), k))
     views = []
     for key in run_reader.NETLIST_KEYS:
-        new_state = run_reader.load(os.path.join(out_dir, "state_out.json")) or {}
         name = os.path.basename(str(new_state.get(key) or ""))
         new_file, old_file = os.path.join(out_dir, name), os.path.join(step["dir"], name)
         if name and os.path.isfile(new_file) and os.path.isfile(old_file) and run_reader.sha256(new_file) != run_reader.sha256(old_file):

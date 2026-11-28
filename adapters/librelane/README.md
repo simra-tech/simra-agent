@@ -26,7 +26,11 @@ four operations:
   changed. It gives the metrics that differ from the step in the run. Examples: a timing step with `PNR_CORNERS` set
   to one corner gives that corner with the wires of the step; a repair step with a changed limit; a second repair
   pass with `state_in` set to the `state_out.json` of the first replay. A variable that the step does not read fails
-  the request before the run.
+  the request before the run. The replay has a result when the step runner ended with exit code 0 and wrote a
+  complete `state_out.json`. Without that the response is `failed`, `metrics_changed` and `views_changed` are
+  `failed`, and it gives no metric. A work directory that has a replay already (the command line with the same
+  `--out`) keeps it: the files of the next replay are `config-<n>.json`, `replay-<n>.log` and `out-<n>`. The last
+  line of the report names the state file of the replay.
 
 - `preflight`: the check of the environment before a long run. It starts the version command of each flow tool with
   the PATH of the `librelane` launcher, lists the view counts of each library of the PDK, and checks the free space

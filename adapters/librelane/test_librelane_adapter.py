@@ -81,7 +81,9 @@ def make_run(design, tag, settings=None, netlist="module a; endmodule\n", buffer
     return run
 
 
-class Reader(unittest.TestCase):
+class Design(unittest.TestCase):
+    """A design directory in a temporary directory, and one adapter call on it."""
+
     def setUp(self):
         self.design = tempfile.mkdtemp()
         write(os.path.join(self.design, "src", "a.v"), "module a; endmodule\n")
@@ -91,8 +93,8 @@ class Reader(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.design)
 
-    def call(self, operation, inputs):
-        work = tempfile.mkdtemp(dir=self.design)
+    def call(self, operation, inputs, work=None):
+        work = work or tempfile.mkdtemp(dir=self.design)
         request = {"contract": "simra.adapter/0", "experiment": None, "adapter": "librelane", "operation": operation,
                    "inputs": inputs, "root": self.design, "work_dir": work, "response_path": os.path.join(work, "response.json")}
         path = os.path.join(work, "request.json")
@@ -104,6 +106,8 @@ class Reader(unittest.TestCase):
     def warnings(self, response):
         return [d["message"] for d in response["diagnostics"] if d["severity"] == "warning"]
 
+
+class Reader(Design):
     def test_levels_and_carried_corners(self):
         make_run(self.design, "r1")
         response = self.call("read", {"run": "runs/r1"})
@@ -255,6 +259,118 @@ class Reader(unittest.TestCase):
         make_run(self.design, "r1")
         self.assertEqual(self.call("replay", {"run": "runs/r1", "step": 99})["status"], "failed")
         self.assertEqual(self.call("read", {"run": "src"})["status"], "failed")
+
+
+# A stand-in for the step runner of LibreLane. The tests of the replay put it first in PYTHONPATH.
+STEP_RUNNER = r'''"""A stand-in for `python3 -m librelane.steps run` in the tests of the replay. No tool runs.
+
+It reads the configuration and the input state of the step and writes an output directory with the files of a
+timing step: for each corner of PNR_CORNERS a setup slack of CLOCK_PERIOD - 7.5 ns and a hold slack of 0.03 ns.
+SIMRA_TEST_STEP selects a fault: "cut_state" (a state_out.json that ends after its first byte) or "exit" (the
+files of a completed step, and the exit code 255)."""
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+with open(args[args.index("-c") + 1]) as f:
+    config = json.load(f)
+with open(args[args.index("-i") + 1]) as f:
+    state = json.load(f)  # a damaged input state ends the process here, before it makes the output directory
+out = args[args.index("-o") + 1]
+os.makedirs(out, exist_ok=True)
+own = {}
+for corner in config.get("PNR_CORNERS") or []:
+    own["timing__setup__ws__corner:" + corner] = round(config.get("CLOCK_PERIOD", 9.1) - 7.5, 6)
+    own["timing__hold__ws__corner:" + corner] = 0.03
+metrics = dict(state.get("metrics") or {})
+metrics.update(own)
+fault = os.environ.get("SIMRA_TEST_STEP")
+for name, text in (("or_metrics_out.json", json.dumps(own)), ("sta.log", "\n"),
+                   ("state_out.json", "{" if fault == "cut_state" else json.dumps({"metrics": metrics}))):
+    with open(os.path.join(out, name), "w") as f:
+        f.write(text)
+sys.exit(255 if fault == "exit" else 0)
+'''
+SLOW = "nom_slow_1p08V_125C"
+
+
+class Replay(Design):
+    """The replay of a step with STEP_RUNNER in the place of LibreLane."""
+
+    def setUp(self):
+        super().setUp()
+        self.tools = tempfile.mkdtemp()
+        for name, text in (("__init__.py", ""), ("steps/__init__.py", ""), ("steps/__main__.py", STEP_RUNNER)):
+            write(os.path.join(self.tools, "librelane", name), text)
+        self.saved = {k: os.environ.get(k) for k in ("PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "SIMRA_TEST_STEP")}
+        os.environ.update({"PYTHONPATH": self.tools, "PYTHONDONTWRITEBYTECODE": "1"})
+        os.environ.pop("SIMRA_TEST_STEP", None)
+        # A run whose last timing step reads PNR_CORNERS and CLOCK_PERIOD, and analysed the typical corner.
+        self.run_dir = make_run(self.design, "r1")
+        self.step = os.path.join(self.run_dir, "38-openroad-stamidpnr-2")
+        write(os.path.join(self.step, "config.json"), {"meta": {"step": "OpenROAD.STAMidPNR"}, "PNR_CORNERS": [TYP], "CLOCK_PERIOD": 9.1})
+
+    def tearDown(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(self.tools)
+        super().tearDown()
+
+    def files(self, directory):
+        return {name: reader.sha256(os.path.join(directory, name)) for name in sorted(os.listdir(directory))}
+
+    def test_failed_replay_in_a_used_work_directory_has_no_result_of_the_replay_before(self):
+        work = tempfile.mkdtemp(dir=self.design)
+        first = self.call("replay", {"run": "runs/r1", "step": 38, "set": {"PNR_CORNERS": [SLOW]}}, work)
+        self.assertEqual(first["status"], "completed")
+        self.assertEqual(first["measurements"]["timing__setup__ws__corner:" + SLOW]["value"], 1.6)
+        kept = self.files(os.path.join(work, "out"))
+        # The second replay has the same work directory and an input state that is cut: the step runner fails.
+        write(os.path.join(self.design, "cut.json"), "{")
+        second = self.call("replay", {"run": "runs/r1", "step": 38, "state_in": "cut.json"}, work)
+        self.assertNotEqual(second["commands"][0]["exit_code"], 0)
+        self.assertEqual(second["status"], "failed")
+        self.assertEqual([k for k in second["measurements"] if k.startswith("timing__")], [])
+        for name in ("metrics_changed", "views_changed"):
+            self.assertEqual((second["measurements"][name]["value"], second["measurements"][name]["status"]), (None, "failed"))
+        self.assertIn("not run", second["diagnostics"][0]["message"])
+        self.assertIn("exit code 1", second["diagnostics"][0]["message"])
+        self.assertNotIn("report", second)
+        # No file of the first replay is an output of the second one, and the first replay is still there.
+        self.assertEqual([o["path"] for o in second["outputs"] if "/out/" in o["path"]], [])
+        self.assertEqual(self.files(os.path.join(work, "out")), kept)
+        # Negative control: a third replay in the same work directory completes, with its own numbers in its own files.
+        third = self.call("replay", {"run": "runs/r1", "step": 38, "set": {"CLOCK_PERIOD": 10}}, work)
+        self.assertEqual(third["status"], "completed")
+        slack = third["measurements"]["timing__setup__ws__corner:" + TYP]
+        self.assertEqual(slack["value"], 2.5)
+        self.assertTrue(slack["source"].endswith("out-3"), slack["source"])
+        self.assertIn("out-3/state_out.json", third["report"][-1])
+        self.assertTrue(all("/out/" not in o["path"] for o in third["outputs"]))
+        self.assertEqual(self.files(os.path.join(work, "out")), kept)
+
+    def test_replay_needs_exit_code_0_and_a_complete_output_state(self):
+        for fault, text in (("cut_state", "state_out.json is not a JSON object"), ("exit", "exit code 255")):
+            with self.subTest(fault=fault):
+                os.environ["SIMRA_TEST_STEP"] = fault
+                response = self.call("replay", {"run": "runs/r1", "step": 38, "set": {"CLOCK_PERIOD": 10}})
+                self.assertEqual(response["status"], "failed")
+                self.assertEqual([k for k in response["measurements"] if k.startswith("timing__")], [])
+                self.assertEqual(response["measurements"]["metrics_changed"]["status"], "failed")
+                self.assertIn("not run", response["diagnostics"][0]["message"])
+                self.assertIn(text, response["diagnostics"][0]["message"])
+        # Negative control: the same request without the fault.
+        os.environ.pop("SIMRA_TEST_STEP")
+        response = self.call("replay", {"run": "runs/r1", "step": 38, "set": {"CLOCK_PERIOD": 10}})
+        self.assertEqual(response["status"], "completed")
+        self.assertEqual(response["commands"][0]["exit_code"], 0)
+        self.assertEqual(response["measurements"]["timing__setup__ws__corner:" + TYP]["value"], 2.5)
+        self.assertEqual(response["measurements"]["metrics_changed"]["value"], 1)
+        self.assertTrue(response["measurements"]["timing__setup__ws__corner:" + TYP]["source"].endswith("/out"))
 
 
 class Preflight(unittest.TestCase):
