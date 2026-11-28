@@ -9,7 +9,9 @@ per excited port), and a Touchstone file when every port is excited in the run. 
 process (python3 with CSXCAD and openEMS); its output goes to work/openems_<k>.log.
 
 Operation "merge": the column files of several "simulate" runs (one excited port each) in; one Touchstone file out.
-The kernel runs one "simulate" job per port with "run N jobs and wait", then "merge" (simra em).
+The kernel runs one "simulate" job per port with "run N jobs and wait", then "merge" (simra em). Each column file has
+the fingerprint of its model; "merge" refuses files with different fingerprints (runs of different layouts, stackups,
+ports or meshes) and files without one.
 
 Convergence: openEMS stops at the end criterion (the field energy falls by end_criteria_db) or at max_timesteps. A
 run that stops at max_timesteps did not converge: its S-parameters can be wrong. The adapter reports it as failed
@@ -322,6 +324,17 @@ def build_plan(inputs, stackup, polygons, sigma_scale=None):
     return plan
 
 
+FINGERPRINT_KEYS = ("dielectrics", "metals", "slabs", "ports", "boundaries", "mesh", "f_hz", "f0_hz", "fc_hz", "end_criteria_db")
+
+
+def model_fingerprint(plan):
+    """sha256 of what makes two port runs columns of one S-matrix: the materials and their boxes, the metal polygons
+    with their heights, the slabs, the ports, the boundaries, the mesh, the frequencies, the excitation pulse and the
+    end criterion. Not in it: the excited port, max_timesteps and the paths of the run."""
+    text = json.dumps({k: plan[k] for k in FINGERPRINT_KEYS}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def check_cut(cut):
     """The input cut: {layer name: [GDS datatype, ...]}; raises ValueError."""
     if cut is None:
@@ -526,7 +539,9 @@ def simulate(request):
     n = len(plan["ports"])
     doc = {"schema": COLUMNS_SCHEMA, "cell": cell, "ports": [p["name"] for p in plan["ports"]],
            "r_ohm": [p["r_ohm"] for p in plan["ports"]], "f_hz": plan["f_hz"], "columns": columns, "convergence": conv,
-           "cells": plan["cells"], "boundaries": plan["boundaries"], "end_criteria_db": plan["end_criteria_db"]}
+           "cells": plan["cells"], "boundaries": plan["boundaries"], "end_criteria_db": plan["end_criteria_db"],
+           "model": {"sha256": model_fingerprint(plan), "gds_sha256": files["files"][0]["sha256"],
+                     "stackup_sha256": files["files"][1]["sha256"]}}
     col_path = os.path.join(work, "columns.json")
     with open(col_path, "w") as fh:
         json.dump(doc, fh)
@@ -607,6 +622,43 @@ def write_from_columns(doc, work, cell, deembed=None):
 
 
 # ---------------------------------------------------------------------------------------------------------- merge
+def same_model(paths, docs, allow_no_fingerprint, diagnostics):
+    """None when the column files are runs of one model, or the reason why they are not (or cannot be shown to be).
+    Each file has the fingerprint of its model (model_fingerprint). Equal port names, frequencies and boundaries do
+    not show it: two layouts can share them. A file without a fingerprint (from an adapter before this check) is
+    refused, or with allow_no_fingerprint accepted with a warning; the number of mesh cells must then be equal."""
+    def fingerprint(d):
+        m = d.get("model")
+        return m.get("sha256") if isinstance(m, dict) and isinstance(m.get("sha256"), str) else None
+    without = [p for p, d in zip(paths, docs) if fingerprint(d) is None]
+    if without:
+        if not allow_no_fingerprint:
+            return ("%s has no model fingerprint (it is from an adapter version before this check), so the files cannot be "
+                    "shown to be runs of the same layout, stackup, ports and mesh. Run simulate again, or set "
+                    "allow_no_fingerprint when you know that they are" % ", ".join(without))
+        for d in docs[1:]:
+            if d.get("cells") != docs[0].get("cells"):
+                return "the column files differ in cells (the number of mesh cells): they are not runs of the same model"
+        diagnostics.append({"severity": "warning", "source": "adapter", "message": (
+            "%s has no model fingerprint: that the files are runs of the same layout, stackup, ports and mesh is not checked "
+            "(allow_no_fingerprint)" % ", ".join(without))})
+        return None
+    for p, d in zip(paths[1:], docs[1:]):
+        if fingerprint(d) != fingerprint(docs[0]):
+            a, b = docs[0]["model"], d["model"]
+            names = (("gds_sha256", "the GDS file"), ("stackup_sha256", "the stackup file"))
+            what = [name for key, name in names if a.get(key) != b.get(key)]
+            if what:
+                why = " and ".join(what) + (" differs" if len(what) == 1 else " differ")
+            elif all(a.get(key) for key, _ in names):
+                why = "the GDS file and the stackup file are the same, so the ports, the layers, the mesh or a setting differ"
+            else:
+                why = "the model fingerprints differ"
+            return ("%s and %s are not runs of the same model: %s. The columns of one S-matrix come from runs that differ only "
+                    "in the excited port (and max_timesteps)" % (paths[0], p, why))
+    return None
+
+
 def merge(request):
     root, work = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
@@ -631,6 +683,10 @@ def merge(request):
         for key in ("ports", "r_ohm", "f_hz", "cell", "boundaries"):
             if d[key] != first[key]:
                 return failure("the column files differ in %s" % key, input_files=files)
+    diagnostics = []
+    error = same_model(paths, docs, bool(inputs.get("allow_no_fingerprint", False)), diagnostics)
+    if error:
+        return failure(error, input_files=files)
     n = len(first["ports"])
     columns, conv = {}, {}
     for d in docs:
@@ -645,12 +701,11 @@ def merge(request):
         return failure("no column for port(s) %s" % ", ".join(missing), measurements, files)
     bad = [k for k, c in conv.items() if not c["end_criteria_reached"]]
     allow = bool(inputs.get("allow_unconverged", False))
-    diagnostics = []
     if bad:
-        diagnostics.append({"severity": "warning" if allow else "error", "source": "adapter",
-                            "message": "the run of port(s) %s did not reach the end criterion" % ", ".join(sorted(bad))})
+        message = "the run of port(s) %s did not reach the end criterion" % ", ".join(sorted(bad))
+        diagnostics.append({"severity": "warning" if allow else "error", "source": "adapter", "message": message})
         if not allow:
-            return dict(failure(diagnostics[0]["message"], measurements, files))
+            return dict(failure(message, measurements, files))
     doc = dict(first, columns=columns, convergence=conv)
     try:
         ts = write_from_columns(doc, work, first["cell"], inputs.get("deembed"))

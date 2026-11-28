@@ -111,14 +111,25 @@ class Log(unittest.TestCase):
         self.assertFalse(oa.read_log("[@ 4s] Timestep: 2835 || Energy: ~7.13e-23 (- 0.00dB)\n", -40)["end_criteria_reached"])
 
 
-def columns_doc(excited, converged=True):
+LINE600 = {"M1": [[(0, -60), (600, -60), (600, 60), (0, 60)]], "M2": [[(0, -9), (600, -9), (600, 9), (0, 9)]]}
+
+
+def line_plan(polygons=LINE, **kw):
+    """The plan of the two-port line on the small stackup: the model of the column files of these tests."""
+    return oa.build_plan(dict({"band_hz": [1e9, 2e9], "points": 2, "ports": PORTS}, **kw), stackup(), polygons)
+
+
+def columns_doc(excited, converged=True, plan=None):
+    """A column file as simulate writes it. plan: the plan of the run (default the 300 um line); None in the field
+    "model" stands for a file of an adapter before the fingerprint."""
     f = [1e9, 2e9]
     s = {1: [[0.1, 0.11], [0.9, 0.89]], 2: [[0.9, 0.89], [0.2, 0.21]]}
     cols = {str(k): {"re": s[k], "im": [[0.0, 0.01], [0.0, -0.01]]} for k in excited}
     conv = {str(k): {"end_criteria_reached": converged, "energy_end_db": -41.0 if converged else -13.0, "timesteps": 17000,
                      "cells": 1000, "solve_s": 2.0} for k in excited}
     return {"schema": oa.COLUMNS_SCHEMA, "cell": "line", "ports": ["in", "out"], "r_ohm": [50.0, 50.0], "f_hz": f,
-            "columns": cols, "convergence": conv, "cells": 1000, "boundaries": oa.DEFAULT_BOUNDARIES, "end_criteria_db": -40.0}
+            "columns": cols, "convergence": conv, "cells": 1000, "boundaries": oa.DEFAULT_BOUNDARIES, "end_criteria_db": -40.0,
+            "model": {"sha256": oa.model_fingerprint(plan or line_plan())}}
 
 
 class Merge(unittest.TestCase):
@@ -165,6 +176,49 @@ class Merge(unittest.TestCase):
         other = columns_doc([2])
         other["f_hz"] = [1e9, 3e9]
         self.assertIn("differ in f_hz", self.run_merge([columns_doc([1]), other])["diagnostics"][0]["message"])
+
+
+    def test_columns_of_two_layouts_are_refused(self):
+        # Port 1 from the 300 um line and port 2 from the 600 um line: the same cell name, port names, band and
+        # boundaries, and both runs converged. The two columns are not columns of one network.
+        r = self.run_merge([columns_doc([1]), columns_doc([2], plan=line_plan(LINE600))])
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("not runs of the same model", r["diagnostics"][0]["message"])
+        self.assertIn("c1.json", r["diagnostics"][0]["message"])
+        self.assertEqual([o for o in r["outputs"] if o.get("role") == "touchstone"], [])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "line.s2p")))
+        # The same layout with another mesh, or with a port moved, is another model too.
+        for plan in (line_plan(mesh_scale=2.0), line_plan(ports=[PORTS[0], dict(PORTS[1], x=290)])):
+            self.assertEqual(self.run_merge([columns_doc([1]), columns_doc([2], plan=plan)])["status"], "failed")
+        # Control: two runs of one model merge, also when they differ in the time-step limit and in the excited port.
+        r = self.run_merge([columns_doc([1], plan=line_plan(max_timesteps=1000)), columns_doc([2], plan=line_plan(excite=[2]))])
+        self.assertEqual(r["status"], "completed", r["diagnostics"])
+        self.assertEqual(len([o for o in r["outputs"] if o.get("role") == "touchstone"]), 1)
+
+    def test_a_column_file_without_a_fingerprint_is_refused_unless_allowed(self):
+        old = columns_doc([2])
+        del old["model"]
+        r = self.run_merge([columns_doc([1]), old])
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("c1.json has no model fingerprint", r["diagnostics"][0]["message"])
+        r = self.run_merge([columns_doc([1]), old], allow_no_fingerprint=True)
+        self.assertEqual(r["status"], "completed", r["diagnostics"])
+        self.assertEqual(r["diagnostics"][0]["severity"], "warning")
+        self.assertIn("not checked", r["diagnostics"][0]["message"])
+        # Also with allow_no_fingerprint, another number of mesh cells is another model.
+        r = self.run_merge([columns_doc([1]), dict(old, cells=2000)], allow_no_fingerprint=True)
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("differ in cells", r["diagnostics"][0]["message"])
+
+
+class Fingerprint(unittest.TestCase):
+    def test_the_fingerprint_is_of_the_model_not_of_the_run(self):
+        base = oa.model_fingerprint(line_plan())
+        self.assertRegex(base, "^[0-9a-f]{64}$")
+        self.assertEqual(base, oa.model_fingerprint(dict(line_plan(excite=[2], max_timesteps=5), sim_dir="/a", out="/b")))
+        for other in (line_plan(LINE600), line_plan(mesh_scale=2.0), line_plan(boundaries=["MUR"] * 6), line_plan(points=3),
+                      line_plan(end_criteria_db=-30), line_plan(ports=[PORTS[0], dict(PORTS[1], r_ohm=75)])):
+            self.assertNotEqual(base, oa.model_fingerprint(other))
 
 
 class Touchstone(unittest.TestCase):

@@ -39,6 +39,21 @@ Between fixed lines, the cells grow from the smaller neighbour cell by a factor 
 `mesh_scale` scales all cell sizes. `dry_run` builds the model and the mesh only, and reports the cell count and the
 smallest cells: use it to size a run before you start it.
 
+## Merge and the model fingerprint
+
+The columns of one S-matrix must come from runs of one model. Each `columns.json` has the field `model`:
+
+- `sha256`: the fingerprint of the model. It is the hash of the materials and their boxes, the metal polygons with
+  their heights, the slabs, the ports, the boundaries, the mesh, the frequencies, the excitation pulse and the end
+  criterion. The excited port, `max_timesteps` and the paths of the run are not in it.
+- `gds_sha256` and `stackup_sha256`: the hashes of the two input files, so that `merge` can say which one differs.
+
+`merge` refuses files with different fingerprints. Equal port names, frequencies and boundaries do not show that two
+runs are of one layout: a 300 um line and a 600 um line can share all of them. `merge` also refuses a file without a
+fingerprint (a file of an adapter version before this check). With `allow_no_fingerprint` such a file gives a warning;
+the files must then have the same number of mesh cells. Run every port in the same environment: the fingerprint is of
+the numbers in the plan, and another gdstk version can give other polygon points for the same layout.
+
 ## De-embedding
 
 Input `deembed` moves the reference plane of a port along a uniform line: `S'ij = Sij exp(gamma (li + lj))`, with
