@@ -735,9 +735,11 @@ workspace after the session, so that a session that the time limit stops (no las
 The operation `operating_point` of the ngspice adapter shows the DC operating point of each MOS device of a
 testbench, and whether the device is in saturation. Use it to find why a design fails.
 
-1. Give the inputs `deck` and `libs`, as for `simulate`. Set the DC values of the sources for the condition to
-   check, for example one input common-mode voltage.
-2. The adapter removes the `.control` blocks, the analyses and the `.meas` lines of the deck, and runs `op`.
+1. Give the inputs `deck` and `libs`, as for `simulate`. Give the condition to check with `params` and `temp_c`, as
+   for `simulate`: for example one input common-mode voltage (`"params": {"vcm": 0.4}`) or one temperature
+   (`"temp_c": 125`). A wrong `params` or `temp_c` fails the run before ngspice starts.
+2. The adapter removes the `.control` blocks, the analyses and the `.meas` lines of the deck. It adds the `.param`
+   and `.temp` lines of the request after the circuit, so they replace the deck's values, and runs `op`.
 3. The response has the measurements `<device>.vgs`, `.vth`, `.vds`, `.vdsat`, `.id`, `.gm`, `.gds`, `.vov`
    (|vgs| − |vth|) and `.sat_margin` (|vds| − |vdsat|) for each MOS device. It has a warning for each device
    in triode or in subthreshold.

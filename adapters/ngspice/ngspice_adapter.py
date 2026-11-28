@@ -37,11 +37,12 @@ The adapter hashes every file that the simulation reads (deck, includes, librari
 and every file that it writes. It never decides whether a result is good: it reports execution status only.
 It gives a warning for each simulator option that changes the circuit (see OPTION_RULES), with its file and line.
 
-Operation "operating_point". Inputs: deck and libs, as for simulate, and technology (optional, the name of a
+Operation "operating_point". Inputs: deck, libs, params and temp_c, as for simulate, and technology (optional, the name of a
 technology pack or a PDK name in its "pdks"; the default is the pack whose "pdks" has $PDK). The adapter writes op.cir in the work directory:
-the circuit lines of the deck without its .control blocks, analyses and .meas lines, then "op" and "show" for the
-MOS devices. The technology pack gives the device letter and the parameter names of the MOS model (see
-technologies/README.md). The operating point uses the DC values of the netlist sources. The response has, for
+the circuit lines of the deck without its .control blocks, analyses and .meas lines, then the .param and .temp lines
+of params and temp_c, then "op" and "show" for the MOS devices. The technology pack gives the device letter and the
+parameter names of the MOS model (see technologies/README.md). The operating point uses the DC values of the netlist
+sources, at the parameter values and the temperature of the request (else those of the deck). The response has, for
 each MOS device, the measurements <device>.vgs, .vth, .vds, .vdsat, .id, .gm, .gds, .vov (|vgs| - |vth|) and
 .sat_margin (|vds| - |vdsat|), and a warning for each device that is not in saturation. work/operating_point.json
 has the same data with the region of each device.
@@ -673,6 +674,9 @@ def operating_point(request):
     deck_path, libs, error = deck_and_libs(root, inputs)
     if error:
         return failure(tool, error)
+    settings, error = condition_lines(inputs)
+    if error:
+        return failure(tool, error)
     pack_path, pack, error = find_technology(inputs.get("technology"), os.environ.get("PDK"))
     if error:
         return failure(tool, error)
@@ -687,7 +691,8 @@ def operating_point(request):
         f.write("* simra ngspice adapter: operating point for experiment {}\n".format(request.get("experiment")))
         for path, section in libs:
             f.write('.lib "{}"{}\n'.format(path, " " + section if section else ""))
-        f.write("\n".join(circuit_lines(deck_path)))
+        # The .param and .temp lines of the request come after the circuit, as in simulate: the last line counts.
+        f.write("\n".join(circuit_lines(deck_path) + settings))
         f.write("\n.control\nop\nset width=10000\nshow {} : {}\n.endc\n.end\n".format(
             letter, " ".join(params[q] for q in OP_QUANTITIES)))
     response = run(request, tool, "op.cir", deck_path, libs, None, [(pack_path, "technology")])

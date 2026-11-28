@@ -437,6 +437,47 @@ class OperatingPointTest(unittest.TestCase):
         self.assertIn("technology", [f["role"] for f in r["input_files"]["files"]])
         self.assertIn("work/operating_point.json", [o["path"] for o in r["outputs"]])
 
+    def op_request(self, inputs):
+        """A bench with a bias parameter and a stand-in for ngspice that prints fixtures/op-psp.log."""
+        with open(os.path.join(self.root, "tb.spice"), "w") as f:
+            f.write("* tb\n.param vcm=0.55\n.temp 27\nVinp inp 0 dc {vcm}\n.end\n")
+        bin_dir = os.path.join(self.root, "bin")
+        if not os.path.isdir(bin_dir):
+            os.mkdir(bin_dir)
+            with open(os.path.join(bin_dir, "ngspice"), "w") as f:
+                f.write("#!/bin/sh\ncat '{}'\n".format(os.path.join(FIXTURES, "op-psp.log")))
+            os.chmod(os.path.join(bin_dir, "ngspice"), 0o755)
+            os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
+        os.environ["PDK"] = "ihp-sg13cmos5l"
+        return {"contract": adapter.CONTRACT, "experiment": "t", "operation": "operating_point", "root": self.root,
+                "work_dir": self.work, "inputs": dict(inputs, deck="tb.spice")}
+
+    def test_operating_point_at_the_params_and_the_temperature_of_the_request(self):
+        r = adapter.operating_point(self.op_request({"params": {"vcm": 0.9, "cl": "2p"}, "temp_c": 125}))
+        self.assertEqual(r["status"], "completed")
+        with open(os.path.join(self.work, "op.cir")) as f:
+            body = f.read().splitlines()
+        # After the circuit lines, as in simulate: ngspice uses the last .param and the last .temp line.
+        self.assertEqual(body[1:], ["* tb", ".param vcm=0.55", ".temp 27", "Vinp inp 0 dc {vcm}", ".param cl=2p",
+                                    ".param vcm=0.9", ".temp 125", ".control", "op", "set width=10000",
+                                    "show n : vgs vth vds vdss ids gm gds", ".endc", ".end"])
+        self.assertEqual(len(r["measurements"]), 8 * 9)
+        # The control: without params and temp_c the deck has its own values only.
+        r = adapter.operating_point(self.op_request({}))
+        self.assertEqual(r["status"], "completed")
+        with open(os.path.join(self.work, "op.cir")) as f:
+            body = f.read().splitlines()
+        self.assertEqual(body[1:6], ["* tb", ".param vcm=0.55", ".temp 27", "Vinp inp 0 dc {vcm}", ".control"])
+
+    def test_operating_point_refuses_bad_params_and_temp(self):
+        for inputs, message in (({"params": [1]}, "input 'params' must be an object"),
+                                ({"params": {"vcm": None}}, "the value of 'vcm' must be a finite number"),
+                                ({"temp_c": "125"}, "input 'temp_c' must be a finite number")):
+            r = adapter.operating_point(self.op_request(inputs))
+            self.assertEqual(r["status"], "failed", inputs)
+            self.assertIn(message, r["diagnostics"][0]["message"])
+            self.assertFalse(os.path.exists(os.path.join(self.work, "op.cir")))
+
     def test_operating_point_without_a_pack(self):
         with open(os.path.join(self.root, "tb.spice"), "w") as f:
             f.write("* tb\n")
