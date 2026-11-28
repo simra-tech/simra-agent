@@ -9,23 +9,30 @@
 // 4. A run directory whose socket path is longer than the unix socket limit gives a clear error.
 // 5. The headers of MODEL_API_HEADERS (the account of a subscription, codex arm) go into each request, not into the log.
 // 6. codexAccess reads the token and the account of a Codex login, and refuses a login that expires during the run.
+// 7. A compressed request body (zstd, as pi sends it to the Codex backend) is decoded for the log and forwarded
+//    without change. A body that does not decode is logged as "not read".
+// 8. A subscription model: the pi configuration has the placeholder token, which has the form that pi's
+//    openai-codex provider reads, and server-sent events as the transport. It does not run on the opencode arm.
+// 9. makeWorkspace with a CPU list of the run (--cpus) uses it in place of the list of the task environment.
 // In each case, the proxy puts the key from MODEL_API_KEY in the request, and the key is not in the log.
 
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { codexAccess, startProxy } from "../evals/run-arm.mjs";
+import * as zlib from "node:zlib";
+import { armCommand, codexAccess, makeWorkspace, MODELS, startProxy, SUBSCRIPTION_PLACEHOLDER, SUBSCRIPTION_UPSTREAM } from "../evals/run-arm.mjs";
 
 /** A fake upstream that answers each POST with a server-sent event stream for its path. */
 async function fakeUpstream() {
 	const seen = [];
 	const server = createServer(async (req, res) => {
-		for await (const _ of req);
-		seen.push({ path: req.url, authorization: req.headers.authorization, account: req.headers["chatgpt-account-id"] });
+		const chunks = [];
+		for await (const c of req) chunks.push(c);
+		seen.push({ path: req.url, authorization: req.headers.authorization, account: req.headers["chatgpt-account-id"], encoding: req.headers["content-encoding"] ?? null, body: Buffer.concat(chunks) });
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		if (req.url.endsWith("/responses")) {
 			const response = { id: "resp_1", object: "response", model: "gpt-6.1-sol-2026-10-01" };
@@ -150,4 +157,94 @@ test("codexAccess: the token and the account of a ChatGPT login; refuses other o
 	assert.throws(() => codexAccess(60, home), /expires before the run ends/);
 	login({ auth_mode: "apikey", OPENAI_API_KEY: "sk-x" });
 	assert.throws(() => codexAccess(30, home), /not a ChatGPT login/);
+});
+
+/** POST raw bytes with a Content-Encoding to the proxy socket. */
+async function postEncoded(socket, path, bytes, encoding) {
+	return new Promise((res, rej) => {
+		const req = request({ socketPath: socket, path, method: "POST", headers: { "content-type": "application/json", "content-encoding": encoding, authorization: "Bearer dummy" } }, (r) => {
+			r.resume();
+			r.on("end", () => res({ status: r.statusCode }));
+		});
+		req.on("error", rej);
+		req.end(bytes);
+	});
+}
+
+test("model proxy: a compressed request body is decoded for the log and forwarded without change", async () => {
+	const key = `sk-test-${randomBytes(16).toString("hex")}`;
+	const dir = mkdtempSync(join(tmpdir(), "simra-proxy-"));
+	const up = await fakeUpstream();
+	let proxy;
+	try {
+		({ proxy } = await startProxy(dir, key, up.url, { relay: false }));
+		const socket = join(dir, "proxy", "model.sock");
+		const body = { model: "gpt-6.2-sol", stream: true, reasoning: { effort: "high" }, input: [{}, {}], tools: [{ type: "function", name: "bash" }] };
+		const packed = zlib.zstdCompressSync(Buffer.from(JSON.stringify(body)));
+		assert.equal((await postEncoded(socket, "/codex/responses", packed, "zstd")).status, 200);
+		assert.equal((await postEncoded(socket, "/codex/responses", Buffer.from("not zstd"), "zstd")).status, 200);
+		const lines = () => (existsSync(join(dir, "models.jsonl")) ? readFileSync(join(dir, "models.jsonl"), "utf8").trim().split("\n").length : 0);
+		for (let i = 0; i < 50 && lines() < 2; i++) await new Promise((r) => setTimeout(r, 20));
+		const [good, bad] = readFileSync(join(dir, "models.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		assert.equal(good.request_model, "gpt-6.2-sol");
+		assert.equal(good.reasoning_effort, "high");
+		assert.equal(good.messages, 2);
+		assert.deepEqual(good.tools, ["bash"]);
+		assert.equal(good.request_body, undefined);
+		assert.equal(bad.request_model, undefined);
+		assert.match(bad.request_body, /not read \(content-encoding zstd\)/);
+		// The upstream got the same bytes, with the encoding header.
+		assert.equal(up.seen[0].encoding, "zstd");
+		assert.ok(up.seen[0].body.equals(packed));
+		assert.equal(up.seen[0].authorization, `Bearer ${key}`);
+	} finally {
+		proxy?.kill();
+		up.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("subscription model: placeholder token for pi, server-sent events, no opencode arm", () => {
+	const model = MODELS["openai-codex/gpt-6.2-sol"];
+	assert.equal(model.subscription, true);
+	assert.equal(model.upstream, SUBSCRIPTION_UPSTREAM);
+	// pi's openai-codex provider: three parts, the second is base64 JSON with the account claim.
+	const parts = SUBSCRIPTION_PLACEHOLDER.split(".");
+	assert.equal(parts.length, 3);
+	assert.equal(JSON.parse(atob(parts[1]))["https://api.openai.com/auth"].chatgpt_account_id, "placeholder-account");
+	const state = mkdtempSync(join(tmpdir(), "simra-arm-"));
+	try {
+		const cmd = armCommand("simra", state, "task", "openai-codex/gpt-6.2-sol");
+		assert.ok(cmd.command.includes("openai-codex/gpt-6.2-sol"));
+		const models = JSON.parse(readFileSync(join(state, "pi-agent", "models.json"), "utf8"));
+		const provider = models.providers["openai-codex"];
+		assert.equal(provider.apiKey, SUBSCRIPTION_PLACEHOLDER);
+		assert.match(provider.baseUrl, /^http:\/\/127\.0\.0\.1:/);
+		assert.deepEqual(provider.models.map((m) => m.id), ["gpt-6.2-sol"]);
+		assert.deepEqual(JSON.parse(readFileSync(join(state, "pi-agent", "settings.json"), "utf8")), { transport: "sse" });
+		assert.throws(() => armCommand("opencode", state, "task", "openai-codex/gpt-6.2-sol"), /no OpenCode block/);
+		// A model on an API key has no settings file.
+		const other = mkdtempSync(join(tmpdir(), "simra-arm-"));
+		armCommand("pi", other, "task", "deepseek/deepseek-flash");
+		assert.equal(existsSync(join(other, "pi-agent", "settings.json")), false);
+		rmSync(other, { recursive: true, force: true });
+	} finally {
+		rmSync(state, { recursive: true, force: true });
+	}
+});
+
+test("makeWorkspace: the CPU list of the run replaces the list of the task environment", () => {
+	const dir = mkdtempSync(join(tmpdir(), "simra-ws-"));
+	try {
+		const taskDir = join(dir, "task");
+		mkdirSync(taskDir);
+		writeFileSync(join(taskDir, "simra.config.json"), JSON.stringify({ environments: { eda: { kind: "container", image: "example:1", cpus: "0-1" } } }));
+		const task = { name: "t", environment: "eda", files: { "simra.config.json": "simra.config.json" } };
+		assert.equal(makeWorkspace(taskDir, task, join(dir, "ws-a")).cpus, "0-1");
+		assert.equal(makeWorkspace(taskDir, task, join(dir, "ws-b"), "4-5").cpus, "4-5");
+		assert.equal(JSON.parse(readFileSync(join(dir, "ws-b", "simra.local.json"), "utf8")).environments.eda.cpus, "4-5");
+		assert.match(readFileSync(join(dir, "ws-b", "sim.sh"), "utf8"), /taskset -c 4-5/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
