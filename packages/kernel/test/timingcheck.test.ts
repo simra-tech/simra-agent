@@ -205,3 +205,35 @@ test("timing check, negative control: a wns of 0 with a slack value, and a check
 		}
 	}
 });
+
+test("timing check: a log that says that the tool had no design is not run, also next to a log with a slack value", () => {
+	// One command runs the timing step of two corners. The typical corner has a result; the tool of the slow corner
+	// had no design.
+	const dir = workspace({ "tt/sta.log": "worst slack max 0.30\n", "ss/sta.log": "OpenSTA 3.2.0\nError: no network has been linked.\n" });
+	try {
+		const found = timingStepFinding(dir, 0);
+		assert.deepEqual(found?.logs, ["ss/sta.log"]);
+		assert.deepEqual(found?.problem, { path: "ss/sta.log", line: 2, text: "Error: no network has been linked." });
+		assert.deepEqual(found?.results, ["tt/sta.log"]);
+		const note = formatTimingStepFinding(found!);
+		assert.match(note, /Simra timing check: not run for ss\/sta\.log/);
+		assert.match(note, /ss\/sta\.log:2: Error: no network has been linked\./);
+		assert.match(note, /tt\/sta\.log/);
+		assert.match(note, /not as passed/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check, negative control: the log and the report of one step are two files; a log without a no-design line gives no finding", () => {
+	const dir = workspace({
+		// The log has the commands and a warning; the report of the same step has the slack lines.
+		"sta/sta.log": "OpenSTA 3.2.0\nread_sdc acc.sdc\nWarning: acc.sdc line 3, port rst_n not found.\nreport_checks > timing.rpt\n",
+		"sta/timing.rpt": "Startpoint: a\n   2.05   slack (MET)\n",
+	});
+	try {
+		assert.equal(timingStepFinding(dir, 0), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

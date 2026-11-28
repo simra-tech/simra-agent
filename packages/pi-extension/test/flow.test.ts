@@ -174,6 +174,30 @@ test("tool_result: a timing step without a constrained path is reported as not r
 	}
 });
 
+test("tool_result: a failed timing step of one corner is reported next to the result of another corner", async () => {
+	const design = mkdtempSync(join(tmpdir(), "simra-flow-"));
+	try {
+		const emit = hooks();
+		const ctx = { cwd: design };
+		const call = { toolName: "bash", toolCallId: "c1", input: { command: "./run_corners.sh" } };
+		await emit("tool_call", call, ctx);
+		put(join(design, "tt-sta.log"), "worst slack max 0.3\n");
+		put(join(design, "ss-sta.log"), "Error: no network has been linked\n");
+		const result = await emit("tool_result", { ...call, content: [{ type: "text", text: "both corners done" }], isError: false }, ctx);
+		const text = result.content.map((c: any) => c.text).join("\n");
+		assert.match(text, /Simra timing check: not run for ss-sta\.log/);
+		assert.match(text, /ss-sta\.log:1: Error: no network has been linked/);
+		// Negative control: both corners have a result.
+		const good = { ...call, toolCallId: "c2" };
+		await emit("tool_call", good, ctx);
+		put(join(design, "tt-sta.log"), "worst slack max 0.3\n");
+		put(join(design, "ss-sta.log"), "worst slack max -0.1\n");
+		assert.equal(await emit("tool_result", { ...good, content: [{ type: "text", text: "both corners done" }], isError: false }, ctx), undefined);
+	} finally {
+		rmSync(design, { recursive: true, force: true });
+	}
+});
+
 test("tool_result: SIMRA_FLOW_CHECK=off turns the timing step check off", async () => {
 	const design = mkdtempSync(join(tmpdir(), "simra-flow-"));
 	process.env.SIMRA_FLOW_CHECK = "off";

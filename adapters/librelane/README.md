@@ -74,7 +74,11 @@ command appended to, only the new part counts: a slack line of an older run is n
 of a run without a constrained path is not run too: the tool prints `No paths found.` or a worst slack of `INF`, a
 wns and a tns of 0, and no slack value (a slack line, a worst slack with a number, or a negative wns). The note
 names the line and says to check the clock and the constraints. One check without a path next to a check with
-paths is a result. The step directories of a LibreLane run are not part of this check.
+paths is a result. One command can run more than one timing step, for example one log for each corner. A log whose
+last run says that the tool had no design (`no network has been linked`, `is not a verilog module`, a syntax error)
+gets the note `Simra timing check: not run for <log>` also when another file of the command has a slack line: that
+line is the result of another step. A log without such a line gives no note then, because the log and the report of
+one step can be two files. The step directories of a LibreLane run are not part of this check.
 
 The command check is another hook, off by default (`SIMRA_COMMAND_CHECK=on`): after a shell command with exit code
 0, it adds the logs with error lines and the empty result files that the command wrote. In the pilots of

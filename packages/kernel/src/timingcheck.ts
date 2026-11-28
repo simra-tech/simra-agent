@@ -8,6 +8,10 @@
 // A run without a constrained path is "not run" too: the tool prints 'No paths found.' or a worst slack of INF, and
 // a wns and a tns of 0. Such a log has summary lines and no slack value (a slack line, a worst slack with a number, or
 // a negative wns). The openroad adapter has the same rule.
+//
+// One command can run more than one timing step (one log for each corner). A log whose last run says that the tool
+// had no design is "not run" also when another file of the command has a slack line: that line is the result of
+// another step. A log without such a line gives no finding then: the log and the report of one step can be two files.
 
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
@@ -23,6 +27,11 @@ export interface TimingStepFinding {
 	stale?: boolean;
 	/** true: the timing tool found no constrained path (problem is the line that says so). */
 	noPaths?: boolean;
+	/**
+	 * The files with a timing result of this command, when there are some: the logs of the finding are then the logs
+	 * of other timing steps, whose tool had no design.
+	 */
+	results?: string[];
 }
 
 const TEXT_FILE = /\.(log|out|txt|rpt|err)$/i;
@@ -146,14 +155,15 @@ const tailHash = (data: Buffer) => createHash("sha256").update(data).digest("hex
 
 /**
  * The finding for a command that started at sinceMs in root and ended with exit code 0, or null: null when the command
- * wrote no log of a timing step, or when a file that it wrote has a timing result of this command. `before` has the
- * state of the logs from before the command (timingLogSizes): for a file that the command appended to, only the new part counts.
+ * wrote no log of a timing step. When a file that it wrote has a timing result of this command, the finding has only
+ * the logs whose last run says that the tool had no design (results names the files with a result), or it is null.
+ * `before` has the state of the logs from before the command (timingLogSizes): for a file that the command appended
+ * to, only the new part counts.
  */
 export function timingStepFinding(root: string, sinceMs: number, before?: Map<string, LogMark>): TimingStepFinding | null {
-	const logs: string[] = [];
-	let problem: TimingStepFinding["problem"] = null;
-	let stale = false;
-	let noPaths = false;
+	// One entry for each log of a timing step without a result of this command.
+	const failed: { path: string; problem: TimingStepFinding["problem"]; stale: boolean; noPaths: boolean; noDesign: boolean }[] = [];
+	const results: string[] = [];
 	for (const file of filesChangedSince(root, sinceMs)) {
 		const path = relative(root, file.path);
 		// The step directories of a LibreLane run are read by the librelane adapter (operation read), not here.
@@ -175,30 +185,52 @@ export function timingStepFinding(root: string, sinceMs: number, before?: Map<st
 		const text = appended ? data.subarray(old).toString("utf8") : whole;
 		const lines = text.split("\n");
 		const run = scanRun(lines);
-		if (run.result) return null;
-		// A file with a summary line is the output of a timing tool, whatever its name is.
-		if (!TIMING_NAME.test(basename(path)) && !TIMING_TEXT.test(whole) && run.noPaths === null) continue;
-		logs.push(path);
-		const headLines = head ? head.split("\n").length - 1 : 0;
-		if (run.noPaths !== null) {
-			// The first log without a constrained path gives the problem line: it tells more than an error line of another log.
-			if (!noPaths) problem = { path, line: run.noPaths + 1 + headLines, text: lines[run.noPaths].trim().slice(0, 200) };
-			noPaths = true;
+		if (run.result) {
+			results.push(path);
 			continue;
 		}
-		if (hasTimingResult(whole)) stale = true;
-		if (!problem) {
-			const tail = lines.slice(run.last + 1);
-			const at = tail.findIndex((l) => NO_DESIGN.test(l));
-			const first = at >= 0 ? { line: at + 1, text: tail[at].trim().slice(0, 200) } : errorLines(tail.join("\n"))[0];
-			if (first) problem = { path, line: first.line + run.last + 1 + headLines, text: first.text };
+		// A file with a summary line is the output of a timing tool, whatever its name is.
+		if (!TIMING_NAME.test(basename(path)) && !TIMING_TEXT.test(whole) && run.noPaths === null) continue;
+		const headLines = head ? head.split("\n").length - 1 : 0;
+		if (run.noPaths !== null) {
+			failed.push({ path, problem: { path, line: run.noPaths + 1 + headLines, text: lines[run.noPaths].trim().slice(0, 200) }, stale: false, noPaths: true, noDesign: false });
+			continue;
 		}
+		const tail = lines.slice(run.last + 1);
+		const at = tail.findIndex((l) => NO_DESIGN.test(l));
+		const first = at >= 0 ? { line: at + 1, text: tail[at].trim().slice(0, 200) } : errorLines(tail.join("\n"))[0];
+		failed.push({
+			path,
+			problem: first ? { path, line: first.line + run.last + 1 + headLines, text: first.text } : null,
+			stale: hasTimingResult(whole),
+			noPaths: false,
+			noDesign: at >= 0,
+		});
 	}
-	return logs.length ? { logs: logs.sort(), problem, ...(stale ? { stale: true } : {}), ...(noPaths ? { noPaths: true } : {}) } : null;
+	failed.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+	// Next to a file with a result, only a log whose tool had no design is a finding: it is the log of another step.
+	const shown = results.length ? failed.filter((f) => f.noDesign) : failed;
+	if (shown.length === 0) return null;
+	// The line of a log without a constrained path comes first: it tells more than an error line of another log.
+	const noPaths = shown.find((f) => f.noPaths);
+	return {
+		logs: shown.map((f) => f.path),
+		problem: noPaths?.problem ?? shown.find((f) => f.problem)?.problem ?? null,
+		...(shown.some((f) => f.stale) ? { stale: true } : {}),
+		...(noPaths ? { noPaths: true } : {}),
+		...(results.length ? { results: results.sort() } : {}),
+	};
 }
 
 /** The note for the agent. */
 export function formatTimingStepFinding(f: TimingStepFinding): string {
+	if (f.results?.length) {
+		const logs = f.logs.slice(0, 4).join(", ");
+		const rows = ["", `Simra timing check: not run for ${logs}. The command ended with exit code 0 and wrote a timing result (${f.results.slice(0, 4).join(", ")}), but the log of another timing step (${logs}) says that the tool had no design.`];
+		if (f.problem) rows.push(`- ${f.problem.path}:${f.problem.line}: ${f.problem.text}`);
+		rows.push(`The slack lines of ${f.results.slice(0, 4).join(", ")} are not a result of the step of ${logs}. Record that step as not run, not as passed. Find why the tool had no design (the netlist that it read, the name of the top module), run the step again, and check that its new log has slack lines. The openroad adapter, operation timing, makes the record of a timing log.`);
+		return rows.join("\n");
+	}
 	const rows = ["", `Simra timing check: not run. The command ended with exit code 0 and wrote the log of a timing step (${f.logs.slice(0, 4).join(", ")}), but no file that it wrote has a slack ${f.noPaths ? "value" : "line"} of this run.`];
 	if (f.problem) rows.push(`- ${f.problem.path}:${f.problem.line}: ${f.problem.text}`);
 	if (f.stale) rows.push("- The slack lines in the log are from an older run: the last run in the log has none.");
