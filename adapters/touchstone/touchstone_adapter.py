@@ -13,6 +13,8 @@ The adapter refuses (status "failed", an error diagnostic with the reason, every
     model (dc_policy "model");
   - the fit does not meet the limits;
   - the model is not passive after enforcement.
+Without the input "order" the adapter searches the order: the last two refuse the run only when no order of the search
+gives a model that meets the limits and the checks and is passive.
 A rejected model is not written as a subcircuit.
 
 numpy is required. ngspice and Xyce are used for the re-simulation (input "verify") when they are on the PATH.
@@ -401,8 +403,64 @@ def fit_to_spice(request):
         return failure(tool, "input 'order' must be a positive integer (the number of poles)", measurements, files)
     candidates = [order_in] if order_in else list(range(2, max_order + 1, 2))
 
+    use_ds_limit = float(limits.get("use_max_abs_ds", max_ds))
+    use_mask = use_points(used, f)   # the data points where the simulation uses the model
+
+    def assess(model):
+        """One candidate: the passivity test (Hamiltonian), enforcement when it fails, the errors of the result against
+        the data, the checks, and "problem": the first acceptance criterion that the result does not meet, or None."""
+        a = {"before": rational.violation_bands(model), "s_before": model.response(f), "enforced": False, "iterations": 0,
+             "d_clipped": False, "lq_err": None, "use_err": None}
+        passed = a["before"] is not None and not a["before"]
+        if not passed:
+            model, a["iterations"], passed, a["d_clipped"] = rational.enforce(model, f)
+            a["enforced"] = True
+        s_fit = model.response(f)
+        err = rational.errors(s, s_fit)
+        grid = rational.check_grid(model, float(f[-1]))
+        sig = rational.sigma_max(model, grid)
+        margin = 1.0 - float(np.max(sig))
+        crossings = rational.crossings(model)
+        passive = passed and margin >= 0 and crossings is not None and len(crossings) == 0
+        if lq:
+            m = (f >= lq_band[0]) & (f <= lq_band[1])
+            l0, q0 = rational.series_lq(s[m], f[m], z0)
+            l1, q1 = rational.series_lq(s_fit[m], f[m], z0)
+            if np.any(m):
+                a["lq_err"] = {"l": float(np.max(np.abs(l1 / l0 - 1))), "q": float(np.max(np.abs(q1 / q0 - 1)))}
+        # The error in the band of use: the acceptance test is the error against the data where the simulation uses the model.
+        if np.any(use_mask):
+            ue = rational.errors(s[use_mask], s_fit[use_mask])
+            mag_d, mag_m = np.abs(s[use_mask]), np.abs(s_fit[use_mask])
+            big = mag_d >= 0.1
+            db = float(np.max(np.abs(20 * np.log10(np.maximum(mag_m[big], 1e-12)) - 20 * np.log10(mag_d[big])))) if np.any(big) else 0.0
+            a["use_err"] = {"points": int(np.sum(use_mask)), "max_abs_ds": ue["max"], "max_abs_db": db}
+        check_results, check_problem = run_checks(checks, rational, f, s, s_fit, z0)
+        lq_err, use_err, problem = a["lq_err"], a["use_err"], None
+        if err["max"] > max_ds:
+            problem = "refused: the best fit has max |dS| %.3g (order %d), above the limit %.3g" % (err["max"], model.order, max_ds)
+        elif use_err and use_err["max_abs_ds"] > use_ds_limit:
+            problem = "refused: in the band of use the fit has max |dS| %.3g against the data, above the limit %.3g" % (use_err["max_abs_ds"], use_ds_limit)
+        elif use_err and "use_max_abs_db" in limits and use_err["max_abs_db"] > float(limits["use_max_abs_db"]):
+            problem = "refused: in the band of use the fit has a magnitude error of %.3g dB against the data, above the limit %.3g dB" % (
+                use_err["max_abs_db"], float(limits["use_max_abs_db"]))
+        elif lq_err and "l_rel_error" in limits and lq_err["l"] > float(limits["l_rel_error"]):
+            problem = "refused: the L error %.3g is above the limit %.3g" % (lq_err["l"], float(limits["l_rel_error"]))
+        elif lq_err and "q_rel_error" in limits and lq_err["q"] > float(limits["q_rel_error"]):
+            problem = "refused: the Q error %.3g is above the limit %.3g" % (lq_err["q"], float(limits["q_rel_error"]))
+        elif check_problem:
+            problem = check_problem
+        elif not passive:
+            problem = "refused: the model is not passive after enforcement (margin %.3g); a non-passive model can oscillate in one circuit and not in another" % margin
+        a.update(model=model, passed=passed, s_fit=s_fit, err=err, grid=grid, sig=sig, margin=margin, crossings=crossings,
+                 passive=passive, check_results=check_results, problem=problem)
+        return a
+
+    # The order search. A candidate whose fit meets limits.max_abs_ds is assessed on every acceptance criterion; the
+    # search ends at the first candidate that meets them all. An order that fits the data and gives a model that is
+    # refused (for example not passive after enforcement) does not end the search.
     t0 = time.time()
-    search, model, err = [], None, None
+    search, accepted, first, best = [], None, None, None
     for order in candidates:
         try:
             m = rational.fit(f, s, order)
@@ -410,30 +468,32 @@ def fit_to_spice(request):
             search.append({"order": order, "error": str(e)})
             continue
         e = rational.errors(s, m.response(f))
-        search.append({"order": m.order, "max_abs_ds": e["max"], "rms_abs_ds": e["rms"]})
-        if err is None or e["max"] < err["max"]:
-            model, err = m, e
-        if e["max"] <= max_ds:
-            model, err = m, e
+        entry = {"order": m.order, "max_abs_ds": e["max"], "rms_abs_ds": e["rms"]}
+        search.append(entry)
+        if best is None or e["max"] < best[1]["max"]:
+            best = (m, e)
+        if e["max"] > max_ds:
+            continue
+        a = assess(m)
+        first = first or a
+        if a["problem"] is None:
+            accepted = a
             break
-    if model is None:
+        entry["refused"] = a["problem"]
+    if best is None:
         return failure(tool, "the vector fit failed at every order: %s" % search, measurements, files)
+    # Without an accepted candidate the report is that of the first candidate whose fit met the limit, else of the best fit.
+    a = accepted or first or assess(best[0])
     fit_s = time.time() - t0
+    assessed = sum(1 for x in search if "refused" in x)
+    model, before, enforced, iterations, d_clipped = a["model"], a["before"], a["enforced"], a["iterations"], a["d_clipped"]
+    s_before, s_fit, err, grid, sig, margin = a["s_before"], a["s_fit"], a["err"], a["grid"], a["sig"], a["margin"]
+    crossings, passive, lq_err, use_err = a["crossings"], a["passive"], a["lq_err"], a["use_err"]
+    check_results, problem = a["check_results"], a["problem"]
+    if problem and assessed > 1:
+        problem += ". No order of the search (%d candidates to order %d met the fit limit) gives a model that meets every criterion; fit.json has the reason for each order" % (
+            assessed, max(x["order"] for x in search if "refused" in x))
 
-    # Passivity: the Hamiltonian test, then enforcement when it fails.
-    before = rational.violation_bands(model)
-    s_before = model.response(f)
-    enforced, iterations, passed, d_clipped = False, 0, before is not None and not before, False
-    if not passed:
-        model, iterations, passed, d_clipped = rational.enforce(model, f)
-        enforced = True
-    s_fit = model.response(f)
-    err = rational.errors(s, s_fit)
-    grid = rational.check_grid(model, float(f[-1]))
-    sig = rational.sigma_max(model, grid)
-    margin = 1.0 - float(np.max(sig))
-    crossings = rational.crossings(model)
-    passive = passed and margin >= 0 and crossings is not None and len(crossings) == 0
     measurements["order"] = {"value": model.order, "unit": None, "status": "measured"}
     measurements["fit_max_abs_ds"] = {"value": err["max"], "unit": None, "status": "measured"}
     measurements["fit_rms_abs_ds"] = {"value": err["rms"], "unit": None, "status": "measured"}
@@ -443,29 +503,13 @@ def fit_to_spice(request):
             measurements[entry_name(i, j, n) + "_rms_abs_ds"] = {"value": err["entry_rms"][i][j], "unit": None, "status": "measured"}
     measurements["passivity_margin"] = {"value": margin, "unit": None, "status": "measured"}
     measurements["enforcement_max_abs_ds"] = {"value": float(np.max(np.abs(s_fit - s_before))), "unit": None, "status": "measured"}
-    lq_err = None
-    if lq:
-        m = (f >= lq_band[0]) & (f <= lq_band[1])
-        l0, q0 = rational.series_lq(s[m], f[m], z0)
-        l1, q1 = rational.series_lq(s_fit[m], f[m], z0)
-        if np.any(m):
-            lq_err = {"l": float(np.max(np.abs(l1 / l0 - 1))), "q": float(np.max(np.abs(q1 / q0 - 1)))}
-            measurements["l_max_rel_error"] = {"value": lq_err["l"], "unit": None, "status": "measured"}
-            measurements["q_max_rel_error"] = {"value": lq_err["q"], "unit": None, "status": "measured"}
+    if lq_err:
+        measurements["l_max_rel_error"] = {"value": lq_err["l"], "unit": None, "status": "measured"}
+        measurements["q_max_rel_error"] = {"value": lq_err["q"], "unit": None, "status": "measured"}
     s_dc = model.response(np.array([0.0]))[0]
-    # The error in the band of use: the acceptance test is the error against the data where the simulation uses the model.
-    use_mask = use_points(used, f)
-    use_err = None
-    if np.any(use_mask):
-        ue = rational.errors(s[use_mask], s_fit[use_mask])
-        mag_d, mag_m = np.abs(s[use_mask]), np.abs(s_fit[use_mask])
-        big = mag_d >= 0.1
-        db = float(np.max(np.abs(20 * np.log10(np.maximum(mag_m[big], 1e-12)) - 20 * np.log10(mag_d[big])))) if np.any(big) else 0.0
-        use_err = {"points": int(np.sum(use_mask)), "max_abs_ds": ue["max"], "max_abs_db": db}
-        measurements["use_max_abs_ds"] = {"value": ue["max"], "unit": None, "status": "measured"}
-        measurements["use_max_abs_db"] = {"value": db, "unit": "dB", "status": "measured"}
-
-    check_results, check_problem = run_checks(checks, rational, f, s, s_fit, z0)
+    if use_err:
+        measurements["use_max_abs_ds"] = {"value": use_err["max_abs_ds"], "unit": None, "status": "measured"}
+        measurements["use_max_abs_db"] = {"value": use_err["max_abs_db"], "unit": "dB", "status": "measured"}
     for r in check_results:
         if r["max_rel_error"] is not None:
             measurements["check_%s_max_rel_error" % r["name"]] = {"value": r["max_rel_error"], "unit": None, "status": "measured"}
@@ -510,23 +554,6 @@ def fit_to_spice(request):
         rpt.append("DC (model, not data): " + diag)
     report_path = os.path.join(work_dir, "fit.json")
     outputs = []
-    problem = None
-    use_ds_limit = float(limits.get("use_max_abs_ds", max_ds))
-    if err["max"] > max_ds:
-        problem = "refused: the best fit has max |dS| %.3g (order %d), above the limit %.3g" % (err["max"], model.order, max_ds)
-    elif use_err and use_err["max_abs_ds"] > use_ds_limit:
-        problem = "refused: in the band of use the fit has max |dS| %.3g against the data, above the limit %.3g" % (use_err["max_abs_ds"], use_ds_limit)
-    elif use_err and "use_max_abs_db" in limits and use_err["max_abs_db"] > float(limits["use_max_abs_db"]):
-        problem = "refused: in the band of use the fit has a magnitude error of %.3g dB against the data, above the limit %.3g dB" % (
-            use_err["max_abs_db"], float(limits["use_max_abs_db"]))
-    elif lq_err and "l_rel_error" in limits and lq_err["l"] > float(limits["l_rel_error"]):
-        problem = "refused: the L error %.3g is above the limit %.3g" % (lq_err["l"], float(limits["l_rel_error"]))
-    elif lq_err and "q_rel_error" in limits and lq_err["q"] > float(limits["q_rel_error"]):
-        problem = "refused: the Q error %.3g is above the limit %.3g" % (lq_err["q"], float(limits["q_rel_error"]))
-    elif check_problem:
-        problem = check_problem
-    elif not passive:
-        problem = "refused: the model is not passive after enforcement (margin %.3g); a non-passive model can oscillate in one circuit and not in another" % margin
     commands = []
     if problem is None:
         header = ["%s: rational model of %s (S-parameters, %d ports), simra touchstone adapter, fit_to_spice" % (

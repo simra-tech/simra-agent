@@ -365,9 +365,11 @@ class BandOfUseChecks(unittest.TestCase):
 
     def test_a_fit_inside_the_ds_limit_with_a_wrong_q_is_refused(self):
         # A skin-effect loss with the default limit (max |dS| 0.01): the S-parameters are close, the loss is not.
+        # The order is given: the automatic search would go on to an order that meets the check (see OrderSearch).
         loose = {}
         plain = self.fit(dict(loose))
         self.assertEqual(plain["status"], "completed", plain["diagnostics"])
+        loose = {"order": plain["measurements"]["order"]["value"]}
         resp = self.fit(dict(loose, checks=[{"name": "tank_q", "kind": "q", "ports": [1, 2], "band_hz": [5.8e10, 6.2e10], "tol_rel": 0.05}]))
         self.assertEqual(resp["status"], "failed")
         self.assertIn("check 'tank_q'", resp["diagnostics"][0]["message"])
@@ -385,6 +387,85 @@ class BandOfUseChecks(unittest.TestCase):
         self.assertIn("no point", none["diagnostics"][0]["message"])
 
 
+def pi_with_dc(f, c1, r, l, c2):
+    """A pi network with a DC point: C1 at port 1, a series R + L, C2 at port 2. At 0 Hz the largest singular value of
+    S is 1 (equal voltages at both ports give no current), and at infinite frequency also (each C is a short): the
+    network is at the limit of passivity at both ends, where the enforcement is hardest."""
+    w = 2 * np.pi * f
+    ys = 1.0 / (r + 1j * w * l)
+    y = np.zeros((len(f), 2, 2), dtype=complex)
+    y[:, 0, 0] = ys + 1j * w * c1
+    y[:, 1, 1] = ys + 1j * w * c2
+    y[:, 0, 1] = y[:, 1, 0] = -ys
+    return s_from_y(y, np.array([50.0, 50.0]))
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
+class OrderSearch(unittest.TestCase):
+    """The automatic order search ends at the lowest order whose model meets every acceptance criterion. Before, it
+    ended at the lowest order that met limits.max_abs_ds; when that model was refused for another reason (not passive
+    after enforcement, a check above its tolerance), the run failed although a higher order of the search passed."""
+    Q_CHECK = {"name": "tank_q", "kind": "q", "ports": [1, 2], "band_hz": [5.8e10, 6.2e10], "tol_rel": 0.05}
+
+    def fit(self, inputs, f, s):
+        resp, root = run(dict({"touchstone": "x.s2p", "verify": []}, **inputs), {"x.s2p": touchstone_text(f, s, [50, 50], "x.s2p")})
+        self.addCleanup(shutil.rmtree, root)
+        with open(os.path.join(root, "work", "fit.json")) as fh:
+            return resp, json.load(fh)["fit"]["search"]
+
+    def check_search(self, resp, search):
+        """The accepted order is the last entry; each earlier entry that met the fit limit has its reason."""
+        self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+        self.assertEqual(search[-1]["order"], resp["measurements"]["order"]["value"])
+        self.assertNotIn("refused", search[-1])
+        for entry in search[:-1]:
+            self.assertTrue(entry["max_abs_ds"] > 0.01 or entry["refused"].startswith("refused: "), entry)
+
+    def test_a_pi_network_with_a_dc_point_gets_a_passive_model(self):
+        nets = {"a": ((0.08e-12, 2.0, 1.0e-9, 0.025e-12), np.linspace(0, 2.4e10, 97)),
+                "b": ((0.1e-12, 3.0, 1.5e-9, 0.02e-12), np.linspace(0, 3e10, 61)),
+                "c": ((0.15e-12, 4.0, 1.3e-9, 0.015e-12), np.linspace(0, 3e10, 121))}
+        for name, (values, f) in nets.items():
+            with self.subTest(net=name):
+                resp, search = self.fit({"uses": {"band_hz": [float(f[1]), float(f[-1])]}}, f, pi_with_dc(f, *values))
+                self.check_search(resp, search)
+                self.assertGreaterEqual(resp["measurements"]["passivity_margin"]["value"], 0)
+                self.assertLessEqual(resp["measurements"]["fit_max_abs_ds"]["value"], 0.01)
+                # A given order gets no search: an order that the search refused is refused with the same reason.
+                for entry in search:
+                    if "refused" in entry:
+                        one, _ = self.fit({"uses": {"band_hz": [float(f[1]), float(f[-1])]}, "order": entry["order"]}, f, pi_with_dc(f, *values))
+                        self.assertEqual(one["status"], "failed")
+                        self.assertEqual(one["diagnostics"][0]["message"], entry["refused"])
+                        self.assertFalse(any(o.get("role") == "subckt" for o in one["outputs"]))
+
+    def test_the_search_goes_on_after_a_refused_check(self):
+        f = np.linspace(1e9, 2e11, 200)
+        s = lossy_pi(f, skin=True)
+        uses = {"band_hz": [5e10, 7e10], "dc": False}
+        # Control: without a check the lowest order that meets the fit limit is taken, and nothing is refused.
+        plain, plain_search = self.fit({"uses": uses}, f, s)
+        self.check_search(plain, plain_search)
+        self.assertFalse(any("refused" in e for e in plain_search))
+        low = plain["measurements"]["order"]["value"]
+        # With the Q check the model of that order is refused (7 % against 5 %), and a higher order meets the check.
+        resp, search = self.fit({"uses": uses, "checks": [self.Q_CHECK]}, f, s)
+        self.check_search(resp, search)
+        self.assertGreater(resp["measurements"]["order"]["value"], low)
+        self.assertLessEqual(resp["measurements"]["check_tank_q_max_rel_error"]["value"], 0.05)
+        refused = [e for e in search if "refused" in e]
+        self.assertEqual(refused[0]["order"], low)
+        self.assertIn("check 'tank_q'", refused[0]["refused"])
+        # No order meets a tolerance of 1e-4: the refusal stays, with the values of the first candidate.
+        none, search = self.fit({"uses": uses, "max_order": 12, "checks": [dict(self.Q_CHECK, tol_rel=1e-4)]}, f, s)
+        self.assertEqual(none["status"], "failed")
+        self.assertEqual(none["measurements"]["order"]["value"], low)
+        self.assertTrue(none["diagnostics"][0]["message"].startswith(refused[0]["refused"].split(", above the tolerance")[0]))
+        self.assertIn("No order of the search", none["diagnostics"][0]["message"])
+        self.assertTrue(all("refused" in e for e in search if e["max_abs_ds"] <= 0.01))
+        self.assertFalse(any(o.get("role") == "subckt" for o in none["outputs"]))
+
+
 REFS = os.environ.get("SIMRA_TEST_REFERENCES")
 TANK = os.path.join(REFS, "vco-sg13g2", "em", "vco_tank.s5p") if REFS else None
 
@@ -395,16 +476,21 @@ class TankFitAcceptance(unittest.TestCase):
     130 GHz has the Q of the data."""
     CHECK = [{"name": "tank_q", "kind": "q", "ports": [1, 2], "short": [5], "band_hz": [5.8e10, 6.4e10], "tol_rel": 0.05}]
 
-    def fit(self, band, limit):
+    def fit(self, band, limit, order=None):
         with open(TANK) as fh:
             text = fh.read()
-        resp, root = run({"touchstone": "vco_tank.s5p", "name": "vco_tank", "uses": {"band_hz": [1e9, band], "dc": True}, "fit_band_hz": [0, band],
-                          "limits": {"max_abs_ds": limit}, "checks": self.CHECK, "verify": []}, {"vco_tank.s5p": text})
+        inputs = {"touchstone": "vco_tank.s5p", "name": "vco_tank", "uses": {"band_hz": [1e9, band], "dc": True}, "fit_band_hz": [0, band],
+                  "limits": {"max_abs_ds": limit}, "checks": self.CHECK, "verify": []}
+        if order:
+            inputs["order"] = order
+        resp, root = run(inputs, {"vco_tank.s5p": text})
         self.addCleanup(shutil.rmtree, root)
         return resp
 
     def test_the_260_ghz_fit_is_refused_by_the_q_check(self):
-        resp = self.fit(2.6e11, 0.012)
+        # Order 12 is the lowest order that meets the limit 0.012 (README, "Band-of-use checks"). The order is given:
+        # the automatic search would go on to the higher orders.
+        resp = self.fit(2.6e11, 0.012, order=12)
         self.assertEqual(resp["status"], "failed")
         self.assertIn("check 'tank_q'", resp["diagnostics"][0]["message"])
 
