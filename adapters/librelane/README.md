@@ -23,10 +23,13 @@ four operations:
   same for the metrics of a replay of this step.
 
   The metrics of the last state of a run repeat the numbers of earlier steps. `read` uses the metrics that each step
-  computed (`or_metrics_out.json`), and gives a warning for a corner whose newest number has a lower level than the
-  newest level of the run. Other warnings: a corner name that does not agree with the header of the library that the
-  corner loaded; a step that did not end; a repair table with a known pattern (see the openroad adapter); a design
-  input that is newer than the run.
+  computed: `or_metrics_out.json`, or for a timing step of all corners the metrics that differ from the input state
+  and the metrics that the log of a corner printed (a line `%OL_METRIC`). A corner log without a metric of its corner
+  gives the warning that the timing analysis of this corner did not run in the step: the slack of the corner stays
+  the number of the earlier step, with the level of that step. `read` gives a warning for a corner whose newest
+  number has a lower level than the newest level of the run. Other warnings: a corner name that does not agree with
+  the header of the library that the corner loaded; a step that did not end; a repair table with a known pattern (see
+  the openroad adapter); a design input that is newer than the run.
 - `compare`: two runs in. It gives the settings that differ, the first step that reads one of them and the first
   step whose netlists or metrics differ. A changed setting with no different step had no effect. A difference
   before the first step that reads the setting comes from another input.

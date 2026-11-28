@@ -106,20 +106,59 @@ def steps_of(run):
     return sorted(steps, key=lambda s: s["index"])
 
 
+METRIC_LINE = re.compile(r"^%OL_METRIC(?:_[A-Z])?[ \t]+(\S+)[ \t]", re.M)
+ERROR_LINE = re.compile(r"^\s*\[?error\b", re.I)
+
+
+def corner_logs(directory):
+    """The corner logs of a timing step of all corners: {corner: path of <corner>/sta.log}."""
+    return {n: os.path.join(directory, n, "sta.log") for n in sorted(os.listdir(directory))
+            if os.path.isfile(os.path.join(directory, n, "sta.log"))}
+
+
 def _fresh(directory):
     own = load(os.path.join(directory, "or_metrics_out.json"))
     if isinstance(own, dict):
         return own
     state_in = load(os.path.join(directory, "state_in.json"))
     after = (load(os.path.join(directory, "state_out.json")) or {}).get("metrics") or {}
-    corners = {n for n in os.listdir(directory) if os.path.isfile(os.path.join(directory, n, "sta.log"))}
     # Without the input state, no metric can be told from a carried one.
     before = (state_in or {}).get("metrics") or {}
     fresh = {k: v for k, v in after.items() if k not in before or before[k] != v} if isinstance(state_in, dict) else {}
-    for key, value in after.items():
-        if "corner:" in key and key.split("corner:")[-1] in corners:
-            fresh[key] = value
+    # A metric that a corner log of the step printed is a metric of this step, also with the value of before. A
+    # corner log without the metric line is no evidence: the tool can end with an error and no result.
+    for log in corner_logs(directory).values():
+        try:
+            text = orlog.read_text(log)
+        except (OSError, EOFError, ValueError):
+            continue
+        for key in METRIC_LINE.findall(text):
+            if key in after:
+                fresh[key] = after[key]
     return fresh
+
+
+def corners_not_run(steps):
+    """The corner logs of the completed steps that gave no metric of their corner: the timing analysis of this
+    corner did not run in the step. [{step, corner, message}]"""
+    out = []
+    for step in steps:
+        if not step["done"]:
+            continue
+        for corner, log in corner_logs(step["dir"]).items():
+            if any(key.endswith("corner:" + corner) for key in step["fresh"]):
+                continue
+            try:
+                lines = orlog.read_text(log).splitlines()
+            except (OSError, EOFError, ValueError):
+                lines = []
+            at = next((k for k, line in enumerate(lines) if ERROR_LINE.match(line)), None)
+            error = " (line {}: {})".format(at + 1, lines[at].strip()[:200]) if at is not None else ""
+            out.append({"step": step["name"], "corner": corner, "message": (
+                "step {} ({}): the log {}/sta.log has no metric of the corner {}{}: the timing analysis of this corner "
+                "did not run in this step. A slack of this corner in the record is from an earlier step.").format(
+                    step["name"], step["id"], corner, corner, error)})
+    return out
 
 
 def _has(steps, step, word):

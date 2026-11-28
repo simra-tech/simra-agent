@@ -24,7 +24,9 @@ earlier steps count). With a file without wire resistance the measurement is "fa
 reason names the file and the number of the tool, and the report keeps the number.
 Diagnostics (warnings): an extracted SPEF file without wire resistance (no resistance segment, only segments
 of 0 ohm, or too many of them; see the openroad adapter, operation spef); a corner whose newest slack has a lower
-level than the newest level of the run; a corner name that does not agree with the header of the library that the
+level than the newest level of the run; a corner log of a timing step without a metric of its corner (the analysis
+of this corner did not run in the step; the log file alone does not make a carried number a new one); a corner
+name that does not agree with the header of the library that the
 corner loaded; a step that did not end; a repair table with a known pattern; a design input that is newer than
 the run; a comparison that shows no effect of a changed setting, or a difference that the setting cannot cause.
 
@@ -226,6 +228,8 @@ def read(request):
                          route["core_usage_pct_estimate"]), route["step"]))
     for text in run_reader.unfinished(run, steps):
         diagnostics.append(warning(text, display(run, root)))
+    for finding in run_reader.corners_not_run(steps):
+        diagnostics.append(warning(finding["message"], "{}/{}/sta.log".format(finding["step"], finding["corner"])))
     for text in run_reader.carried(rows):
         diagnostics.append(warning(text, display(run, root)))
     for text in run_reader.label_findings(run_reader.libraries(steps), run):

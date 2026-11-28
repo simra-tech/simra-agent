@@ -85,21 +85,31 @@ def make_run(design, tag, settings=None, netlist="module a; endmodule\n", buffer
 POST_SLACK = {"nom_fast_1p32V_m40C": (8.26, 0.118), "nom_slow_1p08V_125C": (1.86, 0.635), "nom_typ_1p20V_25C": (5.86, 0.299)}
 
 
-def add_post(run, loaded=None, spef_state=None):
-    """Step 55 of a run: the timing analysis with extracted wires, with the setup and hold slack of POST_SLACK. The
-    sta.log of each corner names the SPEF file that the corner loaded, in the words of the flow (loaded: {corner:
-    path, or None for no line}; default: 45-openroad-rcx/nom/a.nom.spef). spef_state goes into the input state."""
+def add_post(run, loaded=None, spef_state=None, values=None, state_before=None, failed=()):
+    """Step 55 of a run: the timing analysis with extracted wires, with the setup and hold slack of POST_SLACK (or
+    values). The sta.log of each corner names the SPEF file that the corner loaded, in the words of the flow
+    (loaded: {corner: path, or None for no line}; default: 45-openroad-rcx/nom/a.nom.spef), and has one metric line
+    for each slack. spef_state goes into the input state.
+
+    With state_before (the metrics of the input state) the step is written as a timing step of all corners writes
+    it: no or_metrics_out.json, and the output state is the input state with the slack values. A corner of
+    `failed` has a log with an error line and no metric line."""
     directory = os.path.join(run, "55-openroad-stapostpnr")
     fresh = {}
-    for corner, values in POST_SLACK.items():
-        fresh.update(slack(corner, *values))
+    for corner, pair in (values or POST_SLACK).items():
+        fresh.update(slack(corner, *pair))
         path = (loaded or {}).get(corner, os.path.join(run, "45-openroad-rcx", "nom", "a.nom.spef"))
-        line = "Reading top-level design parasitics for the '{0}' corner at '{1}'…\n+ read_spef -corner {0} {1}\n".format(corner, path)
-        write(os.path.join(directory, corner, "sta.log"), line if path else "\n")
+        text = "Reading top-level design parasitics for the '{0}' corner at '{1}'…\n+ read_spef -corner {0} {1}\n".format(corner, path) if path else "\n"
+        if corner in failed:
+            text = "Error: no network has been linked.\n"
+        else:
+            text += "".join("%OL_METRIC_F {} {}\n".format(key, value) for key, value in slack(corner, *pair).items())
+        write(os.path.join(directory, corner, "sta.log"), text)
     write(os.path.join(directory, "config.json"), {"meta": {"step": "OpenROAD.STAPostPNR"}, "PNR_CORNERS": CORNERS, "CLOCK_PERIOD": 9.1})
-    write(os.path.join(directory, "state_in.json"), {"metrics": {}, "spef": spef_state or {}})
-    write(os.path.join(directory, "state_out.json"), {"metrics": fresh})
-    write(os.path.join(directory, "or_metrics_out.json"), fresh)
+    write(os.path.join(directory, "state_in.json"), {"metrics": state_before or {}, "spef": spef_state or {}})
+    write(os.path.join(directory, "state_out.json"), {"metrics": dict(state_before or {}, **fresh)})
+    if state_before is None:
+        write(os.path.join(directory, "or_metrics_out.json"), fresh)
     return directory
 
 
@@ -236,6 +246,33 @@ class Reader(Design):
         # Negative control: the default limit, and a wrong value.
         self.assertEqual(self.call("read", {"run": "runs/r1"})["measurements"]["setup_ws_ns@" + SLOW]["status"], "measured")
         self.assertEqual(self.call("read", {"run": "runs/r1", "max_spef_mb": "all"})["status"], "failed")
+
+    def test_corner_log_without_a_metric_does_not_make_a_carried_slack_a_new_one(self):
+        # Step 38 gave 1.6 and 0.03 ns for each corner (wires estimated from the placement). The timing step with
+        # extracted wires has the same numbers in its input state and in its output state. The log of the slow
+        # corner has an error line and no metric line; the logs of the other corners print the metrics.
+        run = make_run(self.design, "r1", mid_corners=CORNERS)
+        self.add_rcx(run, "acc_lef_res.spef")
+        carried = {}
+        for corner in CORNERS:
+            carried.update(slack(corner, 1.6, 0.03))
+        add_post(run, values={corner: (1.6, 0.03) for corner in CORNERS}, state_before=carried, failed=(SLOW,))
+        response = self.call("read", {"run": "runs/r1"})
+        m = response["measurements"]
+        for check in ("setup", "hold"):
+            slow = m["{}_ws_ns@{}".format(check, SLOW)]
+            self.assertEqual((slow["level"], slow["status"]), ("placement_estimate", "measured"))
+            self.assertIn("38-openroad-stamidpnr-2", slow["source"])
+        found = [w for w in self.warnings(response) if "did not run" in w]
+        self.assertEqual(len(found), 1, self.warnings(response))
+        self.assertIn("55-openroad-stapostpnr", found[0])
+        self.assertIn(SLOW + "/sta.log", found[0])
+        self.assertIn("line 1: Error: no network has been linked.", found[0])
+        self.assertTrue(any("carry the old values" in w and SLOW in w for w in self.warnings(response)))
+        # Negative control: a corner whose log prints the metric has a new number, also with the value of before.
+        typ = m["setup_ws_ns@" + TYP]
+        self.assertEqual((typ["level"], typ["status"], typ["value"]), ("extracted", "measured", 1.6))
+        self.assertIn("55-openroad-stapostpnr", typ["source"])
 
     def add_rcx(self, run, spef, max_spef=None):
         """An extraction step with one SPEF file for each corner directory, as the flow writes it."""
