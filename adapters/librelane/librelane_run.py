@@ -166,6 +166,17 @@ def timing(run, steps):
     return rows
 
 
+def check_extraction(rows, run, steps, findings, max_zero_fraction=None, max_bytes=None):
+    """Adds "extraction" (an entry of extraction) to each timing row with the level "extracted"."""
+    by_name = {s["name"]: s for s in steps}
+    for name in sorted({r["step"] for r in rows if r["level"] == "extracted"}):
+        mine = [r for r in rows if r["step"] == name and r["level"] == "extracted"]
+        checks = extraction(by_name[name], sorted({r["corner"] for r in mine}), run, findings, max_zero_fraction, max_bytes)
+        for row in mine:
+            row["extraction"] = checks[row["corner"]]
+    return rows
+
+
 def carried(rows):
     """The findings about timing numbers of a lower level than the best level of the run: a list of texts."""
     known = [r for r in rows if r["level"]]
@@ -188,16 +199,20 @@ def carried(rows):
     return out
 
 
+def step_logs(step):
+    """The logs of a step: its own log, and the sta.log of each corner directory of a timing step."""
+    logs = [step["log"]] if step["log"] else []
+    return logs + [os.path.join(step["dir"], n, "sta.log") for n in sorted(os.listdir(step["dir"]))
+                   if os.path.isfile(os.path.join(step["dir"], n, "sta.log"))]
+
+
 def libraries(steps):
     """The Liberty files that the timing steps loaded, by corner: {corner: [path]} (from the step logs)."""
     loaded = {}
     for step in steps:
-        logs = [step["log"]] if step["log"] else []
-        logs += [os.path.join(step["dir"], n, "sta.log") for n in sorted(os.listdir(step["dir"]))
-                 if os.path.isfile(os.path.join(step["dir"], n, "sta.log"))]
         if "STA" not in step["id"]:
             continue
-        for log in logs:
+        for log in step_logs(step):
             try:
                 text = orlog.read_text(log)
             except OSError:
@@ -263,34 +278,122 @@ def spef_files(steps):
     return out
 
 
-def spef_findings(steps, max_zero_fraction=None):
-    """The resistance check of each SPEF file of the run: [{step, file, status, message}]. status is "valid",
-    "invalid" or "not run" (a file above MAX_SPEF_BYTES is not read here)."""
-    out = []
+def check_spef_file(path, name, max_zero_fraction=None, max_bytes=None):
+    """The resistance check of one SPEF file: {file, path, status, message}. status is "valid", "invalid" or
+    "not run" (a file above max_bytes, default MAX_SPEF_BYTES, is not read; a file that cannot be read)."""
     limit = orspef.MAX_ZERO_FRACTION if max_zero_fraction is None else max_zero_fraction
+    max_bytes = MAX_SPEF_BYTES if max_bytes is None else max_bytes
+    out = {"file": name, "path": path, "status": "not run", "message": None}
+    if os.path.getsize(path) > max_bytes:
+        out["message"] = ("the resistance check of {} did not run: the file has {:.0f} MB (the limit of this read is {:.0f} MB). "
+                          "Read the run again with a higher limit (input max_spef_mb), or run the openroad adapter, "
+                          "operation spef, on it.").format(name, os.path.getsize(path) / 1e6, max_bytes / 1e6)
+        return out
+    try:
+        counts = orspef.read_spef(path)
+    except (OSError, EOFError, ValueError) as e:
+        # A file that cannot be read stays in the list: its check did not run.
+        out["message"] = ("the resistance check of {} did not run: the file cannot be read ({}: {}). A .gz file must be "
+                          "gzip data, and complete.").format(name, type(e).__name__, e)
+        return out
+    out["status"], reason = orspef.check_spef(counts, limit)
+    if out["status"] == "invalid":
+        out["message"] = ("the extracted file {} is invalid: {} The slack numbers of this run with extracted wires used it. "
+                          "Find where the extraction takes the layer resistance from (the rule file of the extractor, or the "
+                          "technology LEF), and check that this source has resistance values.").format(name, reason)
+    return out
+
+
+def spef_findings(steps, max_zero_fraction=None, max_bytes=None):
+    """The resistance check of each SPEF file of the run: [{step, index, file, path, status, message}] (see
+    check_spef_file)."""
+    out = []
     for step, path in spef_files(steps):
         name = os.path.join(step["name"], os.path.relpath(path, step["dir"]))
-        if os.path.getsize(path) > MAX_SPEF_BYTES:
-            out.append({"step": step["name"], "file": name, "status": "not run", "message": (
-                "the resistance check of {} did not run: the file has {:.0f} MB (the limit of this read is {:.0f} MB). Run "
-                "the openroad adapter, operation spef, on it.").format(name, os.path.getsize(path) / 1e6, MAX_SPEF_BYTES / 1e6)})
-            continue
-        try:
-            counts = orspef.read_spef(path)
-        except (OSError, EOFError, ValueError) as e:
-            # A file that cannot be read stays in the list: its check did not run.
-            out.append({"step": step["name"], "file": name, "status": "not run", "message": (
-                "the resistance check of {} did not run: the file cannot be read ({}: {}). A .gz file must be gzip data, "
-                "and complete.").format(name, type(e).__name__, e)})
-            continue
-        status, reason = orspef.check_spef(counts, limit)
-        message = None
-        if status == "invalid":
-            message = ("the extracted file {} is invalid: {} The slack numbers of this run with extracted wires used it. "
-                       "Find where the extraction takes the layer resistance from (the rule file of the extractor, or the "
-                       "technology LEF), and check that this source has resistance values.").format(name, reason)
-        out.append({"step": step["name"], "file": name, "status": status, "message": message})
+        out.append(dict(check_spef_file(path, name, max_zero_fraction, max_bytes), step=step["name"], index=step["index"]))
     return out
+
+
+SPEF_LOAD = re.compile(r"Reading top-level design parasitics for the '([^']+)' corner at '([^']+)'")
+
+
+def spef_loads(step):
+    """The SPEF files of the top-level design that a timing step loaded, by corner: {corner: [path]} (from the
+    logs of the step)."""
+    loaded = {}
+    for log in step_logs(step):
+        try:
+            text = orlog.read_text(log)
+        except OSError:
+            continue
+        for corner, path in SPEF_LOAD.findall(text):
+            if path not in loaded.setdefault(corner, []):
+                loaded[corner].append(path)
+    return loaded
+
+
+def extraction(step, corners, run, findings, max_zero_fraction=None, max_bytes=None):
+    """The extraction behind the numbers of a timing step with the level "extracted", for each corner:
+    {corner: {status, file, message, listed}}.
+
+    status is "valid" (each SPEF file that the step loaded for the corner passed the resistance check), "invalid"
+    (one of them has no wire resistance) or "not run" (the check of one of them did not run, or no file is known).
+    A number of the step is a result with extracted wires only for "valid". The files are those that the log of
+    the corner names. When the log names none, they are the SPEF files that the earlier steps of the run wrote.
+    findings is the list of spef_findings of the run; listed is true when the message is the message of an entry
+    of this list.
+    """
+    by_path = {os.path.realpath(f["path"]): f for f in findings}
+    loads = spef_loads(step)
+    out = {}
+    for corner in corners:
+        checks = []
+        for recorded in loads.get(corner, []):
+            local = local_path(recorded, run)
+            if local is None:
+                checks.append({"file": recorded, "status": "not run", "listed": False, "message": (
+                    "the SPEF file {} that step {} loaded for the corner {} is not there: its resistance check did "
+                    "not run.").format(recorded, step["name"], corner)})
+                continue
+            key = os.path.realpath(local)
+            if key not in by_path:
+                by_path[key] = dict(check_spef_file(local, recorded, max_zero_fraction, max_bytes), listed=False)
+            checks.append(by_path[key])
+        if not checks:
+            checks = [f for f in findings if f["index"] < step["index"]]
+        if not checks:
+            checks = [{"file": None, "status": "not run", "listed": False, "message": (
+                "the logs of step {} name no SPEF file{}, and no earlier step of the run wrote one: the extraction "
+                "behind its numbers cannot be checked.").format(step["name"], " for the corner {}".format(corner) if corner else "")}]
+        worst = next((c for c in checks if c["status"] == "invalid"), None) or next(
+            (c for c in checks if c["status"] != "valid"), None)
+        out[corner] = {"status": worst["status"] if worst else "valid", "file": (worst or checks[0])["file"],
+                       "message": worst["message"] if worst else None, "listed": (worst or {}).get("listed", True)}
+    return out
+
+
+def replay_extraction(out_dir, step, run, steps, max_zero_fraction=None, max_bytes=None):
+    """The extraction behind the numbers of a replay of a timing step with the level "extracted": one entry of
+    extraction, the worst over the corners of the replay. The files are those that the logs of the replay name;
+    without them, the SPEF files that the steps of the run before this step wrote."""
+    replayed = {"dir": out_dir, "log": None, "name": step["name"], "index": step["index"]}
+    earlier = spef_findings([s for s in steps if s["index"] < step["index"]], max_zero_fraction, max_bytes)
+    checks = list(extraction(replayed, sorted(spef_loads(replayed)) or [None], run, earlier, max_zero_fraction, max_bytes).values())
+    return next((c for c in checks if c["status"] == "invalid"), None) or next(
+        (c for c in checks if c["status"] != "valid"), checks[0])
+
+
+def not_extracted_reason(check, value, unit=""):
+    """The reason of a measurement that is not a result with extracted wires (check: an entry of extraction)."""
+    if check["status"] == "invalid":
+        why = "not a result with extracted wires: the SPEF file {} of this timing run is invalid (no wire resistance).".format(check["file"])
+    elif check["file"] is None:
+        why = "not run: no SPEF file of this timing run is known, so its extraction is not checked."
+    else:
+        why = "not run: the resistance check of the SPEF file {} of this timing run did not run.".format(check["file"])
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        why += " The tool gave {}{}.".format("{:+}".format(round(value, 6)) if isinstance(value, float) else value, " " + unit if unit else "")
+    return why
 
 
 def routing(steps):

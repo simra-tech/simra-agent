@@ -13,6 +13,15 @@ four operations:
   | `global_route` | from the global route | the steps after `OpenROAD.GlobalRouting` |
   | `extracted` | extracted | `OpenROAD.STAPostPNR` |
 
+  A slack with the level `extracted` has a value only when the SPEF file that its timing step loaded for the corner
+  passed the resistance check (see below). With a file without wire resistance the measurement has the status
+  `failed`. When the check did not run (a file that is too large, cannot be read or is not there, or no file), the
+  status is `missing`. The value is null, so a requirement on it is "not measured". The reason names the file and
+  the number of the tool, and the report keeps the number with the note `SPEF invalid: no result` or `SPEF not
+  checked: no result`. The log of the corner names the file (`Reading top-level design parasitics for the '<corner>'
+  corner at '<file>'`); when it names none, the SPEF files of the earlier steps of the run count. `replay` does the
+  same for the metrics of a replay of this step.
+
   The metrics of the last state of a run repeat the numbers of earlier steps. `read` uses the metrics that each step
   computed (`or_metrics_out.json`), and gives a warning for a corner whose newest number has a lower level than the
   newest level of the run. Other warnings: a corner name that does not agree with the header of the library that the
@@ -45,9 +54,9 @@ The inputs and measurements are in [adapter.json](adapter.json).
 `read` also checks each SPEF file that a step of the run wrote (the extraction step). It gives the measurements
 `spef_files` and `spef_files_invalid`, and a warning for a file without wire resistance: no resistance segment, only
 segments of 0 ohm, or too many of them. The slack numbers with the level `extracted` used these files. A file above
-200 MB is not read, and a file that cannot be read (a `.gz` file that is not gzip data) stays in the list: the
-warning says that the check did not run, and `spef_files_not_checked` counts these files. The check is the operation `spef` of the openroad
-adapter.
+200 MB is not read (the input `max_spef_mb` changes this limit), and a file that cannot be read (a `.gz` file that
+is not gzip data) stays in the list: the warning says that the check did not run, and `spef_files_not_checked`
+counts these files. The check is the operation `spef` of the openroad adapter.
 
 The pi extension calls `read` (with `against: "auto"`) after a shell command that runs LibreLane or reads a run
 directory, and adds the warnings to the result of the command, each one time. The variable `SIMRA_FLOW_CHECK=off`

@@ -17,6 +17,7 @@ import librelane_run as reader  # noqa: E402
 FIX = os.path.join(os.path.dirname(HERE), "openroad", "fixtures")
 CORNERS = ["nom_fast_1p32V_m40C", "nom_slow_1p08V_125C", "nom_typ_1p20V_25C"]
 TYP = "nom_typ_1p20V_25C"
+SLOW = "nom_slow_1p08V_125C"
 
 
 def write(path, data):
@@ -81,6 +82,27 @@ def make_run(design, tag, settings=None, netlist="module a; endmodule\n", buffer
     return run
 
 
+POST_SLACK = {"nom_fast_1p32V_m40C": (8.26, 0.118), "nom_slow_1p08V_125C": (1.86, 0.635), "nom_typ_1p20V_25C": (5.86, 0.299)}
+
+
+def add_post(run, loaded=None, spef_state=None):
+    """Step 55 of a run: the timing analysis with extracted wires, with the setup and hold slack of POST_SLACK. The
+    sta.log of each corner names the SPEF file that the corner loaded, in the words of the flow (loaded: {corner:
+    path, or None for no line}; default: 45-openroad-rcx/nom/a.nom.spef). spef_state goes into the input state."""
+    directory = os.path.join(run, "55-openroad-stapostpnr")
+    fresh = {}
+    for corner, values in POST_SLACK.items():
+        fresh.update(slack(corner, *values))
+        path = (loaded or {}).get(corner, os.path.join(run, "45-openroad-rcx", "nom", "a.nom.spef"))
+        line = "Reading top-level design parasitics for the '{0}' corner at '{1}'…\n+ read_spef -corner {0} {1}\n".format(corner, path)
+        write(os.path.join(directory, corner, "sta.log"), line if path else "\n")
+    write(os.path.join(directory, "config.json"), {"meta": {"step": "OpenROAD.STAPostPNR"}, "PNR_CORNERS": CORNERS, "CLOCK_PERIOD": 9.1})
+    write(os.path.join(directory, "state_in.json"), {"metrics": {}, "spef": spef_state or {}})
+    write(os.path.join(directory, "state_out.json"), {"metrics": fresh})
+    write(os.path.join(directory, "or_metrics_out.json"), fresh)
+    return directory
+
+
 class Design(unittest.TestCase):
     """A design directory in a temporary directory, and one adapter call on it."""
 
@@ -142,15 +164,94 @@ class Reader(Design):
         self.assertTrue(any("one pass for each violating end point" in w for w in found))
         self.assertTrue(any("has no state_out.json" in w for w in found))
 
-    def add_rcx(self, run, spef):
+    def test_extracted_slack_of_an_extraction_without_resistance_is_not_a_measured_value(self):
+        run = make_run(self.design, "r1", mid_corners=CORNERS)
+        self.add_rcx(run, "acc_lef_res_no_resistance.spef")
+        self.add_post(run)
+        response = self.call("read", {"run": "runs/r1"})
+        self.assertEqual(response["measurements"]["spef_files_invalid"]["value"], 2)
+        for corner, values in POST_SLACK.items():
+            for check, value in zip(("setup", "hold"), values):
+                m = response["measurements"]["{}_ws_ns@{}".format(check, corner)]
+                self.assertEqual((m["value"], m["status"], m["level"]), (None, "failed", "extracted"), corner)
+                self.assertIn("45-openroad-rcx/nom/a.nom.spef of this timing run is invalid", m["reason"])
+                # The number of the tool stays in the reason and in the report, for the diagnosis.
+                self.assertIn("The tool gave {:+} ns.".format(value), m["reason"])
+        self.assertIn("{}  setup  +1.8600  extracted (SPEF invalid: no result)  55-openroad-stapostpnr".format(SLOW), response["report"])
+
+    def test_negative_control_extracted_slack_of_an_extraction_with_resistance_is_measured(self):
+        run = make_run(self.design, "r1", mid_corners=CORNERS)
+        self.add_rcx(run, "acc_lef_res.spef")
+        self.add_post(run)
+        response = self.call("read", {"run": "runs/r1"})
+        for corner, values in POST_SLACK.items():
+            for check, value in zip(("setup", "hold"), values):
+                m = response["measurements"]["{}_ws_ns@{}".format(check, corner)]
+                self.assertEqual((m["value"], m["status"], m["level"]), (value, "measured", "extracted"), corner)
+                self.assertNotIn("reason", m)
+        self.assertEqual(self.warnings(response), [])
+        self.assertIn("{}  setup  +1.8600  extracted  55-openroad-stapostpnr".format(SLOW), response["report"])
+
+    def test_extraction_check_follows_the_spef_file_that_each_corner_loaded(self):
+        run = make_run(self.design, "r1", mid_corners=CORNERS)
+        self.add_rcx(run, "acc_lef_res.spef", max_spef="acc_lef_res_no_resistance.spef")
+        rcx = os.path.join(run, "45-openroad-rcx")
+        # The fast corner loaded the file without resistance; the typical corner names a file that is not there.
+        self.add_post(run, {"nom_fast_1p32V_m40C": os.path.join(rcx, "max", "a.max.spef"), TYP: os.path.join(rcx, "gone.spef")})
+        response = self.call("read", {"run": "runs/r1"})
+        m = response["measurements"]
+        self.assertEqual((m["setup_ws_ns@" + SLOW]["status"], m["setup_ws_ns@" + SLOW]["value"]), ("measured", 1.86))
+        self.assertEqual((m["setup_ws_ns@nom_fast_1p32V_m40C"]["status"], m["setup_ws_ns@nom_fast_1p32V_m40C"]["value"]), ("failed", None))
+        self.assertIn("max/a.max.spef", m["hold_ws_ns@nom_fast_1p32V_m40C"]["reason"])
+        self.assertEqual((m["setup_ws_ns@" + TYP]["status"], m["setup_ws_ns@" + TYP]["value"]), ("missing", None))
+        self.assertIn("not run", m["setup_ws_ns@" + TYP]["reason"])
+        self.assertTrue(any("gone.spef that step 55-openroad-stapostpnr loaded" in w and "is not there" in w for w in self.warnings(response)))
+
+    def test_extracted_slack_without_a_named_spef_file_uses_the_files_of_the_run(self):
+        # The logs of the timing step name no SPEF file: the SPEF files of the earlier steps count.
+        for tag, spef, status in (("valid", "acc_lef_res.spef", "measured"), ("invalid", "acc_lef_res_no_resistance.spef", "failed"),
+                                  ("none", None, "missing")):
+            with self.subTest(tag=tag):
+                run = make_run(self.design, tag, mid_corners=CORNERS)
+                if spef:
+                    self.add_rcx(run, spef)
+                self.add_post(run, {corner: None for corner in CORNERS})
+                response = self.call("read", {"run": "runs/" + tag})
+                m = response["measurements"]["setup_ws_ns@" + SLOW]
+                self.assertEqual((m["status"], m["level"]), (status, "extracted"))
+                self.assertEqual(m["value"], 1.86 if status == "measured" else None)
+                if tag == "none":
+                    self.assertIn("not run: no SPEF file of this timing run is known", m["reason"])
+                    self.assertTrue(any("name no SPEF file" in w for w in self.warnings(response)))
+
+    def test_spef_size_limit_of_the_request(self):
+        run = make_run(self.design, "r1", mid_corners=CORNERS)
+        self.add_rcx(run, "acc_lef_res.spef")
+        self.add_post(run)
+        small = self.call("read", {"run": "runs/r1", "max_spef_mb": 0.0001})
+        self.assertEqual(small["measurements"]["spef_files_not_checked"]["value"], 2)
+        self.assertEqual((small["measurements"]["setup_ws_ns@" + SLOW]["status"], small["measurements"]["setup_ws_ns@" + SLOW]["value"]), ("missing", None))
+        self.assertIn("did not run", small["measurements"]["setup_ws_ns@" + SLOW]["reason"])
+        self.assertTrue(any("max_spef_mb" in w for w in self.warnings(small)))
+        # Negative control: the default limit, and a wrong value.
+        self.assertEqual(self.call("read", {"run": "runs/r1"})["measurements"]["setup_ws_ns@" + SLOW]["status"], "measured")
+        self.assertEqual(self.call("read", {"run": "runs/r1", "max_spef_mb": "all"})["status"], "failed")
+
+    def add_rcx(self, run, spef, max_spef=None):
         """An extraction step with one SPEF file for each corner directory, as the flow writes it."""
-        for corner in ("nom", "max"):
+        for corner, name in (("nom", spef), ("max", max_spef or spef)):
             target = os.path.join(run, "45-openroad-rcx", corner, "a.{}.spef".format(corner))
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.copy(os.path.join(FIX, spef), target)
+            shutil.copy(os.path.join(FIX, name), target)
         write(os.path.join(run, "45-openroad-rcx", "config.json"), {"meta": {"step": "OpenROAD.RCX"}})
         write(os.path.join(run, "45-openroad-rcx", "state_in.json"), {"metrics": {}})
         write(os.path.join(run, "45-openroad-rcx", "state_out.json"), {"metrics": {}})
+
+    def add_post(self, run, loaded=None):
+        """The timing step after the extraction, as the flow writes it: one directory with sta.log for each corner.
+        The log names the SPEF file that the corner loaded (loaded: {corner: path, or None for no line}; default: the
+        nom file of add_rcx)."""
+        add_post(run, loaded)
 
     def test_extracted_spef_without_resistance(self):
         run = make_run(self.design, "r1", mid_corners=CORNERS)
@@ -266,8 +367,9 @@ STEP_RUNNER = r'''"""A stand-in for `python3 -m librelane.steps run` in the test
 
 It reads the configuration and the input state of the step and writes an output directory with the files of a
 timing step: for each corner of PNR_CORNERS a setup slack of CLOCK_PERIOD - 7.5 ns and a hold slack of 0.03 ns.
-SIMRA_TEST_STEP selects a fault: "cut_state" (a state_out.json that ends after its first byte) or "exit" (the
-files of a completed step, and the exit code 255)."""
+With a SPEF file in the input state (the value of "nom_*" in "spef"), the sta.log of each corner names it in the
+words of the flow. SIMRA_TEST_STEP selects a fault: "cut_state" (a state_out.json that ends after its first byte)
+or "exit" (the files of a completed step, and the exit code 255)."""
 import json
 import os
 import sys
@@ -280,9 +382,14 @@ with open(args[args.index("-i") + 1]) as f:
 out = args[args.index("-o") + 1]
 os.makedirs(out, exist_ok=True)
 own = {}
+spef = (state.get("spef") or {}).get("nom_*")
 for corner in config.get("PNR_CORNERS") or []:
     own["timing__setup__ws__corner:" + corner] = round(config.get("CLOCK_PERIOD", 9.1) - 7.5, 6)
     own["timing__hold__ws__corner:" + corner] = 0.03
+    if spef:
+        os.makedirs(os.path.join(out, corner))
+        with open(os.path.join(out, corner, "sta.log"), "w") as f:
+            f.write("Reading top-level design parasitics for the '{}' corner at '{}'…\n".format(corner, spef))
 metrics = dict(state.get("metrics") or {})
 metrics.update(own)
 fault = os.environ.get("SIMRA_TEST_STEP")
@@ -292,7 +399,6 @@ for name, text in (("or_metrics_out.json", json.dumps(own)), ("sta.log", "\n"),
         f.write(text)
 sys.exit(255 if fault == "exit" else 0)
 '''
-SLOW = "nom_slow_1p08V_125C"
 
 
 class Replay(Design):
@@ -371,6 +477,26 @@ class Replay(Design):
         self.assertEqual(response["measurements"]["timing__setup__ws__corner:" + TYP]["value"], 2.5)
         self.assertEqual(response["measurements"]["metrics_changed"]["value"], 1)
         self.assertTrue(response["measurements"]["timing__setup__ws__corner:" + TYP]["source"].endswith("/out"))
+
+    def test_replay_with_extracted_wires_needs_an_extraction_with_resistance(self):
+        # Step 55 is the timing step with extracted wires; its input state names the SPEF file of the replay.
+        for spef, status in (("acc_lef_res_no_resistance.spef", "failed"), ("acc_lef_res.spef", "measured")):
+            with self.subTest(spef=spef):
+                path = os.path.join(self.design, spef)
+                shutil.copy(os.path.join(FIX, spef), path)
+                add_post(self.run_dir, spef_state={"nom_*": path})
+                response = self.call("replay", {"run": "runs/r1", "step": 55, "set": {"CLOCK_PERIOD": 10}})
+                self.assertEqual(response["status"], "completed")
+                self.assertEqual(response["measurements"]["metrics_changed"]["value"], 6)
+                m = response["measurements"]["timing__setup__ws__corner:" + SLOW]
+                self.assertEqual((m["status"], m["level"]), (status, "extracted"))
+                self.assertEqual(m["value"], 2.5 if status == "measured" else None)
+                invalid = [w for w in self.warnings(response) if "is invalid" in w]
+                self.assertEqual(len(invalid), 0 if status == "measured" else 1)
+                if status == "failed":
+                    self.assertIn(spef + " of this timing run is invalid", m["reason"])
+                    self.assertIn("The tool gave +2.5.", m["reason"])
+                    self.assertIn("SPEF invalid: no result", response["report"][0])
 
 
 class Preflight(unittest.TestCase):

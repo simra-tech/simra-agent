@@ -8,6 +8,7 @@ Operation "read". Inputs:
   against   optional; a second run directory: the read adds the comparison with it (see "compare"). The value
             "auto" takes the sibling run with the fewest different settings.
   launcher  optional; a list of files that started the run (a flow script, a job list): their hashes go into the record
+  max_spef_mb  optional; the largest SPEF file that the read checks, in MB (default 200)
 The record (input_files) has the hashes of resolved.json, of the last state, of the design inputs that the run names
 (VERILOG_FILES and the SDC files, as they are now) and of the launcher files.
 It reads the files of the run and runs no tool. Measurements: for each corner the worst setup and hold slack
@@ -15,7 +16,13 @@ It reads the files of the run and runs no tool. Measurements: for each corner th
 that step in "level" (no_wires, placement_estimate, global_route, extracted) and the step in "source"; steps,
 steps_not_done, instances, utilization, clock_buffers, timing_repair_buffers, route_usage_pct (die-wide),
 core_route_usage_pct_estimate, route_overflow; spef_files, spef_files_invalid and spef_files_not_checked (a file
-that is too large or cannot be read) when the run has extracted SPEF files. Diagnostics (warnings): an extracted SPEF file without wire resistance (no resistance segment, only segments
+that is too large or cannot be read) when the run has extracted SPEF files.
+A slack with the level "extracted" has a value only when the SPEF file that its timing step loaded for the corner
+passed the resistance check (the log of the corner names the file; when it names none, the SPEF files of the
+earlier steps count). With a file without wire resistance the measurement is "failed"; when the check did not run
+(a file that is too large, cannot be read or is not there, or no file) it is "missing". The value is null, the
+reason names the file and the number of the tool, and the report keeps the number.
+Diagnostics (warnings): an extracted SPEF file without wire resistance (no resistance segment, only segments
 of 0 ohm, or too many of them; see the openroad adapter, operation spef); a corner whose newest slack has a lower
 level than the newest level of the run; a corner name that does not agree with the header of the library that the
 corner loaded; a step that did not end; a repair table with a known pattern; a design input that is newer than
@@ -39,6 +46,8 @@ The replay has a result when the step runner ended with exit code 0 and wrote a 
 that the response is "failed": metrics_changed and views_changed are "failed" and no metric is given. A work
 directory that has a replay already keeps it: the files of the next replay are config-<n>.json, replay-<n>.log
 and out-<n> (the report names the state file).
+The metrics of a replay of the timing step with extracted wires have a value only when the SPEF files that the
+replay loaded passed the resistance check, as for "read": without that each metric is "failed" or "missing".
 A replay with "set" that changes no metric and no netlist gives a warning: the setting has no effect at this step.
 A variable in "set" that the step does not read fails the request before the run, with the steps that read it.
 
@@ -107,6 +116,24 @@ def missing(unit, reason):
     return {"value": None, "unit": unit, "status": "missing", "source": None, "reason": reason}
 
 
+def not_extracted(check, value, unit, source):
+    """The measurement of a number with the level "extracted" whose extraction did not pass the resistance check
+    (check: an entry of librelane_run.extraction): no value. "failed" for an extraction without wire resistance,
+    "missing" when the check did not run. The reason has the number of the tool."""
+    return {"value": None, "unit": unit, "status": "failed" if check["status"] == "invalid" else "missing", "source": source,
+            "level": "extracted", "reason": run_reader.not_extracted_reason(check, value, unit)}
+
+
+def spef_limit(inputs):
+    """(the size limit of a SPEF file of this request in bytes or None for the default, error text)."""
+    value = inputs.get("max_spef_mb")
+    if value is None:
+        return None, None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None, "input 'max_spef_mb' must be a number above 0"
+    return int(value * 1024 * 1024), None
+
+
 def run_dir(request, key="run"):
     name = (request.get("inputs") or {}).get(key)
     if not isinstance(name, str) or not name:
@@ -153,19 +180,28 @@ def read(request):
     run, error = run_dir(request)
     if error:
         return failure(error)
+    max_spef_bytes, error = spef_limit(request.get("inputs") or {})
+    if error:
+        return failure(error)
     steps = run_reader.steps_of(run)
     rows = run_reader.timing(run, steps)
+    # A slack with the level "extracted" is a result only when the SPEF file that its timing step loaded has wire
+    # resistance: the check of each SPEF file of the run comes first.
+    extracted = run_reader.spef_findings(steps, max_bytes=max_spef_bytes)
+    run_reader.check_extraction(rows, run, steps, extracted, max_bytes=max_spef_bytes)
     measurements, diagnostics, report = {}, [], []
     done = [s for s in steps if s["done"]]
     measurements["steps"] = measured(len(steps), "", display(run, root))
     measurements["steps_not_done"] = measured(len(steps) - len(done), "", display(run, root))
     for row in rows:
         name = "{}_ws_ns@{}".format(row["check"], row["corner"])
+        source = "{} ({})".format(row["step"], run_reader.LEVEL_TEXT[row["level"]]) if row["level"] else None
         if row["value"] is None:
             measurements[name] = missing("ns", "no step of the run computed it")
+        elif row.get("extraction") and row["extraction"]["status"] != "valid":
+            measurements[name] = not_extracted(row["extraction"], row["value"], "ns", source)
         else:
-            measurements[name] = measured(round(row["value"], 6), "ns", "{} ({})".format(
-                row["step"], run_reader.LEVEL_TEXT[row["level"]]), level=row["level"])
+            measurements[name] = measured(round(row["value"], 6), "ns", source, level=row["level"])
     last = done[-1] if done else None
     state = ((run_reader.load(os.path.join(last["dir"], "state_out.json")) or {}).get("metrics") or {}) if last else {}
     for name, key, unit in (("instances", "design__instance__count", ""), ("utilization", "design__instance__utilization", ""),
@@ -196,7 +232,6 @@ def read(request):
         diagnostics.append(warning(text, display(run, root)))
     for finding in run_reader.repair_findings(steps):
         diagnostics.append(warning(finding["message"], "{}:{}".format(finding["step"], finding["line"])))
-    extracted = run_reader.spef_findings(steps)
     if extracted:
         measurements["spef_files"] = measured(len(extracted), "", display(run, root))
         measurements["spef_files_invalid"] = measured(sum(1 for e in extracted if e["status"] == "invalid"), "", display(run, root))
@@ -204,6 +239,11 @@ def read(request):
         for entry in extracted:
             if entry["message"]:
                 diagnostics.append(warning(entry["message"], entry["file"]))
+    # An extraction that is not in the list above: a file outside the steps of the run, a file that is not there,
+    # or no file at all.
+    for message in sorted({r["extraction"]["message"] for r in rows if r.get("extraction") and r["extraction"]["message"]
+                           and not r["extraction"]["listed"]}):
+        diagnostics.append(warning(message, display(run, root)))
     newer = run_reader.changed_sources(run, steps)
     if newer:
         diagnostics.append(warning(
@@ -226,9 +266,12 @@ def read(request):
         report.append("{:>4}  {:<4}  {:<12}  {}".format(step["index"], "yes" if step["done"] else "NO", step["runtime"] or "-", step["id"]))
     report.append("corner  check  worst slack (ns)  level  step")
     for row in rows:
+        level = row["level"] or "-"
+        if row.get("extraction") and row["extraction"]["status"] != "valid":
+            # The number of the tool stays in the report; it is not a measurement.
+            level += " (SPEF invalid: no result)" if row["extraction"]["status"] == "invalid" else " (SPEF not checked: no result)"
         report.append("{}  {}  {}  {}  {}".format(
-            row["corner"], row["check"], "-" if row["value"] is None else "{:+.4f}".format(row["value"]),
-            row["level"] or "-", row["step"] or "-"))
+            row["corner"], row["check"], "-" if row["value"] is None else "{:+.4f}".format(row["value"]), level, row["step"] or "-"))
     return {"contract": CONTRACT, "status": "completed", "tool": tool(), "input_files": inputs_of(run, steps, root, (request.get("inputs") or {}).get("launcher")),
             "outputs": [], "measurements": measurements, "diagnostics": diagnostics, "report": report}
 
@@ -424,11 +467,20 @@ def replay(request):
     measurements["metrics_changed"] = measured(len(changed), "", source)
     measurements["views_changed"] = measured(len(views), "", source)
     level = run_reader.level_of(step, steps)
-    report.append("metric: value in the run -> value of the replay (step {}, {})".format(step["name"], run_reader.LEVEL_TEXT[level]))
+    # A number with the level "extracted" is a result only when the SPEF files of the replay have wire resistance.
+    check = run_reader.replay_extraction(out_dir, step, run, steps) if level == "extracted" else None
+    if check and check["status"] != "valid":
+        diagnostics.append(warning(check["message"], source))
+    report.append("metric: value in the run -> value of the replay (step {}, {}{})".format(
+        step["name"], run_reader.LEVEL_TEXT[level], "" if not check or check["status"] == "valid" else (
+            "; SPEF invalid: no result" if check["status"] == "invalid" else "; SPEF not checked: no result")))
     for key in changed[:MAX_REPORT]:
         report.append("{}: {} -> {}".format(key, old_metrics.get(key, "-"), new_metrics[key]))
         if isinstance(new_metrics[key], (int, float)) and len(measurements) < 40:
-            measurements[key] = measured(new_metrics[key], "", source, level=level)
+            if check and check["status"] != "valid":
+                measurements[key] = not_extracted(check, new_metrics[key], "", source)
+            else:
+                measurements[key] = measured(new_metrics[key], "", source, level=level)
     if len(changed) > MAX_REPORT:
         report.append("... {} more in {}".format(len(changed) - MAX_REPORT, display(os.path.join(out_dir, "or_metrics_out.json"), root)))
     if overrides and not changed and not views:
