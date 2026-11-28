@@ -69,8 +69,12 @@ turns this off.
 
 The timing step check is part of the same hook: after a shell command with exit code 0 that wrote the log of a
 timing step (a file named `sta`, `opensta` or `timing`, or a log with timing commands) and no file with a slack line
-of this run, the result gets the note `Simra timing check: not run` with the first error line. For a log that the command appended to, only the new part counts: a slack line of an older
-run is not a result of this command. The step directories of a LibreLane run are not part of this check.
+of this run, the result gets the note `Simra timing check: not run` with the first error line. For a log that the
+command appended to, only the new part counts: a slack line of an older run is not a result of this command. A log
+of a run without a constrained path is not run too: the tool prints `No paths found.` or a worst slack of `INF`, a
+wns and a tns of 0, and no slack value (a slack line, a worst slack with a number, or a negative wns). The note
+names the line and says to check the clock and the constraints. One check without a path next to a check with
+paths is a result. The step directories of a LibreLane run are not part of this check.
 
 The command check is another hook, off by default (`SIMRA_COMMAND_CHECK=on`): after a shell command with exit code
 0, it adds the logs with error lines and the empty result files that the command wrote. In the pilots of

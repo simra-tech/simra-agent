@@ -4,6 +4,10 @@
 //
 // A finding means: the command wrote the log of a timing step, and no file that the command wrote has a slack line of
 // this run (a complete slack line of a path report, or a wns, tns or worst slack line). Such a step is "not run". The openroad adapter (operation timing) makes the record of one log.
+//
+// A run without a constrained path is "not run" too: the tool prints 'No paths found.' or a worst slack of INF, and
+// a wns and a tns of 0. Such a log has summary lines and no slack value (a slack line, a worst slack with a number, or
+// a negative wns). The openroad adapter has the same rule.
 
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
@@ -17,6 +21,8 @@ export interface TimingStepFinding {
 	problem: { path: string; line: number; text: string } | null;
 	/** true: a log has slack lines of an older run, before the part that this command wrote. */
 	stale?: boolean;
+	/** true: the timing tool found no constrained path (problem is the line that says so). */
+	noPaths?: boolean;
 }
 
 const TEXT_FILE = /\.(log|out|txt|rpt|err)$/i;
@@ -40,14 +46,68 @@ export function hasTimingResult(text: string): boolean {
 	return TIMING_RESULT.test(text);
 }
 
+const SLACK_LINE = new RegExp(String.raw`^\s*${NUMBER}\s+slack \((?:MET|VIOLATED)\)\s*$`);
+const SUMMARY_LINE = new RegExp(String.raw`^\s*(wns|tns|worst slack)\s+(?:(max|min)\s+)?(${NUMBER})\s*$`);
+/** A report without a constrained path: 'No paths found.', or a worst slack of INF (with its check, max or min). */
+const NO_PATHS_LINE = /^\s*No paths found\.?\s*$/;
+const INFINITE_SLACK = /^\s*worst slack\s+(?:(max|min)\s+)?[-+]?INF\s*$/i;
+const PATH_TYPE = /^\s*Path Type:\s*(max|min)\b/;
+
+interface RunScan {
+	/** true when the last run in the lines has a timing result. */
+	result: boolean;
+	/** The index of the last result line (a slack line or a summary line), or -1. */
+	last: number;
+	/** The index of the line that says that the tool found no constrained path, when this is why there is no result. */
+	noPaths: number | null;
+}
+
 /**
- * true when the last run in the text has a timing result: the text has a result line, and no line after the last
- * result line says that the tool had no design (a log that a script appends to can have the slack of an older run).
+ * The timing result of the last run in the lines. There is a result when the lines have a result line, no line after
+ * the last result line says that the tool had no design (a log that a script appends to can have the slack of an
+ * older run), and the tool found a constrained path. It found none when a line says so and the lines have no slack
+ * value, or when the newest worst slack line of a check (max or min) is INF after a slack value of that check. One
+ * check without a path next to a check with paths is a result.
  */
-function lastRunHasResult(lines: string[]): boolean {
+function scanRun(lines: string[]): RunScan {
 	let last = -1;
-	for (let k = lines.length - 1; k >= 0 && last < 0; k--) if (TIMING_RESULT.test(lines[k])) last = k;
-	return last >= 0 && !lines.slice(last + 1).some((l) => NO_DESIGN.test(l));
+	let values = 0;
+	let firstNoPaths = -1;
+	let check: string | null = null;
+	const lastValue = new Map<string, number>();
+	const lastInfinite = new Map<string, number>();
+	for (let k = 0; k < lines.length; k++) {
+		const line = lines[k];
+		let m: RegExpExecArray | null;
+		if (SLACK_LINE.test(line)) {
+			last = k;
+			values++;
+			if (check) lastValue.set(check, k);
+			check = null;
+		} else if ((m = PATH_TYPE.exec(line))) {
+			check = m[1];
+		} else if ((m = SUMMARY_LINE.exec(line))) {
+			last = k;
+			// A wns is never above 0: a wns of 0 and a tns are not slack values.
+			if (m[1] === "worst slack" || (m[1] === "wns" && Number(m[3]) < 0)) {
+				values++;
+				if (m[2]) lastValue.set(m[2], k);
+			}
+		} else if ((m = INFINITE_SLACK.exec(line))) {
+			if (firstNoPaths < 0) firstNoPaths = k;
+			if (m[1]) lastInfinite.set(m[1], k);
+		} else if (NO_PATHS_LINE.test(line)) {
+			if (firstNoPaths < 0) firstNoPaths = k;
+		} else if (line.startsWith("Startpoint:")) {
+			check = null;
+		}
+	}
+	if (firstNoPaths >= 0 && values === 0) return { result: false, last, noPaths: firstNoPaths };
+	for (const [name, at] of lastInfinite) {
+		const value = lastValue.get(name);
+		if (value !== undefined && value < at) return { result: false, last, noPaths: at };
+	}
+	return { result: last >= 0 && !lines.slice(last + 1).some((l) => NO_DESIGN.test(l)), last, noPaths: null };
 }
 
 const checked = (path: string) => TEXT_FILE.test(path) && !FLOW_STEP_DIR.test(path);
@@ -93,6 +153,7 @@ export function timingStepFinding(root: string, sinceMs: number, before?: Map<st
 	const logs: string[] = [];
 	let problem: TimingStepFinding["problem"] = null;
 	let stale = false;
+	let noPaths = false;
 	for (const file of filesChangedSince(root, sinceMs)) {
 		const path = relative(root, file.path);
 		// The step directories of a LibreLane run are read by the librelane adapter (operation read), not here.
@@ -113,28 +174,39 @@ export function timingStepFinding(root: string, sinceMs: number, before?: Map<st
 		const head = appended ? data.subarray(0, old).toString("utf8") : "";
 		const text = appended ? data.subarray(old).toString("utf8") : whole;
 		const lines = text.split("\n");
-		if (lastRunHasResult(lines)) return null;
-		if (!TIMING_NAME.test(basename(path)) && !TIMING_TEXT.test(whole)) continue;
+		const run = scanRun(lines);
+		if (run.result) return null;
+		// A file with a summary line is the output of a timing tool, whatever its name is.
+		if (!TIMING_NAME.test(basename(path)) && !TIMING_TEXT.test(whole) && run.noPaths === null) continue;
 		logs.push(path);
+		const headLines = head ? head.split("\n").length - 1 : 0;
+		if (run.noPaths !== null) {
+			// The first log without a constrained path gives the problem line: it tells more than an error line of another log.
+			if (!noPaths) problem = { path, line: run.noPaths + 1 + headLines, text: lines[run.noPaths].trim().slice(0, 200) };
+			noPaths = true;
+			continue;
+		}
 		if (hasTimingResult(whole)) stale = true;
 		if (!problem) {
-			let last = -1;
-			for (let k = lines.length - 1; k >= 0 && last < 0; k--) if (TIMING_RESULT.test(lines[k])) last = k;
-			const tail = lines.slice(last + 1);
+			const tail = lines.slice(run.last + 1);
 			const at = tail.findIndex((l) => NO_DESIGN.test(l));
 			const first = at >= 0 ? { line: at + 1, text: tail[at].trim().slice(0, 200) } : errorLines(tail.join("\n"))[0];
-			const offset = last + 1 + (head ? head.split("\n").length - 1 : 0);
-			if (first) problem = { path, line: first.line + offset, text: first.text };
+			if (first) problem = { path, line: first.line + run.last + 1 + headLines, text: first.text };
 		}
 	}
-	return logs.length ? { logs: logs.sort(), problem, ...(stale ? { stale: true } : {}) } : null;
+	return logs.length ? { logs: logs.sort(), problem, ...(stale ? { stale: true } : {}), ...(noPaths ? { noPaths: true } : {}) } : null;
 }
 
 /** The note for the agent. */
 export function formatTimingStepFinding(f: TimingStepFinding): string {
-	const rows = ["", `Simra timing check: not run. The command ended with exit code 0 and wrote the log of a timing step (${f.logs.slice(0, 4).join(", ")}), but no file that it wrote has a slack line of this run.`];
+	const rows = ["", `Simra timing check: not run. The command ended with exit code 0 and wrote the log of a timing step (${f.logs.slice(0, 4).join(", ")}), but no file that it wrote has a slack ${f.noPaths ? "value" : "line"} of this run.`];
 	if (f.problem) rows.push(`- ${f.problem.path}:${f.problem.line}: ${f.problem.text}`);
 	if (f.stale) rows.push("- The slack lines in the log are from an older run: the last run in the log has none.");
+	if (f.noPaths) {
+		rows.push("- The timing tool found no constrained path: it made no timing check. A wns or a tns of 0 in such a log is not a result.");
+		rows.push("Record this timing step as not run, not as passed. Find why no path has a constraint (the clock definition, the port name of the clock, the SDC file that the tool read), run the step again, and check that the new log has slack lines. The openroad adapter, operation timing, makes the record of a timing log.");
+		return rows.join("\n");
+	}
 	rows.push("Record this timing step as not run, not as passed. Timing reports in the tree are from an earlier run. Find why the tool had no design (the netlist that it read, the name of the top module), run the step again, and check that the new log has slack lines. The openroad adapter, operation timing, makes the record of a timing log.");
 	return rows.join("\n");
 }

@@ -155,3 +155,53 @@ test("timing check: a log that the command wrote again, longer than before, is r
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("timing check: a log of a run without a constrained path is not run, also with a wns of 0", () => {
+	// The fixture is the log of OpenSTA for a netlist without a clock: 'No paths found.', wns 0, tns 0, worst slack INF.
+	const dir = workspace({}, { "out/run.log": "sta_no_paths.log" });
+	try {
+		const found = timingStepFinding(dir, 0);
+		assert.deepEqual(found?.logs, ["out/run.log"]);
+		assert.deepEqual(found?.problem, { path: "out/run.log", line: 1, text: "No paths found." });
+		assert.equal(found?.noPaths, true);
+		const note = formatTimingStepFinding(found!);
+		assert.match(note, /Simra timing check: not run/);
+		assert.match(note, /out\/run\.log:1: No paths found\./);
+		assert.match(note, /no constrained path/);
+		assert.match(note, /clock/);
+		assert.doesNotMatch(note, /older run/);
+		assert.doesNotMatch(note, /had no design/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check: a worst slack of INF alone, and one after the slack values of the same check, are not run", () => {
+	const dir = workspace({ "a/sta.log": "worst slack max INF\n", "b/sta.log": "worst slack max 0.25\nwns max 0.00\nworst slack max INF\n" });
+	try {
+		assert.deepEqual(timingStepFinding(dir, 0)?.logs, ["a/sta.log", "b/sta.log"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check, negative control: a wns of 0 with a slack value, and a check without a path next to a check with paths, are results", () => {
+	const logs = {
+		// A constrained design that meets its timing.
+		"met/sta.log": "wns max 0.00\ntns max 0.00\nworst slack max 1.20\n",
+		// The hold check has no path; the setup check has one (a slack line of a path report).
+		"one/sta.log": "No paths found.\nworst slack min INF\nStartpoint: a\nPath Type: max\n   2.05   slack (MET)\n",
+		// A wns line alone: the log does not say that the tool found no path.
+		"wns/sta.log": "wns max 0.00\n",
+		// The run after the one without a path has a slack value of the same check.
+		"again/sta.log": "worst slack max INF\nworst slack max 0.25\n",
+	};
+	for (const [name, text] of Object.entries(logs)) {
+		const dir = workspace({ [name]: text });
+		try {
+			assert.equal(timingStepFinding(dir, 0), null, name);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
