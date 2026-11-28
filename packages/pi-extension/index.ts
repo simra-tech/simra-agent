@@ -65,6 +65,7 @@ import {
 	latestVerdict,
 	listChecks,
 	loadRequirements,
+	requirementsFlags,
 	sha256File,
 	formatDiagnostic,
 	formatJobs,
@@ -1199,10 +1200,10 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const root = findRoot(ctx.cwd) ?? ctx.cwd;
-			const { file, path } = loadRequirements(root, params.file);
+			const { file, sha256 } = loadRequirements(root, params.file);
 			if (params.id !== undefined && !file.assumptions?.[params.id]) throw new Error(`assumption "${params.id}" is not defined`);
 			const verdict = latestVerdict(root);
-			const current = verdict && verdict.requirements_file.sha256 === sha256File(path) ? verdict : null;
+			const current = verdict && verdict.requirements_file.sha256 === sha256 ? verdict : null;
 			const uses = assumptionUses(file, params.id);
 			const stale = verdict && !current ? `\nthe newest check ${verdict.id} used another version of the requirements file: its rows are not listed` : "";
 			return {
@@ -1355,6 +1356,8 @@ export default function (pi: ExtensionAPI) {
 			"condition with the same runner as run_experiment, compares every measurement with its limit, and writes",
 			"simra/checks/<id>/verdict.json. Each row is pass, fail, not measured or not run, with its margin and experiment id.",
 			"The status is pass only when every row of every requirement passes. A check of a selection is never a pass.",
+			"The verdict records the hash of the requirements file as the check read it. When the file changes during the check, the",
+			"summary has the line REQUIREMENTS CHANGED: the check is then not a check of the file as it is now. Run it again.",
 			"",
 			"Format of requirements.json:",
 			"- schema: \"simra.requirements/0\".",
@@ -1429,7 +1432,7 @@ export default function (pi: ExtensionAPI) {
 			});
 			return {
 				content: [{ type: "text", text: formatVerdict(root, verdict) + checkHints(id, verdict.rows) }],
-				details: { id, status: verdict.status, counts: verdict.counts },
+				details: { id, status: verdict.status, counts: verdict.counts, requirements_changed: requirementsFlags(root, verdict).length > 0 },
 			};
 		},
 	});

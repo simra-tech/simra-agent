@@ -81,11 +81,11 @@ import { formatHeavyQueue, formatHolder, heavyQueue } from "./heavy.ts";
 import { ackInbox, formatDecisionInbox, formatInbox, readInbox } from "./inbox.ts";
 import { ackAnswers, answerDecision, DECISION_CLASSES, decisionInbox, findDecision, formatDecision, formatDecisionList, formatRecorded, OWNER_ANSWERS, type OwnerAnswer, readDecisions, recordDecision, waitsForOwner } from "./decisions.ts";
 import { buildDigest, formatDigest, parseSince } from "./digest.ts";
-import { assumptionUses, latestVerdict, loadRequirements, runCheck } from "./requirements.ts";
+import { assumptionUses, latestVerdict, loadRequirements, requirementsFlags, runCheck } from "./requirements.ts";
 import { runtimeEstimate } from "./estimate.ts";
 import { designRecord, formatDesignRecord } from "./record.ts";
 import { listExperiments, loadExperiment, readStatus } from "./records.ts";
-import { runDetachedWorker, runExperiment, sha256File } from "./runner.ts";
+import { runDetachedWorker, runExperiment } from "./runner.ts";
 import { formatAssumptionUses, formatOutcome, formatStarted, formatVerdict, formatWait } from "./summary.ts";
 import { waitExperiments } from "./wait.ts";
 import { formatQuery, queryRecords } from "./query.ts";
@@ -258,13 +258,14 @@ async function main(argv: string[]): Promise<number> {
 			parallel: options.parallel === undefined ? undefined : positive(options.parallel),
 		});
 		console.log(formatVerdict(root, verdict));
-		return verdict.status === "pass" ? 0 : 1;
+		// A pass of a requirements file that changed during the check is not a pass of the file as it is now.
+		return verdict.status === "pass" && !requirementsFlags(root, verdict).length ? 0 : 1;
 	}
 	if (command === "assumptions") {
-		const { file, path } = loadRequirements(root, options.file);
+		const { file, path, sha256 } = loadRequirements(root, options.file);
 		if (arg !== undefined && !file.assumptions?.[arg]) throw new Error(`assumption "${arg}" is not defined in ${path}`);
 		const verdict = latestVerdict(root);
-		const current = verdict && verdict.requirements_file.sha256 === sha256File(path) ? verdict : null;
+		const current = verdict && verdict.requirements_file.sha256 === sha256 ? verdict : null;
 		console.log(formatAssumptionUses(assumptionUses(file, arg), current));
 		if (verdict && !current) console.log(`the newest check ${verdict.id} used another version of the requirements file: its rows are not listed`);
 		return 0;

@@ -1184,6 +1184,11 @@ Example:
 2. Run `npx simra check`. To check a part, add `--only <id,...>` or `--conditions <name,...>`.
 3. Read the verdict. The command exits with 0 only when the status is `pass`.
 
+The check reads `requirements.json` one time, when it starts. `requirements_file.sha256` of `verdict.json` is the hash
+of the bytes that the check parsed. When the file changes after the start of the check, the summary of the check has
+the line `REQUIREMENTS CHANGED:` with both hashes. The rows then use the limits of the start, and the check is not a
+check of the file as it is now: `npx simra check` exits with 1, also when the status is `pass`. Run the check again.
+
 The check runs 4 experiments at the same time. To change this number, add `--parallel <n>`. With
 `--parallel 1`, the experiments run one at a time.
 

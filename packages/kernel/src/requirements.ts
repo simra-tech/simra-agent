@@ -20,6 +20,7 @@ import { type ConnectionRow, connectionGate } from "./connections.ts";
 import { citeDecisions } from "./decisions.ts";
 import { type Analysis, checkNetlist, fitBandFindings, fittedModels, type InstanceParamClass, type NetlistRules } from "./netlist.ts";
 import { designTechnologyDirs, findPack } from "./packs.ts";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
@@ -274,6 +275,7 @@ export interface VerdictRecord {
 	/** "pass" only when every row of every requirement passes. A partial check is never "pass". */
 	status: "pass" | "fail" | "incomplete";
 	counts: Record<RowStatus, number>;
+	/** The requirements file, with the hash of the bytes that the check parsed at its start (see requirementsFlags). */
 	requirements_file: { path: string; sha256: string };
 	selection: { requirements: string[] | null; conditions: string[] | null };
 	design: ExperimentRecord["design"];
@@ -1148,19 +1150,45 @@ export function latestVerdict(root: string): VerdictRecord | null {
 	return last.verdict;
 }
 
-export function loadRequirements(root: string, file = REQUIREMENTS_FILE): { path: string; file: RequirementsFile } {
+/**
+ * Read, hash and parse the requirements file from one read: sha256 is the hash of the bytes that were parsed. A check
+ * records this hash, so a change of the file during the check cannot give the verdict the hash of another file.
+ */
+export function loadRequirements(root: string, file = REQUIREMENTS_FILE): { path: string; file: RequirementsFile; sha256: string } {
 	const path = resolve(root, file);
 	if (!existsSync(path)) throw new Error(`requirements file not found: ${relative(root, path) || path}`);
-	const parsed = readJson<RequirementsFile>(path);
+	const data = readFileSync(path);
+	const parsed = JSON.parse(data.toString("utf8")) as RequirementsFile;
 	const errors = validateRequirements(parsed);
 	if (errors.length) throw new Error(`invalid requirements file ${relative(root, path)}:\n- ${errors.join("\n- ")}`);
-	return { path, file: parsed };
+	return { path, file: parsed, sha256: createHash("sha256").update(data).digest("hex") };
+}
+
+/**
+ * The lines of a check whose requirements file is not the file that the check read, each starting with
+ * `REQUIREMENTS CHANGED:`. An empty list: the file has the hash of the verdict. The rows of such a check use the
+ * limits of its start; it is not a check of the file as it is now. The line is computed from the record and the
+ * file, as the pass rule flags are; no verdict is rewritten.
+ */
+export function requirementsFlags(root: string, verdict: Pick<VerdictRecord, "requirements_file">): string[] {
+	const recorded = verdict.requirements_file;
+	if (!recorded || typeof recorded.path !== "string" || typeof recorded.sha256 !== "string") return [];
+	let now: string;
+	try {
+		const sha256 = sha256File(resolve(root, recorded.path));
+		if (sha256 === recorded.sha256) return [];
+		now = `now sha256:${sha256.slice(0, 12)}`;
+	} catch (e) {
+		now = (e as NodeJS.ErrnoException).code === "ENOENT" ? "now missing" : "it cannot be read now";
+	}
+	return [`REQUIREMENTS CHANGED: ${recorded.path} changed after the start of this check (${now}; the check read sha256:${recorded.sha256.slice(0, 12)}). The rows use the limits of the start. This check does not show that the design meets the file as it is now: run the check again.`];
 }
 
 /** Run the experiments that the selected rows need, a few at a time (opts.parallel), and write the verdict. */
 export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: string; verdict: VerdictRecord }> {
 	const root = resolve(opts.root);
-	const { path, file } = loadRequirements(root, opts.file);
+	// The hash of the bytes that were parsed: the verdict names the file that gave its limits.
+	const { path, file, sha256: requirementsSha256 } = loadRequirements(root, opts.file);
 	// The design file at the start of the check: an answer is consistent only with a check of the final file.
 	const designRel = file.gates?.netlist?.file;
 	const designFile = typeof designRel === "string" && existsSync(join(root, designRel)) ? { path: designRel, sha256: sha256File(join(root, designRel)) } : null;
@@ -1349,7 +1377,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		created_at: new Date().toISOString(),
 		status: counts.fail > 0 ? "fail" : counts.pass === rows.length && !partial ? "pass" : "incomplete",
 		counts,
-		requirements_file: { path: relative(root, path), sha256: sha256File(path) },
+		requirements_file: { path: relative(root, path), sha256: requirementsSha256 },
 		selection: { requirements: opts.requirements ?? null, conditions: opts.conditions ?? null },
 		design: gitState(root),
 		design_file: designFile,

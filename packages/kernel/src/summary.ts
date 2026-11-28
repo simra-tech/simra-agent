@@ -8,7 +8,7 @@ import { formatPassRule, passRuleFlags } from "./passrule.ts";
 import { formatStale, staleInputs } from "./record.ts";
 import { type CommandRun, experimentDir, type ExperimentRecord, type ResultRecord } from "./records.ts";
 import { formatTouchstone } from "./touchstone.ts";
-import { type AssumptionUse, checksDir, type Limit, NOT_SELECTED, type VerdictRecord, type VerdictRow } from "./requirements.ts";
+import { type AssumptionUse, checksDir, type Limit, NOT_SELECTED, requirementsFlags, type VerdictRecord, type VerdictRow } from "./requirements.ts";
 import type { WaitOutcome } from "./wait.ts";
 
 /** The lines that name the records, the adapter, the environment and the runtime estimate. */
@@ -135,6 +135,8 @@ export function formatVerdict(root: string, verdict: VerdictRecord): string {
 		`check ${verdict.id}: ${verdict.status.toUpperCase()} (${c.pass} pass, ${c.fail} fail, ${c.not_measured} not measured, ${c.not_run} not run; ${verdict.experiments.length} experiment${verdict.experiments.length === 1 ? "" : "s"})`,
 	);
 	lines.push(`record: ${relative(root, join(checksDir(root), verdict.id))}/verdict.json`);
+	// The requirements file is not the file that the check read: the rows are not about the file as it is now.
+	lines.push(...requirementsFlags(root, verdict));
 	try {
 		lines.push(...verdictDecisionFlags(root, verdict));
 	} catch {
