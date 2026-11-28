@@ -1133,6 +1133,12 @@ condition of its rows, with the same deck, libs, params and temperature:
    are exact.
 6. One row per limit and per experiment and condition takes the worst device and names it. A run without its limits
    table gives a row that is `not_run`, so the check cannot pass.
+7. A device without a value makes the worst value unknown, for example I<sub>C</sub> per emitter of an HBT whose `Nx`
+   is an expression (`Nx={n}`; the adapter reads `Nx` as a number from the X line and does not evaluate expressions).
+   The row is then `not_measured` without a value, and its reason names the devices. The measurement
+   `limit.<id>.dc` (or `.peak`) of the ngspice experiment is `failed` with the same reason, so a requirement on it
+   cannot pass. When a device that has a value is outside the limit, the row is `fail` with that value. Write `Nx` as
+   a number to get the row checked.
 
 ### Netlist gate
 

@@ -23,8 +23,15 @@ charge currents of the junctions (registry ngspice-sg13g2-vbic-transient-current
 
 Output work/limits.json (role "device_limits"): {schema, technology, devices: [{device, class, model, nx, dc: {q: v},
 peak: {q: [min, max]}}], limits: [{id, class, quantity, op, limit, source, assumption, at: "dc" | "peak", value,
-device, status ("pass", "fail" or "not_measured"), reason}]}. Measurements: limit.<id>.<dc|peak> (the worst value)
-and devices_<class>.
+device, status ("pass", "fail", "not_measured" or "not_applicable"), reason}]}. Measurements: limit.<id>.<dc|peak>
+(the worst value) and devices_<class>.
+
+A device without a value. A limit row is the worst value over each device of its class. When a device has no value
+for the quantity (for example ic_per_emitter of an HBT whose Nx is an expression such as {n}, which the adapter does
+not evaluate), the worst value is not known: the row is "not_measured" with value and device null, and the reason
+names the devices. When a device that has a value is outside the limit, the row is "fail" with that value. The
+measurement limit.<id>.<dc|peak> is "measured" only when each device has a value; else it is "failed" with value null
+and the reason. A limit without a device of its class is "not_applicable" (measurement "missing").
 """
 
 import json
@@ -242,12 +249,29 @@ def check_limits(limits, devices, at):
         if missing:
             row["reason"] = "no value for {} of {} devices ({})".format(lim["quantity"], len(missing), ", ".join(missing[:5]))
         if worst is not None:
-            row["value"], row["device"] = worst
+            ok = worst[0] <= lim["limit"] if lim["op"] == "<=" else worst[0] >= lim["limit"]
             if not missing:
-                ok = worst[0] <= lim["limit"] if lim["op"] == "<=" else worst[0] >= lim["limit"]
+                row["value"], row["device"] = worst
                 row["status"] = "pass" if ok else "fail"
+            elif not ok:
+                # A device with a value is outside the limit: the limit fails, whatever the other devices have.
+                row["value"], row["device"] = worst
+                row["status"] = "fail"
+                row["reason"] += "; the value is of the worst device that has one"
+            else:
+                # The worst device can be one without a value: no value and no device for the row.
+                row["reason"] += "; the devices with a value are inside the limit (worst {:.6g}, {})".format(*worst)
         rows.append(row)
     return rows
+
+
+def limit_measurement(row):
+    """The response measurement of a limit row: the worst value, only when each device of the class has a value."""
+    unit = UNITS.get(row["quantity"], "V")
+    if row["status"] in ("pass", "fail") and not row["reason"]:
+        return {"value": row["value"], "unit": unit, "status": "measured"}
+    return {"value": None, "unit": unit, "status": "missing" if row["status"] == "not_applicable" else "failed",
+            "reason": row["reason"]}
 
 
 def check_limit_entries(limits, classes):
@@ -377,8 +401,7 @@ def device_limits(request):
     response["outputs"].append({"path": na.display_path(path, root), "sha256": na.sha256(path), "bytes": os.path.getsize(path), "role": "device_limits"})
     m = {}
     for r in rows:
-        m["limit.{}.{}".format(r["id"], r["at"])] = {"value": r["value"], "unit": UNITS.get(r["quantity"], "V"),
-                                                    "status": "measured" if r["value"] is not None else "missing"}
+        m["limit.{}.{}".format(r["id"], r["at"])] = limit_measurement(r)
     for c in classes:
         m["devices_" + c] = {"value": sum(1 for d in devices if d["class"] == c), "unit": None, "status": "measured"}
     response["measurements"] = m

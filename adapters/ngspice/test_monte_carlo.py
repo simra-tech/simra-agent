@@ -110,6 +110,15 @@ class DeviceLimitHelpers(unittest.TestCase):
         self.assertEqual((rows["vce"]["status"], rows["vce"]["device"], rows["vce"]["value"]), ("fail", "b", 1.7))
         self.assertEqual(rows["ic"]["status"], "not_measured")
         self.assertIn("no value for ic_per_emitter of 1 devices (a)", rows["ic"]["reason"])
+        # The worst device can be the one without a value: the row and the measurement have no value.
+        self.assertEqual((rows["ic"]["value"], rows["ic"]["device"]), (None, None))
+        self.assertEqual(dl.limit_measurement(rows["ic"]), {"value": None, "unit": "A", "status": "failed", "reason": rows["ic"]["reason"]})
+        self.assertEqual(dl.limit_measurement(rows["vce"]), {"value": 1.7, "unit": "V", "status": "measured"})
+        self.assertEqual(dl.limit_measurement(rows["mos"])["status"], "missing")
+        # A device with a value outside the limit fails the row; the worst value over all devices is still not known.
+        low = dl.check_limits([dict(lims[1], limit=5e-4)], devs, "dc")[0]
+        self.assertEqual((low["status"], low["value"], low["device"]), ("fail", 1e-3, "b"))
+        self.assertEqual((dl.limit_measurement(low)["status"], dl.limit_measurement(low)["value"]), ("failed", None))
         self.assertEqual(rows["mos"]["status"], "not_applicable")
         self.assertEqual((rows["vmin"]["status"], rows["vmin"]["device"]), ("fail", "a"))
         self.assertIsNone(dl.check_limit_entries(lims, {"hbt": {"kind": "hbt"}, "mos_lv": {"kind": "mos"}}))
