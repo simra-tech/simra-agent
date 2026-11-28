@@ -27,19 +27,27 @@ no tool. It has three operations:
 
   1. A `Startpoint:` line without its slack line is not a result.
   2. The worst slack is the lowest slack line or `worst slack` line. A `wns` of 0 is not a slack (`wns_ns` is a
-     separate measurement).
+     separate measurement). A log can have the setup check and the hold check: `setup_ws_ns` and `hold_ws_ns` are
+     the lowest slack of each check (`Path Type: max` is the setup check, `min` is the hold check), and the source
+     of `worst_slack_ns` names its check. Report the slack of the check that the question asks for.
   3. The clock period comes from the input `clock_period_ns`, else from a `create_clock` line of the log for the
      clock of the worst path, else from the two clock edge rows of that path when they are the same edge of one clock.
      A rise edge and a fall edge do not give the period. A `create_clock` line of another clock is never used for
      the path.
   4. The time unit comes from the input `time_unit`, else from the log (`report_units` output or a `set_cmd_units`
-     line), else it is ns as an assumption. All measurements are in ns.
+     line), else from the header of the input `liberty` (the first Liberty file that the timing script reads: the
+     tool takes the unit of its reports from that file), else it is ns as an assumption. All measurements are in
+     ns. A response with a slack from an assumed unit has a warning, and the source of each slack measurement says
+     `time unit assumed: ns`. Some libraries have a time unit of 1 ps: a report in ps that is read as ns is
+     1000 times too high.
   5. The slack limit is not checked when the slack is negative and the period is not known, or when the period is an
      input and the unit of the log is an assumption. The measurement `slack_limit_check` is then missing with the
      reason `not run`, and the response has a warning. The verdict does not include that check.
   6. The violations that remain are those of the newest table of each kind after the last repair of the log. A table
      before the repair does not count. A heading without its table (a log that is cut off) does not replace a count.
   7. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
+     The worst path is the worst setup path when the log has one: a hold path is short and does not show the logic
+     depth.
 
   An `invalid check` is typical for a check before the placement: `repair_design` cannot buffer a net with a very
   high fanout without cell locations. The slack of such a run is not a timing result. The stage count and the logic
@@ -60,7 +68,8 @@ and compares it with the conditions in a corner name such as `nom_slow_1p08V_125
 
 The adapter has no PDK facts. It needs only the Python standard library (Python 3.6 or later).
 
-The fixtures in `fixtures/` are outputs of tool runs on public designs with IHP SG13G2.
+The fixtures in `fixtures/` are outputs of tool runs on public designs with IHP SG13G2; one is a run with the
+public PDK ASAP7.
 [fixtures/README.md](fixtures/README.md) states the run and the changes of each one.
 
 Test: `python3 -m unittest discover -s adapters/openroad -p "test_*.py"`.

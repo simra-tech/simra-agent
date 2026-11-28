@@ -522,7 +522,10 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertEqual(response["measurements"]["worst_slack_ns"]["value"], 2.052)
         self.assertEqual(response["measurements"]["wns_ns"]["value"], 0.0)
         self.assertEqual(response["measurements"]["slack_limit_check"]["value"], 1)
-        self.assertEqual(response["diagnostics"], [])
+        # The log does not state its time unit: one warning. With the unit as an input there is none.
+        self.assertEqual([d["severity"] for d in response["diagnostics"]], ["warning"])
+        self.assertIn("time unit of this log is an assumption", response["diagnostics"][0]["message"])
+        self.assertEqual(self.run_op("timing", {"log": "sta_valid.log", "time_unit": "ns"})["diagnostics"], [])
         self.assertEqual(response["input_files"]["files"][0]["role"], "log")
         relaxed = self.run_op("timing", {"log": "prelayout_no_buffers.log", "max_slack_periods": 20, "max_violations": 30})
         self.assertEqual(relaxed["status"], "completed")
@@ -536,6 +539,79 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertNotIn("1905506", shown)
         self.assertIn("15.9 clock periods negative", shown)
         self.assertIn("2 stages, logic depth 1", shown)
+
+    def test_setup_and_hold_slack_are_separate_measurements(self):
+        # A run of the tool: the setup check has 11.492 ns and the hold check has 0.409 ns, in one log.
+        response = self.run_op("timing", {"log": "sta_setup_met_hold_lower.log"})
+        m = response["measurements"]
+        self.assertEqual(response["status"], "completed")
+        self.assertAlmostEqual(m["setup_ws_ns"]["value"], 11.492)
+        self.assertAlmostEqual(m["hold_ws_ns"]["value"], 0.409)
+        # The lowest slack of the log is the hold slack: the source of the measurement says so.
+        self.assertAlmostEqual(m["worst_slack_ns"]["value"], 0.409)
+        self.assertIn("hold check", m["worst_slack_ns"]["source"])
+        # The stages are those of the worst setup path (38 cells), not of the hold path (2 cells).
+        self.assertEqual(m["worst_path_stages"]["value"], 38)
+        self.assertEqual(m["worst_path_logic_depth"]["value"], 37)
+        self.assertIn("setup", " ".join(response["report"]))
+        # A log with the setup check only has no hold measurement.
+        setup_only = self.run_op("timing", {"log": "sta_valid.log"})["measurements"]
+        self.assertAlmostEqual(setup_only["setup_ws_ns"]["value"], setup_only["worst_slack_ns"]["value"])
+        self.assertNotIn("hold_ws_ns", setup_only)
+        self.assertIn("setup check", setup_only["worst_slack_ns"]["source"])
+        # An invalid check has no slack value of either kind.
+        invalid = self.run_op("timing", {"log": "prelayout_no_buffers.log"})["measurements"]
+        self.assertNotIn("setup_ws_ns", invalid)
+        self.assertNotIn("hold_ws_ns", invalid)
+
+    def test_a_log_that_does_not_state_its_time_unit(self):
+        # A run of the tool with libraries whose time unit is 1 ps: the report is in ps, and no line says so.
+        # The slack is -1172.369 ps at a period of 500 ps.
+        assumed = self.run_op("timing", {"log": "sta_library_ps.log"})
+        warnings = [d["message"] for d in assumed["diagnostics"] if d["severity"] == "warning"]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("time unit", warnings[0])
+        self.assertIn("assumption", warnings[0])
+        self.assertIn("liberty", warnings[0])
+        self.assertIn("time unit assumed", assumed["measurements"]["worst_slack_ns"]["source"])
+        self.assertIn("time unit assumed", assumed["measurements"]["setup_ws_ns"]["source"])
+        # The header of the first Liberty file of the run gives the unit.
+        ps = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["ps_unit.lib"]})
+        self.assertEqual(ps["status"], "completed")
+        self.assertAlmostEqual(ps["measurements"]["worst_slack_ns"]["value"], -1.172369)
+        self.assertAlmostEqual(ps["measurements"]["clock_period_ns"]["value"], 0.5)
+        self.assertEqual([d for d in ps["diagnostics"] if d["severity"] == "warning"], [])
+        self.assertIn("time unit of the log: ps (from the Liberty file ps_unit.lib)", ps["report"])
+        self.assertNotIn("assumed", ps["measurements"]["worst_slack_ns"]["source"])
+        # One file name is the same as a list of one.
+        one = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": "ps_unit.lib"})
+        self.assertAlmostEqual(one["measurements"]["worst_slack_ns"]["value"], -1.172369)
+        # The unit that the log states wins over the library: set_cmd_units changes the unit of the report.
+        stated = self.run_op("timing", {"log": "sta_units_ps.log", "liberty": ["slow.lib"]})
+        self.assertIn("time unit of the log: ps (stated in the log)", stated["report"])
+        self.assertEqual([d for d in stated["diagnostics"] if d["severity"] == "warning"], [])
+        # The input time_unit wins over both.
+        forced = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["ps_unit.lib"], "time_unit": "ns"})
+        self.assertAlmostEqual(forced["measurements"]["worst_slack_ns"]["value"], -1172.369)
+        # A Liberty file without a time unit, or one that is not there, leaves the assumption and the warning.
+        no_unit = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["slow.lib"]})
+        self.assertEqual(len([d for d in no_unit["diagnostics"] if d["severity"] == "warning"]), 1)
+        self.assertIn("slow.lib", [d["message"] for d in no_unit["diagnostics"]][0])
+        missing = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["none.lib"]})
+        self.assertIn("none.lib", " ".join(d["message"] for d in missing["diagnostics"]))
+        self.assertIn("time unit assumed", missing["measurements"]["worst_slack_ns"]["source"])
+        bad = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": 5})
+        self.assertEqual(bad["status"], "failed")
+
+    def test_liberty_time_unit(self):
+        self.assertEqual(orlog.liberty_time_unit(os.path.join(FIX, "ps_unit.lib")), "ps")
+        self.assertIsNone(orlog.liberty_time_unit(os.path.join(FIX, "slow.lib")))
+        with tempfile.TemporaryDirectory() as work:
+            for text, unit in (('time_unit : "1ns";', "ns"), ("time_unit : 1ps ;", "ps"), ('time_unit : "10ps";', None), ('time_unit : "1fs";', "fs")):
+                path = os.path.join(work, "a.lib")
+                with open(path, "w") as f:
+                    f.write("library (a) {\n  " + text + "\n  cell (x) {\n  }\n}\n")
+                self.assertEqual(orlog.liberty_time_unit(path), unit, text)
 
     def test_timing_units_and_unchecked_limit(self):
         ps = self.run_op("timing", {"log": "sta_units_ps.log", "clock_period_ns": 7.1})

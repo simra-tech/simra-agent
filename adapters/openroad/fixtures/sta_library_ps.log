@@ -1,0 +1,66 @@
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 13156, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 13189, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 13222, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 13255, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 13288, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 13321, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 13354, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 14748, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 14781, timing group from output port.
+Warning 1212: /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib line 14814, timing group from output port.
+Startpoint: _3022_ (rising edge-triggered flip-flop clocked by clk)
+Endpoint: _3021_ (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock network delay (ideal)
+   0.000    0.000 ^ _3022_/CLK (DFFASRHQNx1_ASAP7_75t_R)
+ 156.396  156.396 ^ _3022_/QN (DFFASRHQNx1_ASAP7_75t_R)
+  93.328  249.724 v _1670_/Y (NOR2xp33_ASAP7_75t_R)
+  54.480  304.203 v _1672_/Y (XNOR2xp5_ASAP7_75t_R)
+  47.237  351.440 ^ _1712_/Y (XNOR2xp5_ASAP7_75t_R)
+  51.154  402.594 ^ _1718_/Y (XOR2xp5_ASAP7_75t_R)
+  39.135  441.728 ^ _1753_/Y (XNOR2xp5_ASAP7_75t_R)
+  50.481  492.209 ^ _1755_/Y (XOR2xp5_ASAP7_75t_R)
+  31.708  523.917 v _1756_/Y (NAND2xp33_ASAP7_75t_R)
+  62.150  586.066 ^ _1759_/Y (AOI21xp33_ASAP7_75t_R)
+  62.679  648.746 v _1761_/Y (NAND3xp33_ASAP7_75t_R)
+  77.342  726.088 ^ _1763_/Y (NOR3xp33_ASAP7_75t_R)
+  57.082  783.169 v _1803_/Y (AOI211xp5_ASAP7_75t_R)
+  58.084  841.253 v _1805_/Y (MAJx2_ASAP7_75t_R)
+  45.108  886.361 v _1807_/Y (MAJx2_ASAP7_75t_R)
+  56.713  943.074 ^ _1812_/Y (A2O1A1O1Ixp25_ASAP7_75t_R)
+  59.523 1002.597 ^ _1818_/Y (OA211x2_ASAP7_75t_R)
+  31.164 1033.761 v _1820_/Y (OAI31xp33_ASAP7_75t_R)
+  55.945 1089.706 ^ _1826_/Y (A2O1A1O1Ixp25_ASAP7_75t_R)
+  51.566 1141.272 v _1831_/Y (O2A1O1Ixp33_ASAP7_75t_R)
+  55.050 1196.322 ^ _1836_/Y (O2A1O1Ixp33_ASAP7_75t_R)
+  51.773 1248.095 v _1840_/Y (OAI211xp5_ASAP7_75t_R)
+  62.964 1311.059 ^ _1843_/Y (AOI311xp33_ASAP7_75t_R)
+  61.856 1372.915 v _1845_/Y (OAI31xp33_ASAP7_75t_R)
+  70.181 1443.097 ^ _1852_/Y (A2O1A1O1Ixp25_ASAP7_75t_R)
+  55.342 1498.439 v _1857_/Y (O2A1O1Ixp33_ASAP7_75t_R)
+  63.102 1561.540 ^ _1862_/Y (O2A1O1Ixp33_ASAP7_75t_R)
+  35.169 1596.709 v _1870_/Y (O2A1O1Ixp33_ASAP7_75t_R)
+  33.326 1630.035 ^ _1872_/Y (O2A1O1Ixp33_ASAP7_75t_R)
+   0.000 1630.035 ^ _3021_/D (DFFASRHQNx1_ASAP7_75t_R)
+         1630.035   data arrival time
+
+ 500.000  500.000   clock clk (rise edge)
+   0.000  500.000   clock network delay (ideal)
+   0.000  500.000   clock reconvergence pessimism
+          500.000 ^ _3021_/CLK (DFFASRHQNx1_ASAP7_75t_R)
+ -42.334  457.666   library setup time
+          457.666   data required time
+-----------------------------------------------------------
+          457.666   data required time
+         -1630.035   data arrival time
+-----------------------------------------------------------
+         -1172.369   slack (VIOLATED)
+
+
+wns max -1172.369
+tns max -20624.523

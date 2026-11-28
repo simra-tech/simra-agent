@@ -1,0 +1,11 @@
+/* A test header: a library with a time unit of 1 ps. Not a PDK file. */
+library (demo_stdcell_ps) {
+  delay_model : table_lookup;
+  time_unit : "1ps";
+  voltage_unit : "1V";
+  nom_process : 1;
+  nom_temperature : 0;
+  nom_voltage : 0.63;
+  cell (demo_inv_1) {
+  }
+}

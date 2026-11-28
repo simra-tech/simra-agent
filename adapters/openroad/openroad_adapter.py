@@ -19,6 +19,10 @@ Operation "timing". Inputs:
                      report_tns, report_worst_slack, report_check_types), relative to the design root; .gz is read
   clock_period_ns    optional; the clock period. Default: the period of the worst path report, else of a
                      create_clock line of the log
+  time_unit          optional (fs, ps, ns, us, ms or s). Default: the unit that the log states, else the unit of
+                     the input liberty, else ns as an assumption (with a warning)
+  liberty            optional; the first Liberty file that the timing script reads (or a list with it first): the
+                     tool reports in the time unit of that file
   max_slack_periods  optional (default 10): a worst slack more than this many clock periods negative is not a
                      timing result
   max_violations     optional (default 0): the max slew, max fanout and max capacitance violations of each kind
@@ -30,7 +34,7 @@ It reads the file and runs no tool. The check has three results:
                  a check before the placement, where repair_design inserted no buffer)
   valid          else
 Measurements: timing_check (1 when valid; else failed, with the result and the reason), worst_slack_ns (measured
-only when the check is valid), paths, slack_lines, worst_path_stages and worst_path_logic_depth (the cells of the
+only when the check is valid), setup_ws_ns and hold_ws_ns (the lowest slack of each check that the log has), paths, slack_lines, worst_path_stages and worst_path_logic_depth (the cells of the
 worst path; measured also for an invalid check), clock_period_ns, repair_buffers, and max_slew_violations,
 max_fanout_violations, max_capacitance_violations when the log reports them. The response status is "failed" for
 "not run" and for "invalid check": such a step is never recorded as a completed timing run.
@@ -176,8 +180,30 @@ def timing(request):
     unit_in = inputs.get("time_unit")
     if unit_in is not None and unit_in not in orlog.TIME_SCALE_NS:
         return failure("input 'time_unit' must be one of: {}".format(", ".join(orlog.TIME_SCALE_NS)))
+    # The unit of the first Liberty file of the run: a timing tool takes the unit of its reports from it.
+    liberty = inputs.get("liberty")
+    liberty = [liberty] if isinstance(liberty, str) else liberty
+    if liberty is not None and (not isinstance(liberty, list) or not all(isinstance(name, str) and name for name in liberty)):
+        return failure("input 'liberty' must be a Liberty file or a list of Liberty files")
+    library_unit, library_shown, library_problem = None, None, None
+    if liberty:
+        first = liberty[0] if os.path.isabs(liberty[0]) else os.path.join(request["root"], liberty[0])
+        if not os.path.isfile(first):
+            library_problem = "the Liberty file {} is not there".format(liberty[0])
+        else:
+            library_shown = display(first, request["root"])
+            try:
+                library_unit = orlog.liberty_time_unit(first)
+            except (OSError, EOFError, ValueError) as e:
+                library_problem = "the Liberty file {} cannot be read ({})".format(liberty[0], type(e).__name__)
+            else:
+                if library_unit is None:
+                    library_problem = "the header of the Liberty file {} has no time_unit line with a factor of 1".format(liberty[0])
     text = orlog.read_text(path)
-    report = orlog.timing_report(text, unit_in)
+    report = orlog.timing_report(text, unit_in, library_unit)
+    assumed = report["time_unit_source"] == "assumed"
+    # A slack in ns from a log with an assumed unit: the source of the measurement says so.
+    slack_source = "{} (time unit assumed: ns)".format(shown) if assumed else shown
     violations = orlog.design_violations(text)
     status, reasons = orlog.check_timing(report, violations, period_in, limit, allowed)
     slack_limit = orlog.slack_limit(report, period_in, limit)
@@ -186,12 +212,19 @@ def timing(request):
     measurements["timing_check"] = measured(1, "", shown) if status == "valid" else not_measured("failed", "", reason)
     worst = report["worst_slack"]
     if status == "valid" and worst is not None:
-        measurements["worst_slack_ns"] = measured(round(worst, 9), "ns", shown)
+        check = report["worst_check"]
+        measurements["worst_slack_ns"] = measured(round(worst, 9), "ns", "{}{}".format(
+            slack_source, ", the {} check".format(check) if check else ""))
     else:
         measurements["worst_slack_ns"] = not_measured("missing" if status == "not run" else "failed", "ns",
                                                       reason if status != "valid" else "the log has a wns of 0 and no slack value: the slack is not negative, its value is not in the log")
+    if status == "valid":
+        # The slack of each check that the log names (Path Type: max is the setup check, min is the hold check).
+        for check in ("setup", "hold"):
+            if report[check + "_slack"] is not None:
+                measurements[check + "_ws_ns"] = measured(round(report[check + "_slack"], 9), "ns", slack_source)
     if status == "valid" and report["wns"] is not None:
-        measurements["wns_ns"] = measured(round(report["wns"], 9), "ns", shown)
+        measurements["wns_ns"] = measured(round(report["wns"], 9), "ns", slack_source)
     measurements["paths"] = measured(report["paths"], "", shown)
     measurements["slack_lines"] = measured(len(report["slack_lines"]), "", shown)
     if slack_limit["period"]:
@@ -206,8 +239,8 @@ def timing(request):
         measurements["worst_path_stages"] = measured(path_report["stages"], "", source)
         measurements["worst_path_logic_depth"] = measured(path_report["logic_depth"], "", source)
         # The slack of an invalid check is not a result: the report does not have it.
-        lines.append("worst path at line {}: {} -> {}, {}{} stages, logic depth {}".format(
-            path_report["line"], path_report["startpoint"], path_report["endpoint"],
+        lines.append("worst {}path at line {}: {} -> {}, {}{} stages, logic depth {}".format(
+            "setup " if path_report.get("check") == "setup" else "", path_report["line"], path_report["startpoint"], path_report["endpoint"],
             "slack {:+.3f} ns, ".format(path_report["slack"]) if status == "valid" else "",
             path_report["stages"], path_report["logic_depth"]))
         lines.append("cells of the worst path: {}".format(" ".join(path_report["cells"][:60])))
@@ -224,7 +257,8 @@ def timing(request):
             lines.append("{}{} {:+.3f} ns (line {})".format(entry["kind"], " " + entry["check"] if entry["check"] else "", entry["value"], entry["line"]))
     if status != "not run":
         lines.append("time unit of the log: {} ({})".format(report["time_unit"], {
-            "input": "input time_unit", "log": "stated in the log", "assumed": "assumed: the log does not state it"}[report["time_unit_source"]]))
+            "input": "input time_unit", "log": "stated in the log", "liberty": "from the Liberty file {}".format(library_shown),
+            "assumed": "assumed: the log does not state it"}[report["time_unit_source"]]))
         if not slack_limit["evaluated"]:
             lines.append("slack limit check: not run. {}".format(slack_limit["why"]))
         if report["incomplete_paths"]:
@@ -232,7 +266,19 @@ def timing(request):
     lines.insert(0, "timing check: {}".format(status))
     if status != "valid":
         diagnostics.append({"severity": "error", "source": shown, "message": reason})
-    if status != "not run" and not slack_limit["evaluated"]:
+    limit_needs_unit = not slack_limit["evaluated"] and slack_limit["why_unit"]
+    if assumed and (status == "valid" or (status != "not run" and limit_needs_unit)):
+        # One warning for the assumed unit, when the response has a slack value in ns or when the slack limit check
+        # did not run for it.
+        diagnostics.append({"severity": "warning", "source": shown, "message": (
+            "the time unit of this log is an assumption (ns): the log has no report_units output and no set_cmd_units "
+            "line{}. A timing tool reports in the unit of the first Liberty file that it reads, and some libraries "
+            "have 1 ps: then each value here is 1000 times too high. Give liberty (the first Liberty file of the "
+            "run) or time_unit.{}").format(
+                ", and {}".format(library_problem) if library_problem else "",
+                " The check of the worst slack against {:g} clock periods did not run, for the same reason. The verdict "
+                "does not include this check.".format(limit) if limit_needs_unit else "")})
+    if status != "not run" and not slack_limit["evaluated"] and not limit_needs_unit:
         diagnostics.append({"severity": "warning", "source": shown, "message": (
             "the check of the worst slack against {:g} clock periods did not run: {} The verdict does not include this "
             "check.").format(limit, slack_limit["why"])})
