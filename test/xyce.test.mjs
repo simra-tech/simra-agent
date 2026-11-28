@@ -42,6 +42,15 @@ vin in 0 dc 0 ac 1
 .measure ac f3db when vdb(out)=-3.0103
 `;
 
+// v(x) is 1 V: it never reaches 2 V, so the crossing fails. vend is the control.
+const NEVER = `* a crossing that does not occur
+v1 x 0 1
+r1 x 0 1k
+.tran 0.1u 1u
+.measure tran when2 when v(x)=2
+.measure tran vend find v(x) at=0.5u
+`;
+
 const LIN = `* series 50 ohm between two 50 ohm ports: S21 = S12 = 2/3, S11 = S22 = 1/3 at every frequency
 p1 a 0 port=1 z0=50
 p2 b 0 port=2 z0=50
@@ -93,6 +102,17 @@ for (const [env, { config, skip }] of Object.entries(environments)) {
 		assert.ok(Math.abs(result.measurements.f3db.value / expected - 1) < 1e-3, `f3db ${result.measurements.f3db.value}, expected ${expected}`);
 		assert.equal(result.measurements.absent.status, "missing");
 		assert.match(String(result.tool.version), /^7\./);
+	});
+
+	test(`xyce simulate: a failed measure is failed, also when measfail=0 writes a number (${env})`, { skip, timeout: 120_000 }, async (t) => {
+		const root = setup(t, { "never.cir": NEVER, "never0.cir": `${NEVER}.options measure measfail=0\n` });
+		for (const deck of ["never.cir", "never0.cir"]) {
+			const { result } = await runExperiment({ root, adapter: "xyce", operation: "simulate", environment: env,
+				inputs: { deck, measurements: { when2: "s", vend: "V" } } });
+			assert.equal(result.status, "completed", why(result));
+			assert.deepEqual([result.measurements.when2.status, result.measurements.when2.value], ["failed", null], deck);
+			assert.deepEqual([result.measurements.vend.status, result.measurements.vend.value], ["measured", 1], deck);
+		}
 	});
 
 	test(`xyce simulate refuses .temp and YLIN in AC (${env})`, { skip, timeout: 120_000 }, async (t) => {

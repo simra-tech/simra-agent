@@ -33,6 +33,7 @@ refuses or reports these cases:
 | a parameter of a model is dropped | `parse`: fidelity warning |
 | an older model version is replaced | `parse`: fidelity warning |
 | HB of a circuit without a drive converges to the DC state | warning: no port has signal (Xyce HB has no oscillator mode) |
+| with `.options measure measfail=0` (or `default_val`) the measure file has a number for a failed measure, for example 0 s for a crossing that does not occur | `simulate`: the log is the reference. A measure that the log reports as `FAILED` is `failed` with the value `null` and a `reason`; a warning names it |
 | an HB point exits with 0 but without the output | point status `missing`, never a value |
 | the HB output spectrum is two-sided | power from 2 &#124;X&#124;; tested against a closed form |
 | an MPI start failure | retried two times |

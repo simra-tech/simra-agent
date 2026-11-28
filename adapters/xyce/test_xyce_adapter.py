@@ -1,9 +1,11 @@
 """Unit tests for the Xyce adapter. They do not need Xyce: the fixtures are excerpts of Xyce 7.10 logs and outputs
 (fixtures/README.md says where each comes from)."""
 
+import json
 import math
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 
@@ -62,6 +64,110 @@ class LogTest(unittest.TestCase):
         self.assertEqual(values["VEND"][0][0], 0.9817401)
         self.assertIsNone(values["NOTHERE"][0][0])
         self.assertEqual(values["NEVER"][0][1], "work/top.cir.mt0:3")
+
+
+FAKE_XYCE = """#!/usr/bin/env python3
+# A stand-in for Xyce. It copies the measure files of a real run to the names that Xyce gives them (<deck>.mt0 ...),
+# prints the log of that run and exits with FAKE_XYCE_EXIT.
+import os, shutil, sys
+if sys.argv[1:] == ["-v"]:
+    print("Xyce Release 7.10-opensource")
+    sys.exit(0)
+for path in [p for p in os.environ.get("FAKE_XYCE_FILES", "").split(":") if p]:
+    shutil.copy(path, sys.argv[-1] + "." + path.rsplit(".", 1)[1])
+if os.environ.get("FAKE_XYCE_LOG"):
+    sys.stdout.write(open(os.environ["FAKE_XYCE_LOG"]).read())
+sys.exit(int(os.environ.get("FAKE_XYCE_EXIT", "0")))
+"""
+
+
+class SimulateTest(unittest.TestCase):
+    """The operation simulate through main(), with a stand-in for Xyce on PATH and the output files of real runs."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        xyce = os.path.join(bindir, "Xyce")
+        with open(xyce, "w") as f:
+            f.write(FAKE_XYCE)
+        os.chmod(xyce, os.stat(xyce).st_mode | stat.S_IEXEC)
+        self.root = os.path.join(self.tmp, "design")
+        os.makedirs(self.root)
+        self.saved = dict(os.environ)
+        self.addCleanup(self.restore)
+        os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
+        self.count = 0
+
+    def restore(self):
+        os.environ.clear()
+        os.environ.update(self.saved)
+
+    def run_op(self, operation, inputs, files=(), log=None, deck=None, code=0):
+        """(response, experiment directory). files and log are what the stand-in Xyce writes; deck is the text of
+        the file tb.cir in the design root (None: no file)."""
+        self.count += 1
+        exp = os.path.join(self.root, "simra", "experiments", "e{}".format(self.count))
+        os.makedirs(os.path.join(exp, "work"))
+        if deck is not None:
+            with open(os.path.join(self.root, "tb.cir"), "w") as f:
+                f.write(deck)
+        os.environ.update({"FAKE_XYCE_FILES": ":".join(files), "FAKE_XYCE_LOG": log or "", "FAKE_XYCE_EXIT": str(code)})
+        request = {"contract": adapter.CONTRACT, "experiment": "e", "adapter": "xyce", "operation": operation,
+                   "inputs": inputs, "root": self.root, "work_dir": os.path.join(exp, "work"),
+                   "response_path": os.path.join(exp, "response.json")}
+        with open(os.path.join(exp, "request.json"), "w") as f:
+            json.dump(request, f)
+        self.assertEqual(adapter.main(["xyce_adapter.py", os.path.join(exp, "request.json")]), 0)
+        with open(request["response_path"]) as f:
+            return json.load(f), exp
+
+    def test_a_measure_that_the_log_reports_as_failed_is_failed(self):
+        # fixtures/measfail0.*: with ".options measure measfail=0" Xyce writes 0 (or default_val) for a failed
+        # measure in the measure file. Its log says FAILED. The number is not a result.
+        files = [os.path.join(FIXTURES, "measfail0.mt0"), os.path.join(FIXTURES, "measfail0.mt1")]
+        with open(os.path.join(FIXTURES, "measfail0.cir")) as f:
+            deck = f.read()
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"when2": "s", "late": "V", "amps": "A"}},
+                           files=files, log=os.path.join(FIXTURES, "measfail0.log"), deck=deck)
+        self.assertEqual(r["status"], "completed")
+        m = r["measurements"]
+        for name, unit, number in (("when2", "s", "0.000000e+00"), ("late", "V", "7.000000e+00")):
+            self.assertEqual((m[name]["status"], m[name]["value"], m[name]["unit"]), ("failed", None, unit))
+            self.assertIn("FAILED", m[name]["reason"])
+            self.assertIn(number, m[name]["reason"])
+            self.assertTrue([d for d in r["diagnostics"] if d["severity"] == "warning" and name in d["message"]
+                             and "FAILED" in d["message"]])
+        # Control: the measure that the log gives with a value keeps the number of the file.
+        self.assertEqual((m["amps"]["status"], m["amps"]["value"]), ("measured", -9.090909e-04))
+        self.assertNotIn("reason", m["amps"])
+        # Without the list of measurements the adapter gives every name of the files, with the same rule.
+        r, _ = self.run_op("simulate", {"deck": "tb.cir"}, files=files, log=os.path.join(FIXTURES, "measfail0.log"))
+        self.assertEqual({k: v["status"] for k, v in r["measurements"].items()},
+                         {"WHEN2": "failed", "LATE": "failed", "AMPS": "measured"})
+        self.assertEqual(adapter.log_failed_measures(lines("measfail0.log")), [{"WHEN2", "LATE"}, {"WHEN2", "LATE"}])
+
+    def test_a_failed_measure_of_one_step_only(self):
+        # A log with as many measure blocks as measure files: a FAILED of one step does not fail the other step.
+        d = os.path.join(self.tmp, "run")
+        os.makedirs(d)
+        for k, value in enumerate(("0.000000e+00", "4.000000e-07")):
+            with open(os.path.join(d, "x.mt{}".format(k)), "w") as f:
+                f.write("CROSS = {}\n".format(value))
+        with open(os.path.join(d, "xyce.log"), "w") as f:
+            f.write(" ***** Measure Functions ***** \n\nCROSS = FAILED\n\n ***** Measure Functions ***** \n\n"
+                    "CROSS = 4.000000e-07\n")
+        shutil.copy(os.path.join(d, "x.mt0"), os.path.join(d, "top.cir.mt0"))
+        shutil.copy(os.path.join(d, "x.mt1"), os.path.join(d, "top.cir.mt1"))
+        with open(os.path.join(d, "xyce.log")) as f:
+            blocks = adapter.log_failed_measures(f.read().splitlines())
+        values = adapter.measure_files(d, "top.cir", blocks)["CROSS"]
+        self.assertEqual([v[0] for v in values], [None, 4e-07])
+        self.assertIsNone(values[1][2])
+        # When the blocks cannot be matched to the files, a FAILED in any block fails every value of the name.
+        values = adapter.measure_files(d, "top.cir", blocks[:1])["CROSS"]
+        self.assertEqual([v[0] for v in values], [None, None])
 
 
 class GuardTest(unittest.TestCase):

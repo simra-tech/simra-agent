@@ -25,6 +25,9 @@ Behaviour of Xyce 7.10 that the adapter guards against (each one gives a wrong n
     converges at 27 C. Input temperature_method "dtemp_tf" (hb, hb_limits) runs at a global 27 C with dtemp = T - 27
     on every npn13G2 instance and vbic_tf of the HBT corner section scaled by ((T + 273) / 300)^0.7 (registry entry
     xyce-sg13g2-hbt-dtemp: the card computes tf from the global temperature only).
+  - With ".options measure measfail=0" or default_val, the measure file has a number for a failed measure (0 s for a
+    crossing that does not occur). The log says FAILED. The adapter takes FAILED from the log: the measurement is
+    failed with the value null.
   - A harmonic-balance point that does not converge can be left out of a stepped output with no error. The adapter
     runs one process per point and compares the requested points with the results.
 The adapter holds no PDK facts: model libraries come from the caller (input libs).
@@ -56,6 +59,9 @@ BLOCK_START = re.compile(r"^(Netlist (?:error|warning)|Device model|Device insta
 BLOCK = re.compile(r"^Netlist (error|warning)(?: in file\s+(\S+)\s+at or near\s+line\s+(\d+))?:?\s*(.*)$", re.IGNORECASE)
 DEVICE_COUNT = re.compile(r"^\s+(\w+)\s+level\s+(\S+)\s+\((.*)\)\s+(\d+)\s*$")
 MEASURE_LINE = re.compile(r"^\s*(\S+)\s*=\s*(\S+)")
+MEASURE_FILE = re.compile(r"\.m([a-z])(\d+)$")
+MEASURE_BLOCK = re.compile(r"^\s*\*+\s*Measure Functions\s*\*+\s*$")
+MEASURE_FAILED = re.compile(r"^(\S+)\s*=\s*FAILED\b")
 MPI_START_FAILURE = re.compile(r"orte_init|opal_init|PMIx|ORTE_ERROR|It looks like MPI_INIT failed", re.IGNORECASE)
 
 # Model findings in the Xyce log: (class, regex). The classes "model_missing" and "parameter_unrecognized" are gaps
@@ -403,12 +409,33 @@ def parse(request):
 
 
 # ------------------------------------------------------------------------------------------------------- simulate
-def measure_files(work_dir, stem):
-    """{NAME: [(value or None, source)]} from the .measure files of Xyce (<stem>.ma0, .mt0, .md0 ...)."""
-    out = {}
-    for name in sorted(os.listdir(work_dir)):
-        if not re.match(re.escape(stem) + r"\.m[a-z]\d+$", name):
+def log_failed_measures(lines):
+    """One set per "Measure Functions" block of a Xyce log, in log order: the names (upper case) of the measures that
+    Xyce reports as FAILED in the block. Xyce prints one block per step. The log is the reference for a failed
+    measure: with ".options measure measfail=0" (or default_val) the measure file has a number for it."""
+    blocks = []
+    for line in lines:
+        if MEASURE_BLOCK.match(line):
+            blocks.append(set())
             continue
+        m = MEASURE_FAILED.match(line)
+        if m and blocks:
+            blocks[-1].add(m.group(1).upper())
+    return blocks
+
+
+def measure_files(work_dir, stem, failed_in_log=None):
+    """{NAME: [(value or None, source, reason or None)]} from the .measure files of Xyce (<stem>.ma0, .mt0, .ms0 ...).
+    failed_in_log (from log_failed_measures): a measure that the log reports as FAILED has no value, whatever the
+    file says; the reason says so. A block belongs to a file when the log has as many blocks as the analysis has
+    files (one per step). Else the blocks cannot be matched, and a FAILED in any block fails every value of the name."""
+    out = {}
+    names = sorted(n for n in os.listdir(work_dir) if n.startswith(stem) and MEASURE_FILE.match(n[len(stem):]))
+    blocks = failed_in_log or []
+    for name in names:
+        same = [n for n in names if n[len(stem):][:3] == name[len(stem):][:3]]
+        step = int(MEASURE_FILE.match(name[len(stem):]).group(2))
+        failed = blocks[step] if len(blocks) == len(same) and step < len(blocks) else set().union(*blocks)
         with open(os.path.join(work_dir, name), errors="replace") as fh:
             for k, line in enumerate(fh.read().splitlines(), 1):
                 m = MEASURE_LINE.match(line)
@@ -418,7 +445,13 @@ def measure_files(work_dir, stem):
                     value = float(m.group(2))
                 except ValueError:
                     value = None
-                out.setdefault(m.group(1).upper(), []).append((value, "work/{}:{}".format(name, k)))
+                reason = None
+                if value is not None and m.group(1).upper() in failed:
+                    value, reason = None, (
+                        "Xyce reports {} = FAILED in its log; the number {} of the measure file is not a result (with "
+                        "'.options measure measfail=0' or default_val Xyce writes a number for a failed measure)").format(
+                            m.group(1), m.group(2))
+                out.setdefault(m.group(1).upper(), []).append((value, "work/{}:{}".format(name, k), reason))
     return out
 
 
@@ -449,7 +482,7 @@ def simulate(request):
     if code != 0:
         diagnostics.insert(0, {"severity": "error", "source": "adapter", "message": "Xyce exited with code {}{}".format(
             code, " (timeout)" if state == "timeout" else "")})
-    values = measure_files(work_dir, "top.cir")
+    values = measure_files(work_dir, "top.cir", log_failed_measures(lines))
     names = list(wanted) if wanted else sorted(values)
     measurements = {}
     for name in names:
@@ -458,10 +491,13 @@ def simulate(request):
         if not got:
             measurements[name] = {"value": None, "unit": unit, "status": "missing"}
             continue
-        value, source = got[-1]
+        value, source, reason = got[-1]
         if len(got) > 1:
             diagnostics.append({"severity": "warning", "source": source, "message": "{} appears {} times (steps); the last value is used".format(name, len(got))})
         measurements[name] = {"value": value, "unit": unit, "status": "measured" if value is not None else "failed", "source": source}
+        if reason:
+            measurements[name]["reason"] = reason
+            diagnostics.append({"severity": "warning", "source": source, "message": "{}: {}".format(name, reason)})
     status = "completed" if code == 0 else "failed"
     return respond(ctx, status, outputs_of(work_dir, root), measurements, diagnostics, commands)
 
