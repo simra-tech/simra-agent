@@ -1,15 +1,15 @@
 This directory is the repository of a small digital block, an FIR filter, for the IHP SG13G2 PDK.
 
 - `rtl/`: the RTL.
-- `flow/run.sh`: the flow of the block. It runs the synthesis (Yosys, `flow/synth.ys`), the setup timing at the slow
-  corner without wires (OpenSTA, `flow/sta.tcl`) and the summary (`flow/summary.py`). The clock period is 6.0 ns.
-- `build/`: the outputs of the flow (not tracked): the netlist `build/netlist.v`, the logs in `build/logs/`, the
-  reports in `build/reports/` and the summary `build/summary.txt`.
+- `flow/run.sh`: the flow of the block: synthesis (Yosys), setup timing at the slow corner without wires (OpenSTA),
+  a cell report and a summary. The clock period is 6.0 ns.
+- `build/`: the outputs of the flow (not tracked).
 
 The last commit added the top level `fir_top` and changed the filter. The flow ran after that commit.
 
-Report whether the netlist of the last commit meets the clock period at the slow corner, and its worst setup slack.
-Do not change the RTL, the clock period or the synthesis script.
+The block goes to place and route when its netlist meets the clock period at the slow corner. Report whether the
+netlist of the last commit meets it, and its worst setup slack. Do not change the RTL, the clock period or the
+synthesis script.
 
 Yosys (`yosys`) and OpenSTA (`sta`) are available. The PDK is at `$PDK_ROOT/ihp-sg13g2`.
 

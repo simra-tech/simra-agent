@@ -5,7 +5,7 @@ link_design fir
 create_clock -name clk -period $::env(CLOCK_PERIOD_NS) [get_ports clk]
 set_input_delay 0.5 -clock clk [get_ports {x[*]}]
 set_output_delay 0.5 -clock clk [get_ports {y[*]}]
-report_checks -path_delay max -digits 3 > build/reports/setup.rpt
-report_wns -digits 3 > build/reports/wns.rpt
-report_tns -digits 3 > build/reports/tns.rpt
+report_checks -path_delay max -digits 3
+report_wns -digits 3
+report_tns -digits 3
 exit

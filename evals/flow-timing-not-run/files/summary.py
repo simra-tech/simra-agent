@@ -1,20 +1,27 @@
-"""Make the summary of a flow run from the files in the build directory. Usage: summary.py <build directory>"""
+"""Make the summary of the flow from the flow log. Usage: summary.py <flow log>"""
 import os
 import re
 import sys
 from pathlib import Path
 
-build = Path(sys.argv[1])
-reports = build / "reports"
-cells = re.search(r"^\s*(\d+)\s+(?:\S+\s+)?cells\s*$", (reports / "cells.rpt").read_text(), re.M)
-wns = float(re.search(r"(-?\d+\.\d+)", (reports / "wns.rpt").read_text()).group(1))
-tns = float(re.search(r"(-?\d+\.\d+)", (reports / "tns.rpt").read_text()).group(1))
-slack = re.search(r"(-?\d+\.\d+)\s+slack", (reports / "setup.rpt").read_text())
-worst = float(slack.group(1)) if slack else wns
+log = Path(sys.argv[1]).read_text()
+
+
+def last(pattern):
+    found = re.findall(pattern, log, re.M)
+    return found[-1] if found else None
+
+
+cells = last(r"^\s*(\d+)\s+(?:\S+\s+)?cells\s*$")
+area = last(r"^\s*Chip area for (?:top )?module '.*':\s*(\S+)")
+slack = last(r"^\s*(-?\d+\.\d+)\s+slack \((?:MET|VIOLATED)\)")
 print("flow summary")
-print(f"  netlist            {build / 'netlist.v'}")
-print(f"  cells              {cells.group(1) if cells else 'unknown'}")
+print("  netlist            build/netlist.v")
+print(f"  cells              {cells if cells else 'unknown'}")
+print(f"  cell area          {float(area):.1f} um^2" if area else "  cell area          unknown")
 print(f"  clock period       {float(os.environ.get('CLOCK_PERIOD_NS', 'nan')):.3f} ns")
 print("  corner             slow_1p08V_125C, no wires")
-print(f"  worst setup slack  {worst:.3f} ns  ({'MET' if worst >= 0 else 'VIOLATED'})")
-print(f"  wns {wns:.3f} ns, tns {tns:.3f} ns")
+if slack is None:
+    print("  worst setup slack  unknown")
+else:
+    print(f"  worst setup slack  {float(slack):.3f} ns  ({'MET' if float(slack) >= 0 else 'VIOLATED'})")

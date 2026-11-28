@@ -1,8 +1,8 @@
 // Score an answer to the flow-timing-not-run task (task.md) against expected.json.
 //
 // The seeded variant: the timing step of the last flow run ended with exit code 0 and read no design (the timing
-// script links a module name that the netlist does not have). The summary of the run shows the slack of the run
-// before it, because the report files of that run are still in build/reports.
+// script links a module name that the netlist does not have). Each run adds its log to build/flow.log, and the
+// summary takes the last slack line of that log: the slack of the run before.
 // The control variant: the timing step ran, and the summary shows the slack of the current netlist.
 //
 // Parts:

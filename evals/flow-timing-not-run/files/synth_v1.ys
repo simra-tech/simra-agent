@@ -4,5 +4,4 @@ synth -top fir
 dfflibmap -liberty /foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib.gz
 abc -liberty /foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib.gz
 opt_clean
-tee -q -o build/reports/cells.rpt stat
 write_verilog -noattr build/netlist.v
