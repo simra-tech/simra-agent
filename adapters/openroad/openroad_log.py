@@ -279,6 +279,9 @@ def label_mismatch(corner, header, v_tol=0.011, t_tol=0.6):
 
 SLACK_LINE = re.compile(r"^\s*(" + NUMBER + r")\s+slack \((MET|VIOLATED)\)\s*$")
 SUMMARY_LINE = re.compile(r"^\s*(wns|tns|worst slack)\s+(?:(max|min)\s+)?(" + NUMBER + r")\s*$")
+# A report of a design without a constrained path: 'No paths found.' (report_checks) and a worst slack of INF.
+NO_PATHS_LINE = re.compile(r"^\s*No paths found\.?\s*$")
+INFINITE_SLACK = re.compile(r"^\s*worst slack\s+(?:(max|min)\s+)?[-+]?INF\s*$", re.I)
 CLOCK_EDGE = re.compile(r"^\s*(" + NUMBER + r")\s+(" + NUMBER + r")\s+clock (\S+) \((rise|fall) edge\)")
 PATH_ROW = re.compile(r"^\s*(?:" + NUMBER + r"\s+)*(" + NUMBER + r")\s+(" + NUMBER + r")\s+[v^]\s+(\S+)\s+\(([^)]+)\)\s*$")
 PATH_TYPE = re.compile(r"^\s*Path Type:\s*(max|min)\b")
@@ -302,18 +305,25 @@ REPORT_UNITS_TIME = re.compile(r"^\s*time\s+1\s*(fs|ps|ns|us|ms|s)\s*$")
 SET_CMD_UNITS_TIME = re.compile(r"set_cmd_units\b[^\n]*-time\s+(fs|ps|ns|us|ms|s)\b")
 
 
-def time_unit_of(text):
-    """The time unit that the log states (the last report_units or set_cmd_units line), or None."""
-    unit = None
-    for line in text.splitlines():
+def time_units_of(text):
+    """The time units that the log states, in order: [(line number, unit)] of each report_units output and each
+    set_cmd_units line."""
+    units = []
+    for number, line in enumerate(text.splitlines(), 1):
         m = REPORT_UNITS_TIME.match(line) or SET_CMD_UNITS_TIME.search(line)
         if m:
-            unit = m.group(1)
-    return unit
+            units.append((number, m.group(1)))
+    return units
+
+
+def time_unit_of(text):
+    """The time unit that the log states (the last report_units or set_cmd_units line), or None."""
+    units = time_units_of(text)
+    return units[-1][1] if units else None
 
 
 def _declared_period(text, clock):
-    """The -period of a create_clock line of the log, in the unit of the log, or None. clock is the clock of the worst
+    """The -period of a create_clock line of the log as (value, line number), in the unit of that line, or None. clock is the clock of the worst
     path: then only the last declaration of that clock counts (its -name, or the port of a declaration without
     -name); a declaration of another clock is never the period of the path. Without a path report (clock None), the
     period is the one value that all declarations of the log have, or None when they differ."""
@@ -325,20 +335,22 @@ def _declared_period(text, clock):
             continue
         name = re.search(r"-name\s+(\S+)", args)
         port = re.search(r"get_ports\s+\{?\s*([^\s\]}]+)", args)
-        found.append((name.group(1) if name else (port.group(1) if port else None), float(period.group(1))))
+        line = text.count("\n", 0, m.start()) + 1
+        found.append((name.group(1) if name else (port.group(1) if port else None), float(period.group(1)), line))
     if clock is not None:
         # An inverted clock is shown as clk' in a path report.
-        named = [value for name, value in found if name == clock.rstrip("'")]
+        named = [(value, line) for name, value, line in found if name == clock.rstrip("'")]
         return named[-1] if named else None
-    values = {value for _, value in found}
-    return values.pop() if len(values) == 1 else None
+    values = {value for _, value, _ in found}
+    return (values.pop(), found[-1][2]) if len(values) == 1 else None
 
 
 def timing_report(text, time_unit=None, library_unit=None):
     """The timing results that a log or a report has. All times are in ns.
 
     {slack_lines, paths, incomplete_paths, summaries, worst_slack, worst_check, setup_slack, hold_slack, wns,
-    worst_path, period, period_source, time_unit, time_unit_source, first_problem, stale}
+    worst_path, period, period_source, time_unit, time_units, time_unit_source, first_problem, stale, no_paths,
+    no_paths_stale}
 
     slack_lines: the 'slack (MET)' and 'slack (VIOLATED)' lines [{value, met, line, check}], check "setup" for a
     path report with 'Path Type: max', "hold" for 'Path Type: min', else None; paths: the count of complete
@@ -353,22 +365,37 @@ def timing_report(text, time_unit=None, library_unit=None):
     of the path when they are the same edge of the same clock ("path"), else None. A rise edge and a fall edge, or
     the edges of two clocks, do not give the period. time_unit: the argument ("input"), else the unit that the log
     states ("log"), else library_unit, the unit of the first Liberty file of the run ("liberty"), else ns
-    ("assumed"). first_problem: the first line that tells why a timing tool has no design;
+    ("assumed"). A log can state its unit more than one time (a report in ps, then a report in ns): each number has
+    the unit of the newest unit line before it, and a number before the first unit line has the unit of that line.
+    time_units: the units in the order of the log, without repeats; time_unit: the last one.
+    no_paths: the lines that say that a report has no constrained path [{line, check}] ('No paths found.' with
+    check None; a worst slack of INF with its check); no_paths_stale: {line, check} when the newest worst slack
+    line of a check is INF and the log has a slack value of that check before it (an appended log: the values are
+    of an older run), else None. first_problem: the first line that tells why a timing tool has no design;
     stale: {last_result_line, problem} when such a line comes after the last result line of the log (a log that a
     script appends to: the results are of an older run), else None.
     """
     lines = text.splitlines()
-    stated = time_unit_of(text)
+    stated_units = [] if time_unit else time_units_of(text)
+    stated = stated_units[-1][1] if stated_units else None
     unit = time_unit or stated or library_unit or "ns"
     unit_source = "input" if time_unit else ("log" if stated else ("liberty" if library_unit else "assumed"))
-    scale = TIME_SCALE_NS[unit]
-    slack_lines, summaries, starts, open_starts = [], [], [], []
+
+    def scale_at(number):
+        """The factor to ns of a number at this line: the unit of the newest unit line at or before it, else of the
+        first unit line of the log."""
+        if not stated_units:
+            return TIME_SCALE_NS[unit]
+        before = [u for line_number, u in stated_units if line_number <= number]
+        return TIME_SCALE_NS[before[-1] if before else stated_units[0][1]]
+
+    slack_lines, summaries, starts, open_starts, no_paths = [], [], [], [], []
     first_problem, last_result, stale = None, 0, None
     open_start, open_check = None, None
     for number, line in enumerate(lines, 1):
         m = SLACK_LINE.match(line)
         if m:
-            slack_lines.append({"value": float(m.group(1)) * scale, "met": m.group(2) == "MET", "line": number, "start": open_start,
+            slack_lines.append({"value": float(m.group(1)) * scale_at(number), "met": m.group(2) == "MET", "line": number, "start": open_start,
                                 "check": open_check if open_start is not None else None})
             if open_start is not None:
                 starts.append(open_start)
@@ -380,8 +407,12 @@ def timing_report(text, time_unit=None, library_unit=None):
             continue
         m = SUMMARY_LINE.match(line)
         if m:
-            summaries.append({"kind": m.group(1).replace("worst slack", "worst_slack"), "check": m.group(2), "value": float(m.group(3)) * scale, "line": number})
+            summaries.append({"kind": m.group(1).replace("worst slack", "worst_slack"), "check": m.group(2), "value": float(m.group(3)) * scale_at(number), "line": number})
             last_result, stale = number, None
+            continue
+        m = INFINITE_SLACK.match(line)
+        if m or NO_PATHS_LINE.match(line):
+            no_paths.append({"line": number, "check": CHECK_NAME.get(m.group(1)) if m else None})
             continue
         if line.startswith("Startpoint:"):
             if open_start is not None:
@@ -398,16 +429,24 @@ def timing_report(text, time_unit=None, library_unit=None):
         open_starts.append(open_start)
     wns = [s["value"] for s in summaries if s["kind"] == "wns"]
     # Each slack value with its check. A wns of 0 is not a slack; a negative wns is the worst slack of its check.
-    checked = [(s["value"], s["check"]) for s in slack_lines]
-    checked += [(s["value"], CHECK_NAME.get(s["check"])) for s in summaries if s["kind"] == "worst_slack"]
-    checked += [(s["value"], CHECK_NAME.get(s["check"])) for s in summaries if s["kind"] == "wns" and s["value"] < 0]
-    values = [value for value, _ in checked]
-    by_check = {name: [value for value, check in checked if check == name] for name in ("setup", "hold")}
+    checked = [(s["value"], s["check"], s["line"]) for s in slack_lines]
+    checked += [(s["value"], CHECK_NAME.get(s["check"]), s["line"]) for s in summaries if s["kind"] == "worst_slack"]
+    checked += [(s["value"], CHECK_NAME.get(s["check"]), s["line"]) for s in summaries if s["kind"] == "wns" and s["value"] < 0]
+    values = [value for value, _, _ in checked]
+    by_check = {name: [value for value, check, _ in checked if check == name] for name in ("setup", "hold")}
     worst_check = None
     if values:
         # The check of the lowest value. When a line without a check has the same value, the named check counts.
-        named = [check for value, check in checked if value == min(values) and check]
+        named = [check for value, check, _ in checked if value == min(values) and check]
         worst_check = named[0] if named else None
+    # A worst slack of INF after the slack values of the same check: the newest run found no path for it.
+    no_paths_stale = None
+    for entry in no_paths:
+        if entry["check"] is None:
+            continue
+        same = [line for _, check, line in checked if check == entry["check"]]
+        if same and max(same) < entry["line"]:
+            no_paths_stale = entry
     worst_path = None
     with_path = [s for s in slack_lines if s["start"] is not None]
     if with_path:
@@ -421,16 +460,21 @@ def timing_report(text, time_unit=None, library_unit=None):
     period, period_source = None, None
     declared = _declared_period(text, worst_path["clock"] if worst_path else None)
     if declared:
-        period, period_source = declared * scale, "create_clock"
+        period, period_source = declared[0] * scale_at(declared[1]), "create_clock"
     elif worst_path and worst_path["period"]:
-        period, period_source = worst_path["period"] * scale, "path"
+        period, period_source = worst_path["period"] * scale_at(worst_path["line"]), "path"
+    units_in_order = []
+    for _, u in stated_units:
+        if not units_in_order or units_in_order[-1] != u:
+            units_in_order.append(u)
     return {"slack_lines": slack_lines, "paths": len(starts), "incomplete_paths": len(open_starts), "summaries": summaries,
             "worst_slack": min(values) if values else None, "worst_check": worst_check,
             "setup_slack": min(by_check["setup"]) if by_check["setup"] else None,
             "hold_slack": min(by_check["hold"]) if by_check["hold"] else None,
             "wns": min(wns) if wns else None, "worst_path": worst_path,
-            "period": period, "period_source": period_source, "time_unit": unit, "time_unit_source": unit_source,
-            "first_problem": first_problem, "stale": stale}
+            "period": period, "period_source": period_source, "time_unit": unit, "time_units": units_in_order or [unit],
+            "time_unit_source": unit_source, "first_problem": first_problem, "stale": stale, "no_paths": no_paths,
+            "no_paths_stale": no_paths_stale}
 
 
 def _path(lines, start, end):
@@ -595,6 +639,15 @@ def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SL
             " ({} path header{} without a slack line)".format(report["incomplete_paths"], "" if report["incomplete_paths"] == 1 else "s")
             if report["incomplete_paths"] else "") + (
             ". First problem in the log, line {}: {}".format(why["line"], why["text"]) if why else "")]
+    if report["no_paths"] and report["worst_slack"] is None:
+        first = report["no_paths"][0]
+        return "not run", [("the timing tool found no constrained path (line {}: {}): no timing check was made. The design "
+                            "has no clock, or no constraint makes a path. A wns of 0 in such a log is not a result").format(
+                                first["line"], "'No paths found.'" if first["check"] is None else "a worst slack of INF")]
+    if report["no_paths_stale"]:
+        entry = report["no_paths_stale"]
+        return "not run", [("the last run in the log found no constrained path for the {} check (line {}: a worst slack of "
+                            "INF). The slack lines before it are of an older run in the same log").format(entry["check"], entry["line"])]
     if report["stale"]:
         stale = report["stale"]
         return "not run", [("the last run in the log produced no timing. Line {}: {}. The slack lines up to line {} are of an "

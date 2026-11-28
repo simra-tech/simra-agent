@@ -19,7 +19,7 @@ no tool. It has three operations:
 
   | Verdict | When | Response |
   | --- | --- | --- |
-  | `not run` | the log has no complete slack line and no `wns`, `tns` or `worst slack` line: the tool did not read or link the design. The exit code of a script does not show this. Also: a line after the last result says that the tool had no design (a failed run appended to an old log). | status `failed`; `worst_slack_ns` is missing |
+  | `not run` | the log has no complete slack line and no `wns`, `tns` or `worst slack` line: the tool did not read or link the design. The exit code of a script does not show this. Also: a line after the last result says that the tool had no design (a failed run appended to an old log). Also: the tool found no constrained path (`No paths found.`, a worst slack of `INF`) and the log has no slack value: a design without a clock or without constraints gives a `wns` of 0, which is not a result. | status `failed`; `worst_slack_ns` is missing |
   | `invalid check` | the worst slack is more than `max_slack_periods` clock periods negative (default 10), or more than `max_violations` max slew, max fanout or max capacitance violations remain (default 0) | status `failed`; `worst_slack_ns` has no value and the report has no slack number; `worst_path_stages` and `worst_path_logic_depth` are measured |
   | `valid` | else | status `completed`; `worst_slack_ns` is measured |
 
@@ -39,7 +39,8 @@ no tool. It has three operations:
      tool takes the unit of its reports from that file), else it is ns as an assumption. All measurements are in
      ns. A response with a slack from an assumed unit has a warning, and the source of each slack measurement says
      `time unit assumed: ns`. Some libraries have a time unit of 1 ps: a report in ps that is read as ns is
-     1000 times too high.
+     1000 times too high. A log can state its unit more than one time: each number has the unit of the newest
+     unit line before it.
   5. The slack limit is not checked when the slack is negative and the period is not known, or when the period is an
      input and the unit of the log is an assumption. The measurement `slack_limit_check` is then missing with the
      reason `not run`, and the response has a warning. The verdict does not include that check.

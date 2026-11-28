@@ -256,7 +256,7 @@ def timing(request):
         for entry in report["summaries"]:
             lines.append("{}{} {:+.3f} ns (line {})".format(entry["kind"], " " + entry["check"] if entry["check"] else "", entry["value"], entry["line"]))
     if status != "not run":
-        lines.append("time unit of the log: {} ({})".format(report["time_unit"], {
+        lines.append("time unit of the log: {} ({})".format(", then ".join(report["time_units"]), {
             "input": "input time_unit", "log": "stated in the log", "liberty": "from the Liberty file {}".format(library_shown),
             "assumed": "assumed: the log does not state it"}[report["time_unit_source"]]))
         if not slack_limit["evaluated"]:

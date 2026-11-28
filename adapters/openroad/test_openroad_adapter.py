@@ -613,6 +613,61 @@ class TimingAndSpefOperations(unittest.TestCase):
                     f.write("library (a) {\n  " + text + "\n  cell (x) {\n  }\n}\n")
                 self.assertEqual(orlog.liberty_time_unit(path), unit, text)
 
+    def test_a_run_without_a_constrained_path_is_not_run(self):
+        # A run of the tool on a netlist without a clock: 'No paths found.', a wns of 0 and a worst slack of INF.
+        response = self.run_op("timing", {"log": "sta_no_paths.log"})
+        m = response["measurements"]
+        self.assertEqual(response["status"], "failed")
+        self.assertTrue(m["timing_check"]["reason"].startswith("not run: "))
+        self.assertIn("no constrained path", m["timing_check"]["reason"])
+        self.assertEqual(m["worst_slack_ns"]["status"], "missing")
+        self.assertNotIn("wns_ns", m)
+        self.assertNotIn("setup_ws_ns", m)
+        # Negative control: a constrained run with a wns of 0 is valid.
+        valid = self.run_op("timing", {"log": "sta_valid.log"})
+        self.assertEqual(valid["status"], "completed")
+        self.assertEqual(valid["measurements"]["wns_ns"]["value"], 0.0)
+        # One check without a path next to a check with paths: the log is a result of the check that has paths.
+        with tempfile.TemporaryDirectory() as work:
+            text = ("Startpoint: a\nEndpoint: b\nPath Type: max\n   0.787   slack (MET)\n\nNo paths found.\n"
+                    "worst slack max 0.787\nworst slack min INF\n")
+            report = orlog.timing_report(text)
+            self.assertEqual(orlog.check_timing(report, orlog.design_violations(text))[0], "valid")
+            self.assertAlmostEqual(report["setup_slack"], 0.787)
+            self.assertIsNone(report["hold_slack"])
+            self.assertEqual(report["no_paths"], [{"line": 6, "check": None}, {"line": 8, "check": "hold"}])
+        # A summary of 0 without a path report and without a no-path line stays valid: the slack is not negative.
+        report = orlog.timing_report("wns max 0.00\ntns max 0.00\n")
+        self.assertEqual(orlog.check_timing(report, orlog.design_violations(""))[0], "valid")
+        # The newest run in an appended log has no path: the slack lines before it are of an older run.
+        appended = orlog.read_text(os.path.join(FIX, "sta_valid.log")) + orlog.read_text(os.path.join(FIX, "sta_no_paths.log"))
+        report = orlog.timing_report(appended)
+        status, reasons = orlog.check_timing(report, orlog.design_violations(appended))
+        self.assertEqual(status, "not run")
+        self.assertIn("older run", reasons[0])
+
+    def test_the_time_unit_can_change_inside_a_log(self):
+        # A run of the tool: one slack, in ps after 'time 1ps' and in ns after 'time 1ns'.
+        response = self.run_op("timing", {"log": "sta_units_twice.log", "clock_period_ns": 1})
+        m = response["measurements"]
+        self.assertEqual(response["status"], "completed")
+        self.assertAlmostEqual(m["worst_slack_ns"]["value"], -1.013345)
+        self.assertAlmostEqual(m["setup_ws_ns"]["value"], -1.013345)
+        self.assertEqual(m["slack_limit_check"]["value"], 1)
+        self.assertIn("time unit of the log: ps, then ns (stated in the log)", response["report"])
+        # A unit line after the numbers is the unit of the numbers before it (a report_units at the end of a script).
+        report = orlog.timing_report("worst slack max -104.2\n time 1ps\n")
+        self.assertAlmostEqual(report["worst_slack"], -0.1042)
+        # The period of a create_clock line has the unit in use at that line.
+        text = "set_cmd_units -time ps\ncreate_clock -name clk -period 7100 [get_ports clk]\nset_cmd_units -time ns\nworst slack max -0.5\n"
+        report = orlog.timing_report(text)
+        self.assertAlmostEqual(report["period"], 7.1)
+        self.assertAlmostEqual(report["worst_slack"], -0.5)
+        # The input time_unit is the unit of every line.
+        report = orlog.timing_report(orlog.read_text(os.path.join(FIX, "sta_units_twice.log")), "ps")
+        self.assertAlmostEqual(report["worst_slack"], -1.013345)
+        self.assertEqual(report["time_unit_source"], "input")
+
     def test_timing_units_and_unchecked_limit(self):
         ps = self.run_op("timing", {"log": "sta_units_ps.log", "clock_period_ns": 7.1})
         self.assertEqual(ps["status"], "completed")
