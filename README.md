@@ -1233,6 +1233,13 @@ their elements, and the pairs of an ideal L and a capacitor that resonate within
 pilot (μ −0.93 at 57 GHz) it gives Re Zin −34.4 Ω and a resonance at 61 GHz on the base node of the first HBT, whose
 elements include a 150 µm base-bias line: the cause that the agent found by hand.
 
+The Touchstone file is a version 1 2-port S-parameter file (name `.s2p`, as `wrs2p` of ngspice writes it). The option
+line has the defaults of the Touchstone specification: GHz, S, MA and R 50 for a word that is not there. The operation
+refuses another file: Y, Z, G or H parameters, another port count (for example `.s3p`), Touchstone version 2, a
+frequency that does not increase, or data that is not full points. The status is then `failed`, the error diagnostic
+gives the reason, each measurement is `failed`, and no simulation runs. The μ formula takes S-parameters; on other
+data it gives a number that is not μ.
+
 ### Query the records
 
 `npx simra query` and the pi tool `query_results` give a table of the recorded results without a script: the

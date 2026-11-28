@@ -1,7 +1,8 @@
 """Operation "stability_diagnosis" of the ngspice adapter: where and why the stability factor mu of a 2-port fails.
 
 Inputs: deck (the S-parameter bench of the stage: two ngspice RF ports, "V... portnum k z0 Z"), touchstone (the
-2-port of the stage that the bench wrote, relative to the design root), libs, params, temp_c (as simulate),
+2-port of the stage that the bench wrote, relative to the design root: a version 1 S-parameter file, name .s2p, as
+wrs2p of ngspice writes it), libs, params, temp_c (as simulate),
 band_hz (optional [f_lo, f_hi]: the band of the mu check; default the band of the Touchstone file), window (optional,
 default 0.15: the analysis band around the worst frequency, +-15 %), points (optional, default 31), max_nodes
 (optional, default 200).
@@ -27,6 +28,11 @@ input of the active device itself; the element pairs come from the ideal L and t
 
 Output work/stability.json (role "stability_diagnosis"). Measurements: mu_min, f_mu_min_hz, bands_mu_below_1,
 negative_resistance_nodes, resonant_nodes, element_pairs.
+
+The run is refused (status "failed", an error diagnostic with the reason, every measurement failed, no simulation)
+when the mu formula cannot use the Touchstone file: Y, Z, G or H parameters, a file that is not a 2-port (for example
+.s3p), a Touchstone version 2 file, a frequency that does not increase, or data that is not full points. The formula
+takes S-parameters; on other data it gives a number that is not mu.
 """
 
 import cmath
@@ -41,30 +47,81 @@ from monte_carlo import inline_deck
 
 SCHEMA = "simra.stability_diagnosis/0"
 MIM_F_PER_M2 = 1.5e-3  # 1.5 fF/um^2, the MIM of IHP SG13G2 (cap_cmim), for the pairs only
+MEASUREMENTS = (("mu_min", None), ("f_mu_min_hz", "Hz"), ("bands_mu_below_1", None), ("negative_resistance_nodes", None),
+                ("resonant_nodes", None), ("element_pairs", None))
+TS_UNITS = {"HZ": 1.0, "KHZ": 1e3, "MHZ": 1e6, "GHZ": 1e9}
 PORT = re.compile(r"\bportnum\s+(\d+)", re.IGNORECASE)
 Z0 = re.compile(r"\bz0\s*=?\s*(\S+)", re.IGNORECASE)
 PRINT_ROW = re.compile(r"^\s*\d+\s+(" + na.NUMBER + r")\s+(" + na.NUMBER + r"),\s*(" + na.NUMBER + r")\s*$")
 
 
 def read_touchstone(path):
-    """(f, S (K, 2, 2) complex, z0) of a version 1 2-port Touchstone file (MA, DB or RI; Hz to GHz)."""
-    unit, fmt, z0, nums = 1.0, "MA", 50.0, []
+    """(f in Hz, S (K, 2, 2) complex, z0) of a version 1 2-port S-parameter Touchstone file (MA, DB or RI; Hz to GHz).
+
+    The option line is read as the Touchstone specification gives it: the words in any order, and the defaults GHz, S,
+    MA and R 50 for a word that is not there. Raises ValueError with the reason for a file that the mu formula cannot
+    use: another parameter than S (Y, Z, G, H), another port count than 2 (from the name, .sNp), a version 2 file, a
+    number that is not finite, a frequency that does not increase, or numbers that are not full data points. Noise
+    data after the network data (5 numbers per line, from a frequency at or below the last network frequency) is
+    valid and not used."""
+    m = re.search(r"\.s(\d+)p$", path, re.IGNORECASE)
+    if not m:
+        raise ValueError("the port count is not known: the name of a version 1 file ends with .sNp, .s2p for a 2-port")
+    if int(m.group(1)) != 2:
+        raise ValueError("the file has {} ports (from its name); mu is the stability factor of a 2-port".format(int(m.group(1))))
+    unit, param, fmt, z0, options, rows = 1e9, "S", "MA", 50.0, False, []
     with open(path, errors="replace") as fh:
-        for raw in fh:
+        for no, raw in enumerate(fh, 1):
             line = raw.split("!")[0].strip()
             if not line:
                 continue
+            if line.startswith("["):
+                raise ValueError("line {}: {} is a keyword of Touchstone version 2; only a version 1 file is read (wrs2p of "
+                                 "ngspice writes version 1)".format(no, line.split("]")[0] + "]"))
             if line.startswith("#"):
-                w = line[1:].upper().split()
-                unit = {"HZ": 1.0, "KHZ": 1e3, "MHZ": 1e6, "GHZ": 1e9}.get(w[0], 1.0) if w else 1.0
-                fmt = next((x for x in w if x in ("MA", "DB", "RI")), "MA")
-                if "R" in w:
-                    z0 = float(w[w.index("R") + 1])
+                if options:
+                    continue  # only the first option line counts
+                options, w, i = True, line[1:].upper().split(), 0
+                while i < len(w):
+                    if w[i] in TS_UNITS:
+                        unit = TS_UNITS[w[i]]
+                    elif w[i] in ("S", "Y", "Z", "G", "H"):
+                        param = w[i]
+                    elif w[i] in ("MA", "DB", "RI"):
+                        fmt = w[i]
+                    elif w[i] == "R" and re.match("^" + na.NUMBER + "$", w[i + 1] if i + 1 < len(w) else ""):
+                        i += 1
+                        z0 = float(w[i])
+                    else:
+                        raise ValueError("line {}: option line: unknown word {}".format(no, w[i]))
+                    i += 1
                 continue
-            nums.extend(float(x) for x in line.split())
-    rows = [nums[i:i + 9] for i in range(0, len(nums) - 8, 9)]
-    f, s = [], []
-    for r in rows:
+            try:
+                nums = [float(x) for x in line.split()]
+            except ValueError:
+                raise ValueError("line {}: not a number in the data: {}".format(no, line[:60]))
+            if not all(math.isfinite(x) for x in nums):
+                raise ValueError("line {}: a number of the data is not finite".format(no))
+            rows.append((no, nums))
+    if param != "S":
+        raise ValueError("the file has {0}-parameters; mu needs S-parameters (the S formula on {0} data gives a wrong mu). "
+                         "Write the S-parameters of the bench".format(param))
+    if not z0 > 0:
+        raise ValueError("the reference resistance R {} is not positive".format(z0))
+    f, s, at = [], [], 0
+    while at < len(rows):
+        no, r = rows[at]
+        if f and r[0] * unit <= f[-1]:
+            break  # the frequency starts again: the rest must be noise data
+        used = 1
+        while len(r) < 9 and at + used < len(rows):  # a data point can continue on the next lines
+            r = r + rows[at + used][1]
+            used += 1
+        if len(r) != 9:
+            raise ValueError("line {}: a data point of a 2-port has 9 numbers (the frequency and 4 complex values); "
+                             "found {}".format(no, len(r)))
+        if r[0] < 0:
+            raise ValueError("line {}: the frequency {:g} is negative".format(no, r[0]))
         f.append(r[0] * unit)
         v = []
         for a, b in zip(r[1::2], r[2::2]):
@@ -76,6 +133,16 @@ def read_touchstone(path):
                 v.append(cmath.rect(a, math.radians(b)))
         # version 1 2-port order: S11 S21 S12 S22
         s.append([[v[0], v[2]], [v[1], v[3]]])
+        at += used
+    last = None
+    for no, r in rows[at:]:
+        # Noise data: one line of 5 numbers per frequency (frequency, minimum noise figure, Gamma opt, rn).
+        if len(r) != 5:
+            raise ValueError("line {}: the frequency {:g} Hz is not above the frequency before it ({:g} Hz), and the line "
+                             "is not noise data (5 numbers); found {} numbers".format(no, r[0] * unit, f[-1], len(r)))
+        if last is not None and r[0] <= last:
+            raise ValueError("line {}: the frequencies of the noise data do not increase".format(no))
+        last = r[0]
     return f, s, z0
 
 
@@ -263,29 +330,40 @@ def port_lines(circuit):
     return out, ports
 
 
+def refusal(tool, message):
+    """A failed response of the operation. Each measurement is there, failed and without a value, never left out."""
+    response = na.failure(tool, message)
+    response["measurements"] = {name: {"value": None, "unit": unit, "status": "failed", "reason": message}
+                                for name, unit in MEASUREMENTS}
+    return response
+
+
 def stability_diagnosis(request):
     root, work = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
     tool = {"name": "ngspice", "version": na.ngspice_version(), "pdk": na.pdk_facts()}
     deck_path, libs, error = na.deck_and_libs(root, inputs)
     if error:
-        return na.failure(tool, error)
+        return refusal(tool, error)
     settings, error = na.condition_lines(inputs)
     if error:
-        return na.failure(tool, error)
+        return refusal(tool, error)
     ts = inputs.get("touchstone")
     if not isinstance(ts, str) or not os.path.isfile(os.path.join(root, ts)):
-        return na.failure(tool, "input 'touchstone' is required: the 2-port that the bench wrote (path relative to the design root; run the bench first)")
-    f, s, z0 = read_touchstone(os.path.join(root, ts))
+        return refusal(tool, "input 'touchstone' is required: the 2-port that the bench wrote (path relative to the design root; run the bench first)")
+    try:
+        f, s, z0 = read_touchstone(os.path.join(root, ts))
+    except (ValueError, OverflowError) as e:
+        return refusal(tool, "refused: mu is not computed from {}: {}".format(ts, e))
     if not f:
-        return na.failure(tool, "no 2-port data in {}".format(ts))
+        return refusal(tool, "no 2-port data in {}".format(ts))
     band = inputs.get("band_hz") or [f[0], f[-1]]
     window = float(inputs.get("window", 0.15))
     points = int(inputs.get("points", 31))
     max_nodes = int(inputs.get("max_nodes", 200))
     summary = mu_summary(f, s, z0, band)
     if summary is None:
-        return na.failure(tool, "no data point of {} in the band {} Hz to {} Hz".format(ts, band[0], band[1]))
+        return refusal(tool, "no data point of {} in the band {} Hz to {} Hz".format(ts, band[0], band[1]))
 
     lines = inline_deck(deck_path, root)
     subs = subckt_table(lines)
