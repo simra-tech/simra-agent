@@ -17,8 +17,10 @@ Operation "drc". Inputs:
                 whose "pdks" has $PDK)
   max_examples  optional; the number of marker boxes in each diagnostic (default 8)
 Measurements: markers, rules_violated, runtime_s. The counts are measured only when the deck wrote a complete
-marker database and its exit code agrees with the marker count. Else they are failed and the response is failed,
-with one error diagnostic that starts with "not run". work/drc.json has the full table of the rules.
+marker database with at least one rule (a category) and its exit code agrees with the marker count. Else they are
+failed and the response is failed, with one error diagnostic that starts with "not run". A database with no rule is
+not run: the deck evaluated no rule, so no marker does not mean a clean layout. work/drc.json has the full table of
+the rules and rules_checked, the number of rules in the database.
 
 Operation "lvs". Inputs:
   gds, cell, technology   as for drc
@@ -322,9 +324,8 @@ def value_box(text):
     return [round(min(xs), 4), round(min(ys), 4), round(max(xs), 4), round(max(ys), 4)]
 
 
-def parse_lyrdb(path):
-    """The rules of a marker database: (table, None) or (None, reason). The table is a list of
-    {rule, description, count, cells: {cell: count}, boxes: [{cell, box}]}, ordered by count (largest first)."""
+def read_lyrdb(path):
+    """The root element of a complete marker database: (root, None) or (None, reason)."""
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -338,6 +339,37 @@ def parse_lyrdb(path):
         return None, "the report does not parse: {}".format(e)
     if root.tag != "report-database":
         return None, "the report is not a KLayout marker database (root element {})".format(root.tag)
+    return root, None
+
+
+def rules_checked(path):
+    """The number of rules in a marker database, or None when it does not read. A deck writes one category for each
+    rule that it evaluates, also for a rule with no marker. A category with sub-categories is a group, not a rule. A
+    rule with a marker counts also when its category is not in the list."""
+    root, reason = read_lyrdb(path)
+    if reason:
+        return None
+    names = set()
+
+    def walk(categories, prefix):
+        for category in (categories.findall("category") if categories is not None else []):
+            name = prefix + unquote(category.findtext("name"))
+            before = len(names)
+            walk(category.find("categories"), name + ".")
+            if len(names) == before:
+                names.add(name)
+    walk(root.find("categories"), "")
+    items = root.find("items")
+    names.update(unquote(item.findtext("category")) for item in (items if items is not None else []))
+    return len(names)
+
+
+def parse_lyrdb(path):
+    """The rules of a marker database: (table, None) or (None, reason). The table is a list of
+    {rule, description, count, cells: {cell: count}, boxes: [{cell, box}]}, ordered by count (largest first)."""
+    root, reason = read_lyrdb(path)
+    if reason:
+        return None, reason
     descriptions = {}
     for category in root.iter("category"):
         name = category.findtext("name")
@@ -408,6 +440,11 @@ def drc_verdict(code, report_path, log_text, rule_set):
     if reason:
         return None, "{} (exit code {})".format(reason, code)
     markers = sum(r["count"] for r in table)
+    if not rules_checked(report_path):
+        # A complete database with no category: the deck ran, but it evaluated no rule. "No marker" of no rule is not
+        # a clean result.
+        return None, ("the report {} has no rule (no category and no marker): the deck evaluated no rule, so the layout "
+                      "is not checked (exit code {})").format(os.path.basename(report_path), code)
     violations = rule_set.get("exit_code_violations")
     if code == 0 and (violations is None or markers == 0):
         return table, None
@@ -453,8 +490,10 @@ def drc(request):
     report_src = rel(ctx, values["report"])
     response = {"contract": CONTRACT, "tool": ctx["tool"], "commands": [command_record(argv, code, runtime)],
                 "input_files": deck_inputs(ctx, rule_set["command"], values, "drc"), "diagnostics": []}
-    response["diagnostics"].append({"severity": "info", "source": "adapter", "message": "rule set {}: {}".format(
-        name, rule_set.get("description", ""))})
+    checked = rules_checked(values["report"]) if table is not None else None
+    response["diagnostics"].append({"severity": "info", "source": "adapter", "message": "rule set {}: {}{}".format(
+        name, rule_set.get("description", ""), "" if checked is None else ". The report has {} rule{}".format(
+            checked, "" if checked == 1 else "s"))})
     if table is None:
         response["status"] = "failed"
         response["measurements"] = {"markers": failed(None, report_src), "rules_violated": failed(None, report_src),
@@ -473,7 +512,8 @@ def drc(request):
             response["diagnostics"].append({"severity": "warning", "source": "adapter",
                                             "message": table_message(table_path, values["report"], ctx["root"])})
         write_json(table_path, {
-            "rule_set": name, "report": report_src, "exit_code": code, "markers": sum(r["count"] for r in table),
+            "rule_set": name, "report": report_src, "exit_code": code, "rules_checked": checked,
+            "markers": sum(r["count"] for r in table),
             "rules": [{"rule": r["rule"], "description": r["description"], "count": r["count"], "cells": r["cells"],
                        "boxes": r["boxes"]} for r in table]})
     response["outputs"] = outputs_of(ctx["work_dir"], ctx["root"])

@@ -1,0 +1,4 @@
+# A DRC deck with no rule: it opens the layout and writes the marker database. The database has no category.
+# fixtures/README.md gives the command that made drc-no-rules.lyrdb with this deck.
+source($input, $top_cell)
+report("deck with no rule", $report)

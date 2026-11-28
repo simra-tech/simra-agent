@@ -157,6 +157,19 @@ class DrcVerdict(unittest.TestCase):
         self.assertIsNone(table)
         self.assertIn("did not finish", reason)
 
+    def test_report_without_a_rule_is_not_run(self):
+        # drc-no-rules.lyrdb: KLayout wrote a complete database, but the deck evaluated no rule. No marker of no rule
+        # is not a clean result.
+        for rule_set in (self.IHP, self.SKY):
+            table, reason = self.verdict(0, "drc-no-rules.lyrdb", rule_set)
+            self.assertIsNone(table)
+            self.assertIn("has no rule", reason)
+        self.assertEqual(ka.rules_checked(fixture("drc-no-rules.lyrdb")), 0)
+        # Control: a database with rules and no marker is a clean result.
+        self.assertEqual(self.verdict(0, "drc-sky130-clean.lyrdb", self.SKY), ([], None))
+        self.assertEqual(ka.rules_checked(fixture("drc-sky130-clean.lyrdb")), 3)
+        self.assertEqual(ka.rules_checked(fixture("drc-sky130-seeded.lyrdb")), 10)
+
 
 class LvsVerdict(unittest.TestCase):
     def test_match(self):
@@ -448,6 +461,23 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(reason, errors[0]["message"])
             self.assertIn("Last lines of the deck log: ", errors[0]["message"])
             self.assertEqual(r["commands"][0]["exit_code"], int(fake.get("FAKE_EXIT", "0")))
+
+    def test_drc_without_a_rule_is_not_run(self):
+        r, exp = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-no-rules.lyrdb"))
+        self.assertEqual(r["status"], "failed")
+        for key in ("markers", "rules_violated"):
+            self.assertEqual((r["measurements"][key]["status"], r["measurements"][key]["value"]), ("failed", None))
+        errors = [d["message"] for d in r["diagnostics"] if d["severity"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith("not run: the report idac.lyrdb has no rule"), errors[0])
+        self.assertFalse(os.path.exists(os.path.join(exp, "work", "drc.json")))
+        # Control: the same run with a database that has rules and no marker is clean, and says how many rules.
+        r, exp = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
+        self.assertEqual((r["status"], r["measurements"]["markers"]["value"], r["measurements"]["rules_violated"]["value"]),
+                         ("completed", 0, 0))
+        self.assertEqual(r["diagnostics"][0]["message"], "rule set main: fake. The report has 3 rules")
+        with open(os.path.join(exp, "work", "drc.json")) as f:
+            self.assertEqual(json.load(f)["rules_checked"], 3)
 
     def test_lvs_match_with_pin_warning(self):
         pins = list(SPEC_PINS)

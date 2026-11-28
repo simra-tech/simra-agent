@@ -47,12 +47,20 @@ the exit code of the deck:
 
 1. The log must not have an `incomplete_texts` text of the pack (for example `generated an exception`).
 2. The marker database must exist, end with `</report-database>` and parse.
-3. Exit code 0 is a completed run when the pack has `exit_code_violations: null`, or when the report has no
+3. The marker database must have at least one rule. A deck writes one category for each rule that it evaluates,
+   also for a rule with no marker. A database with no category and no marker means that the deck evaluated no rule
+   (for example a deck with every rule group switched off). No marker is then not a clean layout.
+4. Exit code 0 is a completed run when the pack has `exit_code_violations: null`, or when the report has no
    markers. Exit code `exit_code_violations` is a completed run when the report has markers.
 
 Else the run is **not run**: `markers` and `rules_violated` are failed with the value `null`, the response is
 failed, and one error diagnostic starts with `not run:`. It gives the reason and the last lines of the deck log.
 A deck that printed a summary but did not write a complete report is not run.
+
+The first diagnostic (info) names the rule set and the number of rules in the marker database, for example
+`rule set main: ... The report has 256 rules`. `work/drc.json` has the same number as `rules_checked`. Compare it
+with the number that the rule set gives on a known layout: the adapter refuses a database with no rule, but it does
+not know how many rules a rule set must have.
 
 | Measurement | Contents |
 | --- | --- |
