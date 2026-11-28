@@ -25,6 +25,7 @@ fixtures (`hold_*.log`, `global_route.log`) are from OpenROAD 26Q1-1024.
 | `sta_library_ps.log` | `examples/acc-sg13g2/src/acc.v` with the public PDK ASAP7 (library `asap7sc7p5t`, RVT, slow corner): `make/asap7_synth.ys`, then `make/asap7_sta.tcl` at a period of 500 ps. The time unit of the Liberty files is 1 ps; the log does not state a unit. Slack -1172.369 ps. | none |
 | `sta_no_paths.log` | `make/inv_top.v` (one inverter, no clock) with `make/no_constraint_sta.tcl`: no constraint, so the tool finds no path. It prints a `wns` of 0 and a worst slack of `INF`. The exit code was 0. | none |
 | `sta_units_twice.log` | `make/inv_top.v` with `make/units_twice_sta.tcl`: one slack, reported in ps and then in ns, with `report_units` before each | none |
+| `sta_two_clocks_one_path.log`, `sta_two_clocks.log` | `make/two_clocks.v` (two clock domains, ca at 20 ns and cb at 0.1 ns), `make/two_clocks_synth.ys`, then `make/two_clocks_sta.tcl` with `PATHS=ca` (the path report of ca, slack 17.970 ns, then the worst slack of the design, -1.930 ns, which is on cb) and with `PATHS="ca cb"` (the path report of each clock). The script prints its two `create_clock` lines. | none |
 | `hand_triplets.spef`, `hand_unknown_unit.spef` | written by hand, not tool output: OpenROAD writes single values and known units. Triplets (`best:typical:worst`) are part of the SPEF format. | - |
 | `slow.lib`, `typ_named_slow.lib`, `ps_unit.lib` | test headers, not PDK files | - |
 

@@ -21,8 +21,9 @@ margin-only message. The report has one line for each table, message code and lo
 Operation "timing". Inputs:
   log                a log or a report of a timing step (OpenSTA, or OpenROAD with report_checks, report_wns,
                      report_tns, report_worst_slack, report_check_types), relative to the design root; .gz is read
-  clock_period_ns    optional; the clock period. Default: the period of the worst path report, else of a
-                     create_clock line of the log
+  clock_period_ns    optional; the clock period. Default: the period of the clock of the worst slack (the clock
+                     of the path report that has this slack): its create_clock line of the log, else the two
+                     clock edge rows of that path. A line or a path report of another clock is not used
   time_unit          optional (fs, ps, ns, us, ms or s). Default: the unit that the log states, else the unit of
                      the input liberty, else ns as an assumption (with a warning)
   liberty            optional; the first Liberty file that the timing script reads (or a list with it first): the
@@ -39,7 +40,7 @@ It reads the file and runs no tool. The check has three results:
   valid          else
 Measurements: timing_check (1 when valid; else failed, with the result and the reason), worst_slack_ns (measured
 only when the check is valid), setup_ws_ns and hold_ws_ns (the lowest slack of each check that the log has), paths, slack_lines, worst_path_stages and worst_path_logic_depth (the cells of the
-worst path; measured also for an invalid check), clock_period_ns, repair_buffers, and max_slew_violations,
+worst path; measured also for an invalid check; missing when the log has no path report for its worst slack), clock_period_ns, repair_buffers, and max_slew_violations,
 max_fanout_violations, max_capacitance_violations when the log reports them. The response status is "failed" for
 "not run" and for "invalid check": such a step is never recorded as a completed timing run.
 
@@ -290,16 +291,29 @@ def timing(request):
         measurements["slack_limit_check"] = measured(1, "", shown) if slack_limit["evaluated"] else not_measured(
             "missing", "", "not run: " + slack_limit["why"])
     path_report = report["worst_path"] if status != "not run" else None
+    # The path report that the log shows is the worst path only when no other line of the log has a lower slack.
+    worst_shown = bool(path_report and path_report["stages"] is not None and path_report["is_worst"])
     if path_report and path_report["stages"] is not None:
         source = "{}:{}".format(shown, path_report["line"])
-        measurements["worst_path_stages"] = measured(path_report["stages"], "", source)
-        measurements["worst_path_logic_depth"] = measured(path_report["logic_depth"], "", source)
+        which = "setup " if path_report.get("check") == "setup" else ""
         # The slack of an invalid check is not a result: the report does not have it.
-        lines.append("worst {}path at line {}: {} -> {}, {}{} stages, logic depth {}".format(
-            "setup " if path_report.get("check") == "setup" else "", path_report["line"], path_report["startpoint"], path_report["endpoint"],
+        described = "{} -> {}, {}{} stages, logic depth {}".format(
+            path_report["startpoint"], path_report["endpoint"],
             "slack {:+.3f} ns, ".format(path_report["slack"]) if status == "valid" else "",
-            path_report["stages"], path_report["logic_depth"]))
-        lines.append("cells of the worst path: {}".format(" ".join(path_report["cells"][:60])))
+            path_report["stages"], path_report["logic_depth"])
+        if worst_shown:
+            measurements["worst_path_stages"] = measured(path_report["stages"], "", source)
+            measurements["worst_path_logic_depth"] = measured(path_report["logic_depth"], "", source)
+            lines.append("worst {}path at line {}: {}".format(which, path_report["line"], described))
+            lines.append("cells of the worst path: {}".format(" ".join(path_report["cells"][:60])))
+        else:
+            why = ("the log has no path report for its worst {}slack (line {}); the path report at line {} is another path "
+                   "({} stages, logic depth {})").format(which, report["worst_slack_line"], path_report["line"],
+                                                         path_report["stages"], path_report["logic_depth"])
+            measurements["worst_path_stages"] = not_measured("missing", "", why)
+            measurements["worst_path_logic_depth"] = not_measured("missing", "", why)
+            lines.append("path report at line {} (not the path of the worst slack, which is in line {}): {}".format(
+                path_report["line"], report["worst_slack_line"], described))
     if violations["buffers"] is not None:
         measurements["repair_buffers"] = measured(violations["buffers"], "", shown)
     for kind, count in sorted(violations["remaining"].items()):
@@ -338,7 +352,7 @@ def timing(request):
         diagnostics.append({"severity": "warning", "source": shown, "message": (
             "the check of the worst slack against {:g} clock periods did not run: {} The verdict does not include this "
             "check.").format(limit, slack_limit["why"])})
-    if status == "invalid check" and path_report and path_report["stages"] is not None:
+    if status == "invalid check" and worst_shown:
         diagnostics.append({"severity": "warning", "source": "{}:{}".format(shown, path_report["line"]), "message": (
             "do not report the slack of this check. What it shows is the logic of the worst path: {} stages, logic depth "
             "{}. Use that as a gate before the placement (compare it with the depth that the clock period allows), and "

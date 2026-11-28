@@ -54,10 +54,14 @@ no tool. It has three operations:
      separate measurement). A log can have the setup check and the hold check: `setup_ws_ns` and `hold_ws_ns` are
      the lowest slack of each check (`Path Type: max` is the setup check, `min` is the hold check), and the source
      of `worst_slack_ns` names its check. Report the slack of the check that the question asks for.
-  3. The clock period comes from the input `clock_period_ns`, else from a `create_clock` line of the log for the
-     clock of the worst path, else from the two clock edge rows of that path when they are the same edge of one clock.
-     A rise edge and a fall edge do not give the period. A `create_clock` line of another clock is never used for
-     the path.
+  3. The clock period comes from the input `clock_period_ns`, else from the log. In the log it is the period of
+     the clock of the worst slack: the clock of the path report that has this slack. For that clock, the period is
+     the one of its `create_clock` line, else the time between the two clock edge rows of the path when they are the
+     same edge of one clock. A rise edge and a fall edge do not give the period, and a path from one clock to another
+     clock has none. A `create_clock` line or a path report of another clock is never used. When the worst slack is
+     a summary line below every path report of the log (a script that reports the path of one clock and the worst
+     slack of the design), its clock is not known: the period is then the one value that all `create_clock` lines
+     have, else it is not known and rule 5 applies.
   4. The time unit comes from the input `time_unit`, else from the log (`report_units` output or a `set_cmd_units`
      line), else from the header of the input `liberty` (the first Liberty file that the timing script reads: the
      tool takes the unit of its reports from that file), else it is ns as an assumption. All measurements are in
@@ -72,7 +76,9 @@ no tool. It has three operations:
      before the repair does not count. A heading without its table (a log that is cut off) does not replace a count.
   7. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
      The worst path is the worst setup path when the log has one: a hold path is short and does not show the logic
-     depth.
+     depth. When another line of the log has a lower slack of that check than every path report, the log does not
+     show its worst path: `worst_path_stages` and `worst_path_logic_depth` are then missing with the reason, and
+     the report names the path that the log shows as `path report at line <n> (not the path of the worst slack)`.
 
   An `invalid check` is typical for a check before the placement: `repair_design` cannot buffer a net with a very
   high fanout without cell locations. The slack of such a run is not a timing result. The stage count and the logic

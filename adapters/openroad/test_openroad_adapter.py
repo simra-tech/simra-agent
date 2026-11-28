@@ -460,6 +460,44 @@ class TimingEvidence(unittest.TestCase):
         report, _, _ = self.check(None, text="create_clock -name a -period 5 [get_ports a]\ncreate_clock -name b -period 9 [get_ports b]\nwns max -1\n")
         self.assertIsNone(report["period"])
 
+    def test_the_period_is_the_period_of_the_clock_of_the_worst_slack(self):
+        # A run of the tool on a block with two clocks, ca at 20 ns and cb at 0.1 ns. The log has the path report of
+        # ca (slack 17.970 ns) and the worst slack of the design, -1.930 ns, which is on cb: 19.3 periods of cb.
+        report, _, (status, _) = self.check("sta_two_clocks_one_path.log")
+        self.assertAlmostEqual(report["worst_slack"], -1.930)
+        self.assertEqual((report["period"], report["period_source"], report["limit_clock"]), (None, None, None))
+        self.assertFalse(report["worst_path"]["is_worst"])
+        limit = orlog.slack_limit(report)
+        self.assertEqual((limit["evaluated"], limit["beyond"]), (False, False))
+        self.assertIn("its clock is not known", limit["why"])
+        self.assertIn("ca 20 ns, cb 0.1 ns", limit["why"])
+        self.assertEqual(status, "valid", "an unchecked limit is not a reason; the adapter reports it as not run")
+        # Negative control: the same run with the path report of each clock. The path of cb has the worst slack.
+        report, _, (status, reasons) = self.check("sta_two_clocks.log")
+        self.assertEqual((report["period"], report["period_source"], report["limit_clock"]), (0.1, "create_clock", "cb"))
+        self.assertTrue(report["worst_path"]["is_worst"])
+        self.assertEqual(status, "invalid check")
+        self.assertIn("19.3 clock periods negative (period 0.1 ns", reasons[0])
+        # A summary line that prints fewer digits than the path report is the same slack.
+        text = orlog.read_text(os.path.join(FIX, "sta_two_clocks.log")).replace("worst slack max -1.930", "worst slack max -1.93")
+        self.assertEqual(self.check(None, text=text)[0]["limit_clock"], "cb")
+        # The worst slack of the log is a hold slack on cb, and the worst setup path is on ca: the period is of cb.
+        path = ("Startpoint: {0}\nEndpoint: {1}\nPath Type: {2}\n\n   0.000    0.000   clock {3} (rise edge)\n"
+                "   0.000    0.000 ^ {0}/CLK (demo_dff)\n   0.300    0.300 ^ {0}/Q (demo_dff)\n   0.000    0.300 ^ {1}/D (demo_dff)\n"
+                "            0.300   data arrival time\n\n   {5}    {5}   clock {4} (rise edge)\n            {5} ^ {1}/CLK (demo_dff)\n"
+                "   {6}   slack ({7})\n\n")
+        clocks = "create_clock -name ca -period 20 [get_ports ca]\ncreate_clock -name cb -period 1 [get_ports cb]\n"
+        setup_a = path.format("ra", "ya", "max", "ca", "ca", "20.000", "19.500", "MET")
+        hold_b = path.format("rb", "yb", "min", "cb", "cb", "0.000", "-3.000", "VIOLATED")
+        report, _, _ = self.check(None, text=clocks + setup_a + hold_b)
+        self.assertEqual((report["worst_check"], report["limit_clock"], report["period"]), ("hold", "cb", 1.0))
+        self.assertEqual(report["worst_path"]["startpoint"], "ra", "the stages are those of the worst setup path")
+        self.assertAlmostEqual(orlog.slack_limit(report)["periods"], 3.0)
+        # A path from one clock to another clock has no period of its own.
+        report, _, _ = self.check(None, text=clocks + path.format("ra", "yb", "max", "ca", "cb", "1.000", "-30.000", "VIOLATED"))
+        self.assertEqual((report["period"], report["limit_clock"]), (None, None))
+        self.assertIn("from clock ca to clock cb", orlog.slack_limit(report)["why"])
+
     def test_a_table_that_is_cut_off_does_not_erase_a_count(self):
         table = "max fanout\n\nPin  Limit Fanout  Slack\n-----------------\nu1/X  8  12  -4 (VIOLATED)\n\n"
         self.assertEqual(orlog.design_violations(table)["remaining"], {"fanout": 1})
@@ -840,6 +878,35 @@ class TimingAndSpefOperations(unittest.TestCase):
             self.assertAlmostEqual(run(time_unit="ps")["measurements"]["worst_slack_ns"]["value"], -0.2)
             self.assertEqual(run(time_unit="ns")["status"], "failed")
             self.assertEqual(run(time_unit="weeks")["status"], "failed")
+
+    def test_a_worst_slack_without_its_path_report(self):
+        # The path report of the clock ca, then the worst slack of the design, which is on the clock cb.
+        response = self.run_op("timing", {"log": "sta_two_clocks_one_path.log"})
+        m = response["measurements"]
+        self.assertEqual(response["status"], "completed")
+        self.assertAlmostEqual(m["worst_slack_ns"]["value"], -1.930)
+        self.assertEqual(m["slack_limit_check"]["status"], "missing")
+        self.assertTrue(m["slack_limit_check"]["reason"].startswith("not run: "))
+        self.assertNotIn("clock_period_ns", m)
+        # The path that the log shows is not the path of the worst slack: its stages are not the stages of the worst path.
+        self.assertEqual((m["worst_path_stages"]["status"], m["worst_path_stages"]["value"]), ("missing", None))
+        self.assertIn("line 51", m["worst_path_stages"]["reason"])
+        self.assertEqual(m["worst_path_logic_depth"]["status"], "missing")
+        self.assertTrue(any(line.startswith("path report at line 16 (not the path of the worst slack") for line in response["report"]))
+        self.assertEqual([d["severity"] for d in response["diagnostics"]], ["warning"])
+        self.assertIn("did not run", response["diagnostics"][0]["message"])
+        # With the period of cb from the caller, the check runs: 19.3 periods negative.
+        given = self.run_op("timing", {"log": "sta_two_clocks_one_path.log", "clock_period_ns": 0.1})
+        self.assertEqual(given["status"], "failed")
+        self.assertIn("19.3 clock periods negative", given["measurements"]["timing_check"]["reason"])
+        self.assertFalse(any("logic of the worst path" in d["message"] for d in given["diagnostics"]))
+        # Negative control: the log with the path report of each clock.
+        full = self.run_op("timing", {"log": "sta_two_clocks.log"})
+        self.assertEqual(full["status"], "failed")
+        self.assertEqual(full["measurements"]["clock_period_ns"]["value"], 0.1)
+        self.assertEqual(full["measurements"]["slack_limit_check"]["value"], 1)
+        self.assertEqual(full["measurements"]["worst_path_stages"]["status"], "measured")
+        self.assertTrue(any("logic of the worst path" in d["message"] for d in full["diagnostics"]))
 
     def test_timing_appended_failure_is_not_run(self):
         response = self.run_op("timing", {"log": "sta_valid_then_not_a_module.log"})
