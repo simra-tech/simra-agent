@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -51,6 +51,15 @@ async function until(what: string, check: () => boolean, ms = 15_000): Promise<v
 		await sleep(50);
 	}
 }
+
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 test("the lock path: SIMRA_HEAVY_LOCK, else a directory in the home folder", () => {
 	assert.equal(heavyLockDir({ SIMRA_HEAVY_LOCK: "/tmp/x/heavy.lock" }), "/tmp/x/heavy.lock");
@@ -188,6 +197,41 @@ test("a heavy run whose caller cancelled before the start takes no ticket and no
 	const normal = await run(new AbortController().signal);
 	assert.equal(normal.result.status, "completed");
 	assert.equal(typeof normal.result.queued_s, "number");
+	assert.equal(heavyQueue(lock).holder, null);
+});
+
+test("a cancelled heavy run stops the tool that its adapter started, and keeps the lock until the tool is gone", async (t) => {
+	const { root, lock } = setup(t);
+	const pidFile = join(root, "tool.pid");
+	const stoppedFile = join(root, "tool.stopped");
+	const toolPid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0);
+	t.after(() => {
+		if (toolPid() > 0 && alive(toolPid())) process.kill(toolPid(), "SIGKILL");
+	});
+	// The adapter starts a tool process that stays. The tool writes, when it is stopped, whether the lock was still held.
+	const controller = new AbortController();
+	const first = runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "tool", pid_file: pidFile, stopped_file: stoppedFile, watch: lock }, heavy: true, signal: controller.signal });
+	await until("the tool of the adapter runs", () => toolPid() > 0);
+	const tool = toolPid();
+	assert.ok(alive(tool));
+	// status.json names the adapter while it runs: its pid is the id of the process group of the job.
+	const [id] = readdirSync(join(root, "simra", "experiments"));
+	const adapter = readStatus(root, id)?.adapter_pid;
+	assert.ok(typeof adapter === "number" && adapter !== tool && alive(adapter), `adapter_pid is ${adapter}`);
+	controller.abort();
+	const cancelled = await first;
+	assert.equal(cancelled.result.status, "cancelled");
+	assert.deepEqual(cancelled.result.errors, ["the run was cancelled"]);
+	assert.equal(alive(tool), false, "the run was recorded as cancelled while the tool of its adapter still ran");
+	assert.deepEqual(JSON.parse(readFileSync(stoppedFile, "utf8")), { watch_exists: true }, "the lock was given back before the tool was stopped");
+	assert.equal(heavyQueue(lock).holder, null);
+	assert.equal(readStatus(root, id)?.adapter_pid, undefined);
+	// Negative control: a tool that ends on its own is not stopped: the run completes, and the next heavy job gets the lock.
+	rmSync(stoppedFile);
+	const normal = await runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "tool", pid_file: pidFile, stopped_file: stoppedFile, seconds: 0 }, heavy: true });
+	assert.equal(normal.result.status, "completed");
+	assert.deepEqual(normal.result.measurements.x, { value: 1.5, unit: "V", status: "measured" });
+	assert.equal(existsSync(stoppedFile), false, "the tool of the normal run was stopped");
 	assert.equal(heavyQueue(lock).holder, null);
 });
 

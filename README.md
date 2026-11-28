@@ -293,6 +293,23 @@ no `result.json`, the next wait writes `result.json` with the status `error`. Th
 at the timeout of the run (`timeout_s`, default 3600 s). On `SIGTERM`, it stops the adapter and records the run
 as `cancelled`.
 
+How a run is stopped (the timeout, an abort, `SIGTERM` to the supervisor):
+
+- A local job. The adapter is the leader of a process group of its own. `status.json` has its pid in `adapter_pid`
+  while it runs. The runner sends `SIGTERM` to the group, and `SIGKILL` after 10 s. So the tool that the adapter
+  started stops with the adapter. The runner writes `result.json` when no process of the group is left. When a
+  process is still there 5 s after `SIGKILL`, `result.json` has an error line that says so. A process that leaves the
+  group (its own `setsid`) is not seen. A process that ended and that nobody reaped counts as there: run the kernel
+  under an init process that reaps (in a container, `--init`).
+- A container job. The process group has only the client of the engine (`podman run` or `docker run`). The tool runs
+  in the container, under the engine. After the client ends, the runner asks the engine for the containers with the
+  label `simra.experiment=<id>` and removes them (`rm -f`). When the engine does not answer, `result.json` has an
+  error line that says that this check did not run.
+- A wait that finds the process of a run gone sends `SIGTERM` to the process group of the adapter. It does not
+  remove a container.
+- The adapter is not in the process group of the terminal. While an adapter runs, the runner passes `SIGINT`,
+  `SIGTERM` and `SIGHUP` that it gets on to the group of the adapter. So Ctrl-C on `simra run` still stops the tool.
+
 An experiment runs one time. `simra run --detached-worker <dir>` is the internal command of the supervisor. A second
 call for a run that ended starts no adapter and writes no record: it exits with 0 when the stored result is
 `completed`, else with 1. A second call for a run that did not end fails with `experiment <id> has a supervisor
@@ -328,15 +345,17 @@ directory `<lock>.queue`, with one file for each waiting run. The lock needs sym
 - A lock that is not a link of this code (a directory without `owner.json`) is the lock of another tool. The queue
   waits for it and never removes it.
 - A lock whose owner is a process of this host that is gone is removed by the first run of the queue, when no
-  process of the job runs: not the adapter, not a process of the process group of the owner, not a container with
+  process of the job runs: not the adapter, not a process of the process group of the adapter, not a container with
   the label of the experiment. A supervisor that is killed leaves its adapter running; the lock stays until the
-  adapter ends.
+  adapter and the processes that it started end.
 - A container engine that does not answer leaves the state of the container not known: the lock stays, and the next
   try asks again. When the lock stays for this reason and no container can run, remove the lock by hand.
 - A process that is killed while it takes or gives back the lock leaves no lock without an owner record.
-- A run that is stopped or that times out keeps the lock until its container is removed. When the removal fails, the
-  lock stays (marked in `owner.json`) until the engine reports no container of the experiment, and `result.json` has
-  an error line that says so.
+- A run that is stopped or that times out keeps the lock until no process of the process group of its adapter is
+  left, and until its container is removed. The tool of a stopped local job does not run at the same time as the
+  next heavy job. When a process of the group is still there after `SIGKILL`, or the removal of the container fails,
+  the lock stays (marked in `owner.json`) until the group is empty and the engine reports no container of the
+  experiment, and `result.json` has an error line that says so.
 - A lock directory of the earlier format of this code (a directory with an `owner.json` of this code) of a process
   that is gone is taken over in the same way.
 - The watchdog of a run (`timeout_s`) starts when the adapter starts. The time in the queue has no limit.

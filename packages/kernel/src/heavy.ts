@@ -12,8 +12,9 @@
 //
 // - Only the first live ticket of the queue tries to take the lock: the jobs start in the order of arrival.
 // - A lock is taken over when its owner is a process of this host that is gone, and the processes of its job (the
-//   adapter, its process group, the container with the label of the experiment) are gone too. A supervisor that is
-//   killed leaves its adapter running: the lock stays until the adapter ends.
+//   adapter, the process group of the adapter, the container with the label of the experiment) are gone too. A
+//   supervisor that is killed leaves its adapter running: the lock stays until the adapter and the processes that it
+//   started end.
 // - A process that is killed while it takes or gives back the lock leaves no lock without an owner record.
 // - A lock directory that is not a link of this code belongs to another tool (a script that made it with mkdir). It
 //   is never removed: the queue waits until the directory is gone.
@@ -36,13 +37,17 @@ export interface HeavyOwner {
 	root: string | null;
 	/** Owner: when it took the lock. Ticket: when it joined the queue. */
 	since: string;
-	/** Owner: the processes of the job (the adapter). The lock is not taken over while one of them runs. */
+	/**
+	 * Owner: the processes of the job (the adapter). Each is the leader of a process group. The lock is not taken over
+	 * while one of them, or a process of its group, runs.
+	 */
 	job_pids?: number[];
 	/** Owner: the container engine of the job. The lock is not taken over while a container with the label of the experiment runs. */
 	engine?: string;
 	/**
-	 * Owner: true when the owner gave the lock up but could not confirm that the container of the job is gone. The lock
-	 * is then taken over as the lock of a dead owner: when the job processes and the container are gone.
+	 * Owner: true when the owner gave the lock up but could not confirm that the job is gone (its container, or the
+	 * process group of its adapter). The lock is then taken over as the lock of a dead owner: when the job processes
+	 * and the container are gone.
 	 */
 	job_may_run?: boolean;
 }
@@ -101,9 +106,10 @@ const ownerGone = (o: HeavyOwner) => o.job_may_run === true || gone(o);
  * else a text such as "its adapter (pid 123)".
  */
 function leftOf(owner: HeavyOwner): string | null {
-	const pids = (owner.job_pids ?? []).filter((p) => Number.isInteger(p) && p > 1 && alive(p));
-	if (pids.length) return `its adapter (pid ${pids.join(", ")})`;
-	// The adapter of a supervisor is in the process group of the supervisor. (Not for an owner that still runs.)
+	// The adapter is the leader of a process group of its own: a process that it started can outlive it in that group.
+	const pids = (owner.job_pids ?? []).filter((p) => Number.isInteger(p) && p > 1 && (alive(p) || alive(-p)));
+	if (pids.length) return `its adapter or a process that the adapter started (process group ${pids.join(", ")})`;
+	// A job of an earlier kernel: the adapter of a supervisor is in the process group of the supervisor. (Not for an owner that still runs.)
 	if (!owner.job_may_run && owner.pid > 1 && alive(-owner.pid)) return `a process of its process group ${owner.pid}`;
 	if (owner.engine && owner.experiment) {
 		// An engine that does not answer: the state of the container is not known, so the lock stays. The next try asks again.
@@ -304,13 +310,14 @@ export interface HeavyLock {
 	waited_s: number;
 	/**
 	 * Record a process or the container engine of the job in the owner record. When the owner process is killed, the
-	 * lock is not taken over while that process, or a container with the label of the experiment, runs.
+	 * lock is not taken over while that process, a process of its process group, or a container with the label of
+	 * the experiment, runs.
 	 */
 	track: (job: { pid?: number; engine?: string }) => void;
 	/**
-	 * Give the lock back. A second call does nothing. With jobMayRun, the owner could not confirm that the container of
-	 * the job is gone: the lock stays, marked, and the queue takes it over when the job processes and the container
-	 * are gone.
+	 * Give the lock back. A second call does nothing. With jobMayRun, the owner could not confirm that the job is gone
+	 * (its container, or the process group of its adapter): the lock stays, marked, and the queue takes it over when
+	 * the job processes and the container are gone.
 	 */
 	release: (opts?: { jobMayRun?: boolean }) => void;
 }

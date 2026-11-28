@@ -49,10 +49,12 @@ function alive(pid: number): boolean {
 
 /** Write the error result of a run whose process ended before it wrote result.json. */
 function recordDead(root: string, id: string, experiment: ExperimentRecord, status: StatusRecord | null): ResultRecord {
-	if (status?.detached) {
-		// The adapter is in the process group of the supervisor: stop it if it still runs.
+	// Stop the adapter if it still runs. It is in a process group of its own (adapter_pid). In a record of an earlier
+	// kernel, the adapter of a detached run is in the process group of the supervisor.
+	for (const group of [status?.adapter_pid, status?.detached ? status.pid : undefined]) {
+		if (typeof group !== "number" || !Number.isInteger(group) || group <= 1) continue;
 		try {
-			process.kill(-status.pid, "SIGTERM");
+			process.kill(-group, "SIGTERM");
 		} catch {}
 	}
 	const dir = experimentDir(root, id);

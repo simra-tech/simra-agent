@@ -116,6 +116,11 @@ export interface StatusRecord {
 	finished_at: string | null;
 	/** For the status "queued": who holds the heavy-job lock, as the queue saw it last. */
 	waiting_for?: string;
+	/**
+	 * While the adapter runs: its pid. The adapter is the leader of a process group of its own, so the pid is also the
+	 * id of the group of the adapter and of the processes that it started. A record of an earlier kernel has no such field.
+	 */
+	adapter_pid?: number;
 }
 
 export function experimentsDir(root: string): string {

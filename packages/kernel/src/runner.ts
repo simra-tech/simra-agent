@@ -305,18 +305,33 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 	const started = new Date();
 	let exit: SpawnResult;
 	let containerLeft = false;
+	let groupLeft = false;
+	// The adapter is the leader of a process group of its own. Its pid goes to the owner record of the lock and to
+	// status.json: when this process is killed, the lock stays while the group runs, and a wait can stop the group.
+	const onSpawn = (pid: number) => {
+		lock?.track({ pid, engine: job.engine ?? undefined });
+		try {
+			const old = readStatus(root, id);
+			if (old) writeStatus(root, id, { ...old, adapter_pid: pid });
+		} catch {
+			// the pid is a help for a later wait; the job goes on
+		}
+	};
 	try {
 		exit = cancelledInQueue || cancelledBeforeStart
 			? { code: null, signal: null, timedOut: false, cancelled: true, spawnError: null }
 			: refused !== null
 				? { code: null, signal: null, timedOut: false, cancelled: false, spawnError: null }
-				: await spawnAndWait(job.command, job.args, { cwd: root, env, stdoutPath, stderrPath, timeoutS: job.timeout_s, signal, onSpawn: (pid) => lock?.track({ pid, engine: job.engine ?? undefined }) });
+				: await spawnAndWait(job.command, job.args, { cwd: root, env, stdoutPath, stderrPath, timeoutS: job.timeout_s, signal, onSpawn });
+		// A stopped run returns from spawnAndWait when no process of the adapter group is left. A heavy job keeps the
+		// lock until then. A group that is still there after SIGKILL keeps the lock (see heavy.ts).
+		groupLeft = exit.groupLeft === true;
 		// A stopped engine client can leave its container running: remove the container of this experiment by its label.
 		// A heavy job keeps the lock until this is done.
 		// When the removal fails, the state of the container is not known: the lock is not given back (see heavy.ts).
 		if ((exit.timedOut || exit.cancelled) && job.engine) containerLeft = !removeContainers(job.engine, id);
 	} finally {
-		lock?.release({ jobMayRun: containerLeft });
+		lock?.release({ jobMayRun: containerLeft || groupLeft });
 	}
 	const finished = new Date();
 
@@ -353,6 +368,9 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 					? "the run was cancelled before the adapter started: the adapter did not start"
 					: "the run was cancelled",
 		);
+	}
+	if (groupLeft) {
+		result.errors.push(`a process that the adapter started did not end after SIGKILL (process group ${exit.group}): the stop of the job is not confirmed${lock ? "; the heavy-job lock stays until no process of the group is left" : ""}`);
 	}
 	if (containerLeft) {
 		result.errors.push(`the container engine ${job.engine} did not answer: the check that the container of this run is gone did not run${lock ? "; the heavy-job lock stays until the engine reports no container with the label of this experiment" : ""}`);
@@ -633,8 +651,81 @@ interface SpawnResult {
 	timedOut: boolean;
 	cancelled: boolean;
 	spawnError: string | null;
+	/** The process group of the command (the pid of the command), when it started. */
+	group?: number;
+	/** true: the command was stopped, and a process of its group was still there after SIGKILL. */
+	groupLeft?: boolean;
 }
 
+/** The time between SIGTERM and SIGKILL for a command that is stopped. */
+const STOP_GRACE_MS = 10_000;
+/** The time after SIGKILL in which the process group of a stopped command must be empty. */
+const STOP_KILL_WAIT_MS = 5_000;
+const STOP_POLL_MS = 25;
+
+/**
+ * Send a signal to each process of a process group (signal 0: send nothing, only look). false: the group has no
+ * process. A process of another user counts as there.
+ */
+export function signalGroup(group: number, signal: NodeJS.Signals | 0): boolean {
+	try {
+		process.kill(-group, signal);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/**
+ * Wait until the process group has no process, at most until the time `until` (ms). It looks every 25 ms and sends
+ * nothing. true: the group is empty.
+ */
+export async function groupGone(group: number, until: number, look: (group: number) => boolean = (g) => signalGroup(g, 0)): Promise<boolean> {
+	for (;;) {
+		if (!look(group)) return true;
+		if (Date.now() >= until) return false;
+		await new Promise((r) => setTimeout(r, STOP_POLL_MS));
+	}
+}
+
+/** The process groups of the commands that this process runs now. */
+const liveGroups = new Set<number>();
+const RELAYED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const relays = new Map<NodeJS.Signals, () => void>();
+
+/**
+ * A command runs in a process group of its own, so a signal for the group of this process (Ctrl-C in a terminal, a
+ * closed terminal) does not reach it. While a command runs, this process passes SIGINT, SIGTERM and SIGHUP on to the
+ * groups of its commands. When no other code of the process listens for the signal, the process then ends by the
+ * signal, as it does without a listener. The listener is the first of the signal, so it counts the other listeners
+ * before one of them removes itself. Call this after each change of liveGroups.
+ */
+function relaySignals(): void {
+	if (liveGroups.size === 0) {
+		for (const [sig, relay] of relays) process.off(sig, relay);
+		relays.clear();
+		return;
+	}
+	for (const sig of RELAYED_SIGNALS) {
+		if (relays.has(sig)) continue;
+		const relay = () => {
+			for (const group of liveGroups) signalGroup(group, sig);
+			if (process.listenerCount(sig) > 1) return;
+			process.off(sig, relay);
+			relays.delete(sig);
+			process.kill(process.pid, sig);
+		};
+		relays.set(sig, relay);
+		process.prependListener(sig, relay);
+	}
+}
+
+/**
+ * Start a command and wait for its end. The command is the leader of a new process group: a stop (the timeout, the
+ * abort) sends SIGTERM to the group, and SIGKILL after 10 s, so the processes that the command started stop with it.
+ * A stopped command ends for the caller when its group has no process (or 5 s after SIGKILL, with groupLeft).
+ * A process that leaves the group (its own setsid) is not seen.
+ */
 function spawnAndWait(
 	command: string,
 	args: string[],
@@ -649,14 +740,25 @@ function spawnAndWait(
 		const out = createWriteStream(o.stdoutPath);
 		const err = createWriteStream(o.stderrPath);
 		const state: SpawnResult = { code: null, signal: null, timedOut: false, cancelled: false, spawnError: null };
-		const child = spawn(command, args, { cwd: o.cwd, env: o.env, stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(command, args, { cwd: o.cwd, env: o.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
 		child.stdout.pipe(out);
 		child.stderr.pipe(err);
-		if (child.pid !== undefined) o.onSpawn?.(child.pid);
+		const group = child.pid;
+		if (group !== undefined) {
+			state.group = group;
+			liveGroups.add(group);
+			relaySignals();
+			o.onSpawn?.(group);
+		}
 
+		let stoppedAt: number | null = null;
+		let killTimer: NodeJS.Timeout | undefined;
 		const stop = () => {
-			child.kill("SIGTERM");
-			setTimeout(() => child.kill("SIGKILL"), 10_000).unref();
+			if (stoppedAt !== null || group === undefined) return;
+			stoppedAt = Date.now();
+			signalGroup(group, "SIGTERM");
+			killTimer = setTimeout(() => signalGroup(group, "SIGKILL"), STOP_GRACE_MS);
+			killTimer.unref();
 		};
 		const timer = setTimeout(() => {
 			state.timedOut = true;
@@ -671,11 +773,18 @@ function spawnAndWait(
 		child.on("error", (e) => {
 			state.spawnError = e.message;
 		});
-		child.on("close", (code, signal) => {
+		child.on("close", async (code, signal) => {
 			clearTimeout(timer);
 			o.signal?.removeEventListener("abort", onAbort);
 			state.code = code;
 			state.signal = signal;
+			if (group !== undefined) {
+				// The command ended. A stop also waits for the processes that the command started: SIGKILL comes at the end of the grace time.
+				if (stoppedAt !== null) state.groupLeft = !(await groupGone(group, stoppedAt + STOP_GRACE_MS + STOP_KILL_WAIT_MS));
+				clearTimeout(killTimer);
+				liveGroups.delete(group);
+				relaySignals();
+			}
 			let pending = 2;
 			const done = () => --pending === 0 && resolvePromise(state);
 			out.end(done);

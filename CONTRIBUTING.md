@@ -116,7 +116,9 @@ The runner (`packages/kernel`) does these steps for each experiment:
    directory starts no adapter. It returns the stored result when the run ended; else it fails, and the records
    stay as they are.
 4. It starts `command` with the path of `request.json` as the last argument, in the selected environment
-   (`local`, or `container` with the engine `podman` or `docker`, from `simra.config.json`).
+   (`local`, or `container` with the engine `podman` or `docker`, from `simra.config.json`). The adapter is the
+   leader of a new process group, and `status.json` gets its pid (`adapter_pid`). A stop (the timeout, an abort)
+   goes to the whole group: start the tool in the process group of the adapter, so that it stops with the adapter.
 5. It writes the stdout and stderr of the adapter to `adapter.stdout.log` and `adapter.stderr.log`.
 6. It reads `response.json` and writes `result.json`. Then it sets the result status in `status.json`. For a
    detached run, it writes a marker in `simra/inbox/` before `result.json`.
