@@ -172,6 +172,25 @@ test("negative control: a run that is not heavy does not wait for the lock; a bl
 	assert.deepEqual(readInbox(root), []);
 });
 
+test("a heavy run whose caller cancelled before the start takes no ticket and no lock, and its adapter does not start", async (t) => {
+	const { root, lock } = setup(t);
+	const controller = new AbortController();
+	controller.abort();
+	const run = (signal: AbortSignal) => runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "ok" }, heavy: true, signal });
+	const cancelled = await run(controller.signal);
+	assert.equal(cancelled.result.status, "cancelled");
+	assert.deepEqual(cancelled.result.errors, ["the run was cancelled before the adapter started: the adapter did not start"]);
+	assert.equal(cancelled.result.queued_s, undefined, "the run did not wait in the queue");
+	assert.equal(existsSync(join(cancelled.dir, "response.json")), false, "the adapter started");
+	assert.equal(existsSync(`${lock}.queue`), false, "the run made a ticket");
+	assert.equal(heavyQueue(lock).holder, null);
+	// Negative control: the same heavy run with a live signal takes the lock, completes and gives the lock back.
+	const normal = await run(new AbortController().signal);
+	assert.equal(normal.result.status, "completed");
+	assert.equal(typeof normal.result.queued_s, "number");
+	assert.equal(heavyQueue(lock).holder, null);
+});
+
 test("heavy_operations of the configuration makes an operation heavy; a queued run that is stopped is cancelled", async (t) => {
 	assert.equal(isHeavyOperation(["librelane.replay", "klayout.*"], "klayout", "drc"), true);
 	assert.equal(isHeavyOperation(["librelane.replay"], "librelane", "read"), false);

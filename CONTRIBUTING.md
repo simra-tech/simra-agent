@@ -158,7 +158,8 @@ Rules:
 - The response `status` is `completed` (the tool ran to the end) or `failed` (the tool or its input failed).
 - The runner status in `result.json` is `completed`, `failed`, `error` (the adapter broke the contract),
   `timeout` or `cancelled`. All statuses are execution status only. A completed run can still fail a
-  specification.
+  specification. A run that is cancelled before the adapter starts has the status `cancelled` and an error line
+  that ends with `the adapter did not start`.
 - `input_files` lists every file that the tool read, with its hash. If the adapter cannot find a file, it sets
   `complete` to `false` and adds a diagnostic.
 - `outputs` lists the files that the tool wrote, with their hashes. An entry may have a `role`. The summary

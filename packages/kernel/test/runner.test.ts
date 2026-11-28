@@ -83,6 +83,29 @@ test("a cancelled run is recorded as cancelled", async (t) => {
 	assert.equal(result.status, "cancelled");
 });
 
+test("a run whose caller cancelled before the start is recorded as cancelled, and its adapter does not start", async (t) => {
+	const root = designRoot(t);
+	const controller = new AbortController();
+	controller.abort();
+	// The adapter of the mode "ok" writes response.json at once: the file shows that it started.
+	const { id, dir, result } = await run(root, "ok", { signal: controller.signal });
+	assert.equal(result.status, "cancelled");
+	assert.deepEqual(result.errors, ["the run was cancelled before the adapter started: the adapter did not start"]);
+	assert.equal(result.exit_code, null);
+	assert.equal(existsSync(join(dir, "response.json")), false, "the adapter started");
+	assert.equal(existsSync(join(dir, "adapter.stdout.log")), false, "the adapter started");
+	assert.equal(loadExperiment(root, id).result?.status, "cancelled");
+	// A query with the same signal starts no adapter either.
+	const query = await queryAdapter({ root, adapter: "fake", operation: "run", inputs: { mode: "ok" }, signal: controller.signal });
+	assert.deepEqual([query.status, query.errors], ["error", ["the adapter was stopped"]]);
+	// Negative control: a signal that is not aborted lets the run and the query complete.
+	const live = new AbortController();
+	const normal = await run(root, "ok", { signal: live.signal });
+	assert.equal(normal.result.status, "completed");
+	assert.equal(existsSync(join(normal.dir, "response.json")), true);
+	assert.equal((await queryAdapter({ root, adapter: "fake", operation: "run", inputs: { mode: "ok" }, signal: live.signal })).status, "completed");
+});
+
 test("configuration errors create no experiment", async (t) => {
 	const root = designRoot(t);
 	await assert.rejects(runExperiment({ root, adapter: "nope", operation: "run", inputs: {} }), /adapter "nope" not found/);

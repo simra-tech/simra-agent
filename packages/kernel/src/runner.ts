@@ -72,7 +72,10 @@ export interface RunOptions {
 	timeoutS?: number;
 	/** A CPU list ("4-7,9") that replaces the cpus of the environment for this run. */
 	cpus?: string;
-	/** Blocking run only: abort stops the adapter, and the run is recorded as cancelled. */
+	/**
+	 * Blocking run only: abort stops the adapter, and the run is recorded as cancelled. A signal that is aborted before
+	 * the adapter starts gives the same record, and the adapter does not start.
+	 */
 	signal?: AbortSignal;
 	/** Run the experiment in a supervisor process and return at once (status "running"). */
 	detached?: boolean;
@@ -271,7 +274,9 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 	// (timeout_s) starts when the adapter starts.
 	let lock: HeavyLock | null = null;
 	let cancelledInQueue = false;
-	if (job.heavy) {
+	// A caller that cancelled before this point gets no adapter, no ticket and no lock.
+	let cancelledBeforeStart = signal?.aborted === true;
+	if (job.heavy && !cancelledBeforeStart) {
 		const queuedAt = new Date().toISOString();
 		const queued = (holder: string) => {
 			const old = readStatus(root, id);
@@ -283,10 +288,12 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 			writeStatus(root, id, { status: "running", detached: old?.detached ?? job.detached === true, pid: process.pid, started_at: old?.started_at ?? queuedAt });
 		} else cancelledInQueue = true;
 	}
+	// The abort can come with the lock. From here to the listener of spawnAndWait no other code runs, so no abort is missed.
+	if (!cancelledInQueue && signal?.aborted) cancelledBeforeStart = true;
 	// The cited decisions are checked again when the adapter is about to start: the owner can answer while the run
 	// waits in the queue. A decision that the owner reversed stops the run here.
 	let refused: string | null = null;
-	if (!cancelledInQueue && job.decisions?.length) {
+	if (!cancelledInQueue && !cancelledBeforeStart && job.decisions?.length) {
 		try {
 			citeDecisions(root, job.decisions);
 		} catch (e) {
@@ -297,7 +304,7 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 	let exit: SpawnResult;
 	let containerLeft = false;
 	try {
-		exit = cancelledInQueue
+		exit = cancelledInQueue || cancelledBeforeStart
 			? { code: null, signal: null, timedOut: false, cancelled: true, spawnError: null }
 			: refused !== null
 				? { code: null, signal: null, timedOut: false, cancelled: false, spawnError: null }
@@ -337,7 +344,13 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 		result.errors.push(`the adapter did not finish in ${job.timeout_s} s and was stopped`);
 	} else if (exit.cancelled) {
 		result.status = "cancelled";
-		result.errors.push(cancelledInQueue ? "the run was cancelled while it waited for the heavy-job lock: the adapter did not start" : "the run was cancelled");
+		result.errors.push(
+			cancelledInQueue
+				? "the run was cancelled while it waited for the heavy-job lock: the adapter did not start"
+				: cancelledBeforeStart
+					? "the run was cancelled before the adapter started: the adapter did not start"
+					: "the run was cancelled",
+		);
 	}
 	if (containerLeft) {
 		result.errors.push(`the container engine ${job.engine} did not answer: the check that the container of this run is gone did not run${lock ? "; the heavy-job lock stays until the engine reports no container with the label of this experiment" : ""}`);
@@ -604,6 +617,11 @@ function spawnAndWait(
 	o: { cwd: string; env: NodeJS.ProcessEnv; stdoutPath: string; stderrPath: string; timeoutS: number; signal?: AbortSignal; onSpawn?: (pid: number) => void },
 ): Promise<SpawnResult> {
 	return new Promise((resolvePromise) => {
+		// An abort that came before this call is not seen by a listener: the command does not start.
+		if (o.signal?.aborted) {
+			resolvePromise({ code: null, signal: null, timedOut: false, cancelled: true, spawnError: null });
+			return;
+		}
 		const out = createWriteStream(o.stdoutPath);
 		const err = createWriteStream(o.stderrPath);
 		const state: SpawnResult = { code: null, signal: null, timedOut: false, cancelled: false, spawnError: null };

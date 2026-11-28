@@ -293,6 +293,11 @@ no `result.json`, the next wait writes `result.json` with the status `error`. Th
 at the timeout of the run (`timeout_s`, default 3600 s). On `SIGTERM`, it stops the adapter and records the run
 as `cancelled`.
 
+A blocking run is `cancelled` when its caller aborts it (the abort signal of `runExperiment`, a stopped tool call in
+pi). When the caller aborted before the adapter started, the adapter does not start. The run still gets its records:
+`result.json` has the status `cancelled` and the line `the run was cancelled before the adapter started: the adapter
+did not start`.
+
 ### Heavy jobs: one at a time
 
 A heavy job is a run that uses most of a machine: a place and route step, a full flow, a large DRC or extraction
