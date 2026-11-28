@@ -27,6 +27,9 @@
 //   simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>]
 //                             the answer of the owner; changed needs --statement. A changed or reversed decision marks
 //                             the results that depended on it.
+//   simra vectors <block dir> [--clauses <file or ids>] [--json]
+//                             the vector records of a block (<block>/vectors) with their status, and the count of
+//                             vectors for each clause of the clause list (<block>/clauses.json, a file, or ids C1,C2)
 //   simra digest [--since <time>] [--json]
 //                             the owner digest since a time (default 24h; an ISO time, or 90m, 24h, 3d, 2w): the class A
 //                             and B decisions, the results whose pass rule failed or changed, the checks that did not run
@@ -81,6 +84,7 @@ import { formatHeavyQueue, formatHolder, heavyQueue } from "./heavy.ts";
 import { ackInbox, formatDecisionInbox, formatInbox, readInbox } from "./inbox.ts";
 import { ackAnswers, answerDecision, DECISION_CLASSES, decisionInbox, findDecision, formatDecision, formatDecisionList, formatRecorded, OWNER_ANSWERS, type OwnerAnswer, readDecisions, recordDecision, waitsForOwner } from "./decisions.ts";
 import { buildDigest, formatDigest, parseSince } from "./digest.ts";
+import { vectorsCommand } from "./vectorcli.ts";
 import { assumptionUses, latestVerdict, loadRequirements, runCheck } from "./requirements.ts";
 import { runtimeEstimate } from "./estimate.ts";
 import { designRecord, formatDesignRecord } from "./record.ts";
@@ -94,13 +98,13 @@ class CliUsageError extends Error {}
 
 function usage(): never {
 	console.error(
-		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra workarounds [--simulator <name>] [--pdk <name>] | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
+		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra vectors <block dir> [--clauses <file or ids>] [--json] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra workarounds [--simulator <name>] [--pdk <name>] | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
 	);
 	throw new CliUsageError();
 }
 
 /** The options that take a value, and the options that take none. */
-const VALUE_OPTIONS = ["--cpus", "--environment", "--file", "--only", "--conditions", "--parallel", "--timeout-s", "--pages", "--render", "--pdk", "--simulator", "--band", "--table", "--block", "--interface", "--adapter", "--pdk-root", "--dir", "--inputs", "--source", "--check", "--experiment", "--condition", "--measurement", "--requirement", "--status", "--operation", "--limit", "--since", "--by", "--note", "--statement", "--class"];
+const VALUE_OPTIONS = ["--cpus", "--environment", "--file", "--only", "--conditions", "--parallel", "--timeout-s", "--pages", "--render", "--pdk", "--simulator", "--band", "--table", "--block", "--interface", "--adapter", "--pdk-root", "--dir", "--inputs", "--source", "--check", "--experiment", "--condition", "--measurement", "--requirement", "--status", "--operation", "--limit", "--since", "--by", "--note", "--statement", "--class", "--clauses"];
 const FLAG_OPTIONS = ["--root", "--detach", "--json", "--write", "--detached-worker"];
 
 async function main(argv: string[]): Promise<number> {
@@ -227,6 +231,7 @@ async function main(argv: string[]): Promise<number> {
 		console.log(formatDecision(root, decision));
 		return 0;
 	}
+	if (command === "vectors" || command === "vector") return vectorsCommand({ root, args, options, json });
 	if (command === "digest") {
 		const digest = buildDigest(root, parseSince(options.since ?? "24h"));
 		console.log(json ? JSON.stringify(digest, null, 2) : formatDigest(digest));
