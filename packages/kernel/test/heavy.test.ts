@@ -4,7 +4,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -269,6 +270,44 @@ test("a queued run whose supervisor is gone: simra inbox and simra list find it 
 	assert.equal(outcome.status, "error");
 	assert.deepEqual(outcome.result, recorded);
 	assert.deepEqual(readInbox(root), []);
+});
+
+test("an adapter that changes while its run waits in the queue does not start: the result is not from files that the record does not name", async (t) => {
+	const { root, lock } = setup(t);
+	// Adapters of the design root: a copy of the fake adapter, and an adapter "outer" with the same code that uses it.
+	const adapters = join(root, "adapters");
+	cpSync(join(fixtures, "adapters", "fake"), join(adapters, "fake"), { recursive: true });
+	mkdirSync(join(adapters, "outer"));
+	cpSync(join(adapters, "fake", "fake.mjs"), join(adapters, "outer", "outer.mjs"));
+	writeFileSync(join(adapters, "outer", "adapter.json"), JSON.stringify({ contract: "simra.adapter/0", name: "outer", version: "1", command: ["node", "{adapter_dir}/outer.mjs"], uses_adapters: ["fake"], operations: { run: { description: "Test adapter. The code of the fake adapter." } } }));
+	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ adapter_dirs: [adapters] }));
+	const own = join(adapters, "outer", "outer.mjs");
+	const used = join(adapters, "fake", "fake.mjs");
+	const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex").slice(0, 12);
+	const recorded = sha(own);
+
+	mkdirSync(lock, { recursive: true }); // another tool holds the lock: the run waits in the queue
+	const queued = await runExperiment({ root, adapter: "outer", operation: "run", inputs: { mode: "ok" }, heavy: true, detached: true });
+	await until("the run waits in the queue", () => heavyQueue(lock).waiting.length === 1);
+	assert.equal(queued.experiment.adapter.files.find((f) => f.path === "outer.mjs")?.sha256.slice(0, 12), recorded);
+	// The adapter changes: it now gives 0.5 V, not 1.5 V. A file of the adapter that it uses changes too.
+	writeFileSync(own, readFileSync(own, "utf8").replace("value: 1.5", "value: 0.5"));
+	writeFileSync(used, `${readFileSync(used, "utf8")}\n// changed\n`);
+	assert.notEqual(sha(own), recorded);
+	rmSync(lock, { recursive: true });
+	const [outcome] = await waitExperiments(root, [queued.id], { timeoutS: 30 });
+	assert.equal(outcome.status, "error");
+	assert.equal(outcome.result?.errors[0], `the adapter did not start: 2 adapter files changed after the experiment was recorded (outer.mjs: recorded sha256:${recorded}, now sha256:${sha(own)}; fake/fake.mjs: recorded sha256:${recorded}, now sha256:${sha(used)}). Start the run again: the new experiment records the files that run.`);
+	assert.deepEqual(outcome.result?.measurements, {});
+	assert.equal(existsSync(join(queued.dir, "response.json")), false, "the changed adapter ran");
+	assert.equal(heavyQueue(lock).holder, null);
+	// Negative control: a new run records the files as they are now, and completes with the result of these files.
+	const again = await runExperiment({ root, adapter: "outer", operation: "run", inputs: { mode: "ok" }, heavy: true });
+	assert.equal(again.result.status, "completed");
+	assert.deepEqual(again.result.errors, []);
+	assert.equal(again.result.measurements.x.value, 0.5);
+	assert.equal(again.experiment.adapter.files.find((f) => f.path === "outer.mjs")?.sha256.slice(0, 12), sha(own));
+	assert.equal(again.experiment.adapter.uses?.fake.files.find((f) => f.path === "fake.mjs")?.sha256.slice(0, 12), sha(used));
 });
 
 test("heavy_operations of the configuration makes an operation heavy; a queued run that is stopped is cancelled", async (t) => {

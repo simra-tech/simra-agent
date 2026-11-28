@@ -125,7 +125,7 @@ export function sha256File(path: string): string {
 	return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** Hash every file of the adapter, so the record shows exactly which adapter code ran. */
+/** Hash every file of the adapter, so the record shows exactly which adapter code ran (see adapterChanges). */
 function hashTree(dir: string): FileHash[] {
 	const out: FileHash[] = [];
 	const walk = (d: string) => {
@@ -139,6 +139,46 @@ function hashTree(dir: string): FileHash[] {
 	};
 	walk(dir);
 	return out;
+}
+
+/** The differences between the recorded files of a directory and its files now, one text per file. */
+function treeChanges(dir: string, recorded: FileHash[]): string[] {
+	const short = (hash: string) => `sha256:${hash.slice(0, 12)}`;
+	let now: FileHash[];
+	try {
+		now = hashTree(dir);
+	} catch (e) {
+		return [`${dir}: cannot be read now (${(e as NodeJS.ErrnoException).code ?? "error"})`];
+	}
+	const before = new Map(recorded.map((f) => [f.path, f.sha256]));
+	const after = new Map(now.map((f) => [f.path, f.sha256]));
+	const out: string[] = [];
+	for (const [path, hash] of before) {
+		const current = after.get(path);
+		if (current === undefined) out.push(`${path}: recorded ${short(hash)}, now missing`);
+		else if (current !== hash) out.push(`${path}: recorded ${short(hash)}, now ${short(current)}`);
+	}
+	for (const [path, hash] of after) if (!before.has(path)) out.push(`${path}: not in the record, now ${short(hash)}`);
+	return out;
+}
+
+/**
+ * Compare the adapter files (and the files of the adapters that it uses) with the hashes of experiment.json. changed:
+ * one text per file that differs. notRun: why the comparison did not run (the record cannot be read), else null.
+ */
+function adapterChanges(root: string, id: string): { changed: string[]; notRun: string | null } {
+	let adapter: ExperimentRecord["adapter"];
+	try {
+		adapter = loadExperiment(root, id).experiment.adapter;
+		if (!adapter || typeof adapter.dir !== "string" || !Array.isArray(adapter.files)) throw new Error("no adapter files in the record");
+	} catch (e) {
+		return { changed: [], notRun: `experiment.json cannot be read (${(e as Error).message})` };
+	}
+	const changed = treeChanges(adapter.dir, adapter.files);
+	for (const [name, used] of Object.entries(adapter.uses ?? {})) {
+		if (used && typeof used.dir === "string" && Array.isArray(used.files)) changed.push(...treeChanges(used.dir, used.files).map((c) => `${name}/${c}`));
+	}
+	return { changed, notRun: null };
 }
 
 export function gitState(root: string): ExperimentRecord["design"] {
@@ -302,6 +342,17 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 			refused = `the adapter did not start: ${(e as Error).message.replace(/^the run did not start: /, "")}`;
 		}
 	}
+	// The adapter files are hashed again when the adapter is about to start: the run can have waited in the queue, or
+	// for its supervisor. An adapter that changed since experiment.json was written does not start: a result names the
+	// files that produced it.
+	let adapterNotChecked: string | null = null;
+	if (!cancelledInQueue && !cancelledBeforeStart && refused === null) {
+		const { changed, notRun } = adapterChanges(root, id);
+		adapterNotChecked = notRun;
+		if (changed.length) {
+			refused = `the adapter did not start: ${changed.length === 1 ? "an adapter file" : `${changed.length} adapter files`} changed after the experiment was recorded (${changed.slice(0, 5).join("; ")}${changed.length > 5 ? "; ..." : ""}). Start the run again: the new experiment records the files that run.`;
+		}
+	}
 	const started = new Date();
 	let exit: SpawnResult;
 	let containerLeft = false;
@@ -369,6 +420,7 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 					: "the run was cancelled",
 		);
 	}
+	if (adapterNotChecked !== null) result.errors.push(`the check that the adapter files are the recorded files did not run: ${adapterNotChecked}`);
 	if (groupLeft) {
 		result.errors.push(`a process that the adapter started did not end after SIGKILL (process group ${exit.group}): the stop of the job is not confirmed${lock ? "; the heavy-job lock stays until no process of the group is left" : ""}`);
 	}

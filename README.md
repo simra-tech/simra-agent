@@ -363,6 +363,11 @@ directory `<lock>.queue`, with one file for each waiting run. The lock needs sym
 - A lock directory of the earlier format of this code (a directory with an `owner.json` of this code) of a process
   that is gone is taken over in the same way.
 - The watchdog of a run (`timeout_s`) starts when the adapter starts. The time in the queue has no limit.
+- `experiment.json` has the hash of each file of the adapter, from the time of the submit. When the adapter is about
+  to start, the runner hashes the files again. An adapter that changed while the run waited does not start: the run
+  ends with the status `error` and the line `the adapter did not start: an adapter file changed after the experiment
+  was recorded (<file>: recorded sha256:..., now sha256:...)`. Start the run again. This check runs for every run,
+  also without a queue.
 - `SIGTERM` to the supervisor of a queued run records the run as `cancelled`. The adapter does not start.
 - The summary of the run gives the time in the queue (`heavy job: waited 412.0 s for the heavy-job lock`), and
   `result.json` has it in `queued_s`.

@@ -64,6 +64,23 @@ test("analytics metadata failures cannot stop a detached worker", async (t) => {
 	}
 });
 
+test("a job without a readable experiment.json runs, and its result says that the check of the adapter files did not run", async (t) => {
+	const root = designRoot(t);
+	const id = "20990101-000000-fedcba";
+	const dir = join(root, "simra", "experiments", id);
+	mkdirSync(dir, { recursive: true });
+	const response = join(dir, "response.json");
+	const script = `require("node:fs").writeFileSync(process.argv[1], JSON.stringify({contract:"simra.adapter/0",status:"completed",tool:{name:"fake",version:"1"},input_files:{files:[],complete:true},outputs:[],measurements:{},diagnostics:[]}));`;
+	writeFileSync(join(dir, "job.json"), JSON.stringify({ root, id, command: process.execPath, args: ["-e", script, response], timeout_s: 5 }));
+	const result = await runDetachedWorker(dir);
+	assert.equal(result.status, "completed");
+	assert.equal(result.errors.length, 1);
+	assert.match(result.errors[0], /^the check that the adapter files are the recorded files did not run: experiment\.json cannot be read /);
+	// Negative control: a run with its record has no such line.
+	const normal = await runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "ok" } });
+	assert.deepEqual([normal.result.status, normal.result.errors], ["completed", []]);
+});
+
 test("a detached run returns before the adapter ends, and the wait returns its result", async (t) => {
 	const root = designRoot(t);
 	const t0 = Date.now();

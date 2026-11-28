@@ -51,7 +51,12 @@ export interface ExperimentRecord {
 	id: string;
 	created_at: string;
 	purpose: string | null;
-	adapter: { name: string; version: string; dir: string; files: FileHash[] };
+	/**
+	 * The adapter and the hash of each of its files when the experiment was recorded. uses: the same for each adapter
+	 * that this adapter uses (manifest uses_adapters). The runner hashes the files again when the adapter is about to
+	 * start: the adapter does not start when they changed.
+	 */
+	adapter: { name: string; version: string; dir: string; files: FileHash[]; uses?: Record<string, { dir: string; files: FileHash[] }> };
 	operation: string;
 	inputs: Record<string, unknown>;
 	environment: Record<string, unknown>;
