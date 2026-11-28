@@ -425,16 +425,20 @@ def log_failed_measures(lines):
 
 
 def measure_files(work_dir, stem, failed_in_log=None):
-    """{NAME: [(value or None, source, reason or None)]} from the .measure files of Xyce (<stem>.ma0, .mt0, .ms0 ...).
-    failed_in_log (from log_failed_measures): a measure that the log reports as FAILED has no value, whatever the
+    """{NAME: [(value or None, source, reason or None, step)]} from the .measure files of Xyce (<stem>.ma0, .mt0,
+    .ms0 ...), in step order. The step is the number at the end of the file name, read as a number: mt9 comes before
+    mt10. failed_in_log (from log_failed_measures): a measure that the log reports as FAILED has no value, whatever the
     file says; the reason says so. A block belongs to a file when the log has as many blocks as the analysis has
     files (one per step). Else the blocks cannot be matched, and a FAILED in any block fails every value of the name."""
     out = {}
-    names = sorted(n for n in os.listdir(work_dir) if n.startswith(stem) and MEASURE_FILE.match(n[len(stem):]))
+    def key(name):
+        m = MEASURE_FILE.match(name[len(stem):])
+        return m.group(1), int(m.group(2))
+    names = sorted((n for n in os.listdir(work_dir) if n.startswith(stem) and MEASURE_FILE.match(n[len(stem):])), key=key)
     blocks = failed_in_log or []
     for name in names:
         same = [n for n in names if n[len(stem):][:3] == name[len(stem):][:3]]
-        step = int(MEASURE_FILE.match(name[len(stem):]).group(2))
+        step = key(name)[1]
         failed = blocks[step] if len(blocks) == len(same) and step < len(blocks) else set().union(*blocks)
         with open(os.path.join(work_dir, name), errors="replace") as fh:
             for k, line in enumerate(fh.read().splitlines(), 1):
@@ -451,7 +455,25 @@ def measure_files(work_dir, stem, failed_in_log=None):
                         "Xyce reports {} = FAILED in its log; the number {} of the measure file is not a result (with "
                         "'.options measure measfail=0' or default_val Xyce writes a number for a failed measure)").format(
                             m.group(1), m.group(2))
-                out.setdefault(m.group(1).upper(), []).append((value, "work/{}:{}".format(name, k), reason))
+                out.setdefault(m.group(1).upper(), []).append((value, "work/{}:{}".format(name, k), reason, step))
+    return out
+
+
+def step_values(work_dir, stem):
+    """{step: {parameter: value}} from the step table of Xyce (<stem>.res), or {} when there is none."""
+    out = {}
+    try:
+        with open(os.path.join(work_dir, stem + ".res"), errors="replace") as fh:
+            rows = [line.split() for line in fh.read().splitlines()]
+    except OSError:
+        return out
+    if not rows or not rows[0] or rows[0][0].upper() != "STEP":
+        return out
+    for row in rows[1:]:
+        try:
+            out[int(row[0])] = {name: float(v) for name, v in zip(rows[0][1:], row[1:])}
+        except (ValueError, IndexError):
+            break
     return out
 
 
@@ -483,6 +505,7 @@ def simulate(request):
         diagnostics.insert(0, {"severity": "error", "source": "adapter", "message": "Xyce exited with code {}{}".format(
             code, " (timeout)" if state == "timeout" else "")})
     values = measure_files(work_dir, "top.cir", log_failed_measures(lines))
+    steps = step_values(work_dir, "top.cir")
     names = list(wanted) if wanted else sorted(values)
     measurements = {}
     for name in names:
@@ -491,10 +514,14 @@ def simulate(request):
         if not got:
             measurements[name] = {"value": None, "unit": unit, "status": "missing"}
             continue
-        value, source, reason = got[-1]
-        if len(got) > 1:
-            diagnostics.append({"severity": "warning", "source": source, "message": "{} appears {} times (steps); the last value is used".format(name, len(got))})
+        value, source, reason, step = got[-1]
         measurements[name] = {"value": value, "unit": unit, "status": "measured" if value is not None else "failed", "source": source}
+        if len(got) > 1:
+            at = steps.get(step) or {"step": step}
+            diagnostics.append({"severity": "warning", "source": source, "message": (
+                "{} appears {} times (steps); the value of the last step is used (step {}{})").format(
+                    name, len(got), step, "" if "step" in at else ": " + ", ".join("{}={:g}".format(k, v) for k, v in at.items()))})
+            measurements[name]["at"] = at
         if reason:
             measurements[name]["reason"] = reason
             diagnostics.append({"severity": "warning", "source": source, "message": "{}: {}".format(name, reason)})

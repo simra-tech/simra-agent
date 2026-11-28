@@ -170,6 +170,43 @@ class SimulateTest(unittest.TestCase):
         self.assertEqual([v[0] for v in values], [None, None])
 
 
+    def stepped_run(self, steps):
+        """The files of a temperature sweep of `steps` steps from 27 C, as Xyce writes them: one measure file per step
+        (x.mt0, x.mt1 ...) with the current of 1 V into 1 kohm (tc1 = 0.01), and the step table x.res."""
+        d = os.path.join(self.tmp, "run{}".format(steps))
+        os.makedirs(d)
+        files = []
+        for k in range(steps):
+            files.append(os.path.join(d, "x.mt{}".format(k)))
+            with open(files[-1], "w") as f:
+                f.write("AMPS = {:.6e}\n".format(-1e-3 / (1 + 0.01 * k)))
+        with open(os.path.join(d, "x.res"), "w") as f:
+            f.write("STEP                 TEMP\n" + "".join("{:<11d}{:.8e}      \n".format(k, 27.0 + k) for k in range(steps))
+                    + "End of Xyce(TM) Parameter Sweep\n")
+        return files + [os.path.join(d, "x.res")]
+
+    def test_the_last_step_is_the_step_with_the_largest_number(self):
+        # 12 steps: the files are mt0 ... mt11. In name order mt9 is the last; the last step is mt11 (38 C).
+        r, exp = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"amps": "A"}}, files=self.stepped_run(12),
+                             deck="* 12 temperatures\n")
+        m = r["measurements"]["amps"]
+        self.assertEqual(m["source"], "work/top.cir.mt11:1")
+        self.assertAlmostEqual(m["value"], -1e-3 / 1.11, places=9)
+        self.assertEqual(m["at"], {"TEMP": 38.0})
+        warnings = [d["message"] for d in r["diagnostics"] if d["severity"] == "warning"]
+        self.assertEqual(warnings, ["amps appears 12 times (steps); the value of the last step is used (step 11: TEMP=38)"])
+        values = adapter.measure_files(os.path.join(exp, "work"), "top.cir")["AMPS"]
+        self.assertEqual([v[3] for v in values], list(range(12)))
+        # Control: a sweep of two steps (name order and step order agree), and a run without steps.
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"amps": "A"}}, files=self.stepped_run(2))
+        m = r["measurements"]["amps"]
+        self.assertEqual((m["source"], m["at"]), ("work/top.cir.mt1:1", {"TEMP": 28.0}))
+        self.assertAlmostEqual(m["value"], -1e-3 / 1.01, places=9)
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"amps": "A"}}, files=self.stepped_run(1)[:1])
+        self.assertEqual(r["measurements"]["amps"], {"value": -1e-3, "unit": "A", "status": "measured", "source": "work/top.cir.mt0:1"})
+        self.assertEqual([d for d in r["diagnostics"] if d["severity"] == "warning"], [])
+
+
 class GuardTest(unittest.TestCase):
     def test_temp_line_and_ylin_with_an_ac_analysis(self):
         deck = [("tb.cir", 1, "* tb"), ("tb.cir", 2, ".temp 85"), ("tb.cir", 3, "ylin y1 a 0 b 0 lmod"), ("tb.cir", 4, ".ac lin 10 1e9 2e9")]

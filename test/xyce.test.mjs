@@ -115,6 +115,18 @@ for (const [env, { config, skip }] of Object.entries(environments)) {
 		}
 	});
 
+	test(`xyce simulate: with 12 steps the measurement is the value of step 11, not of step 9 (${env})`, { skip, timeout: 120_000 }, async (t) => {
+		// 1 V into 1 kohm with tc1 = 0.01, from 27 C to 38 C: the current of the last step is -1 mA / 1.11.
+		const root = setup(t, { "steps.cir": "* 12 temperatures\nv1 x 0 1\nr1 x 0 1k tc1=0.01\n.step temp 27 38 1\n.tran 0.1u 1u\n.measure tran amps find i(v1) at=0.5u\n" });
+		const { result } = await runExperiment({ root, adapter: "xyce", operation: "simulate", environment: env,
+			inputs: { deck: "steps.cir", measurements: { amps: "A" } } });
+		assert.equal(result.status, "completed", why(result));
+		const m = result.measurements.amps;
+		assert.ok(Math.abs(m.value / (-1e-3 / 1.11) - 1) < 1e-6, `amps ${m.value}`);
+		assert.deepEqual(m.at, { TEMP: 38 });
+		assert.match(m.source, /top\.cir\.mt11:1$/);
+	});
+
 	test(`xyce simulate refuses .temp and YLIN in AC (${env})`, { skip, timeout: 120_000 }, async (t) => {
 		const root = setup(t, { "t.cir": RC.replace(".param rval=1k", ".param rval=1k\n.temp 85"), "y.cir": `${LIN}ylin y1 a 0 b 0 lmod\n` });
 		for (const [deck, text] of [["t.cir", "ignores .temp"], ["y.cir", "open circuit"]]) {
