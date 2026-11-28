@@ -111,7 +111,10 @@ The runner (`packages/kernel`) does these steps for each experiment:
    runs the experiment. A heavy job (see "Heavy jobs: one at a time" in README.md) has the status `queued` until it
    holds the heavy-job lock of the machine. For a detached run, this process is a supervisor (`simra run --detached-worker <dir>`).
    Its own stdout and stderr go to `supervisor.stdout.log` and `supervisor.stderr.log`, and the command line of
-   the adapter is in `job.json`.
+   the adapter is in `job.json`. The supervisor claims the experiment with the file `supervisor.claim` (its pid, its
+   host and the time), which it makes in one step. An experiment runs one time: a second supervisor for the same
+   directory starts no adapter. It returns the stored result when the run ended; else it fails, and the records
+   stay as they are.
 4. It starts `command` with the path of `request.json` as the last argument, in the selected environment
    (`local`, or `container` with the engine `podman` or `docker`, from `simra.config.json`).
 5. It writes the stdout and stderr of the adapter to `adapter.stdout.log` and `adapter.stderr.log`.

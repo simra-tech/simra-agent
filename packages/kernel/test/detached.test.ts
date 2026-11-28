@@ -11,6 +11,7 @@ import {
 	formatEstimate,
 	formatOutcome,
 	formatStarted,
+	readInbox,
 	readStatus,
 	type ResultRecord,
 	runDetachedWorker,
@@ -142,6 +143,63 @@ test("a supervisor that gets SIGTERM records the run as cancelled", async (t) =>
 	process.kill(started.status.pid, "SIGTERM");
 	const [outcome] = await waitExperiments(root, [started.id], { timeoutS: 30 });
 	assert.equal(outcome.status, "cancelled");
+});
+
+/**
+ * An adapter in the design root that counts its starts: each start adds a line to the file "starts" of the root, and
+ * the measurement x is the number of lines. inputs.seconds delays the response.
+ */
+function countingAdapter(root: string): { starts: () => number } {
+	const dir = join(root, "adapters", "counter");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "adapter.json"), JSON.stringify({ contract: "simra.adapter/0", name: "counter", version: "1", command: ["node", "{adapter_dir}/counter.mjs"], operations: { run: { description: "Test adapter. It counts its starts." } } }));
+	writeFileSync(join(dir, "counter.mjs"), `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const request = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const file = join(request.root, "starts");
+appendFileSync(file, "start\\n");
+const x = readFileSync(file, "utf8").split("\\n").filter(Boolean).length;
+setTimeout(() => writeFileSync(request.response_path, JSON.stringify({ contract: "simra.adapter/0", status: "completed", tool: { name: "counter", version: "1" }, input_files: { files: [], complete: true }, outputs: [], measurements: { x: { value: x, unit: null, status: "measured" } }, diagnostics: [] })), 1000 * (request.inputs.seconds ?? 0));
+`);
+	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ adapter_dirs: [join(root, "adapters")] }));
+	const file = join(root, "starts");
+	return { starts: () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0) };
+}
+
+test("a second start of the supervisor of an ended run returns the stored result: the adapter does not run again", async (t) => {
+	const root = designRoot(t);
+	const counter = countingAdapter(root);
+	const started = await runExperiment({ root, adapter: "counter", operation: "run", inputs: {}, detached: true });
+	// Negative control: the first supervisor runs the adapter one time, and the wait reads the result.
+	const [first] = await waitExperiments(root, [started.id], { timeoutS: 30 });
+	assert.equal(first.status, "completed");
+	assert.equal(first.result?.measurements.x.value, 1);
+	assert.equal(counter.starts(), 1);
+	assert.deepEqual(readInbox(root), [], "the wait took the run out of the inbox");
+	const before = ["result.json", "status.json"].map((f) => readFileSync(join(started.dir, f), "utf8"));
+
+	const again = spawnSync(process.execPath, [cli, "run", "--detached-worker", started.dir], { cwd: root, encoding: "utf8" });
+	assert.equal(again.status, 0, again.stderr);
+	assert.deepEqual(await runDetachedWorker(started.dir), JSON.parse(before[0]), "the call returns the stored result");
+	assert.equal(counter.starts(), 1, "the adapter ran again");
+	assert.deepEqual(["result.json", "status.json"].map((f) => readFileSync(join(started.dir, f), "utf8")), before, "a record changed");
+	assert.deepEqual(readInbox(root), [], "the run that was read is in the inbox again");
+});
+
+test("a second supervisor of a run that did not end is refused: one adapter runs, and the records stay with the first", async (t) => {
+	const root = designRoot(t);
+	const counter = countingAdapter(root);
+	const started = await runExperiment({ root, adapter: "counter", operation: "run", inputs: { seconds: 1 }, detached: true });
+	// The adapter of the first supervisor has started when its line is in the file.
+	for (let i = 0; i < 400 && counter.starts() === 0; i++) await new Promise((r) => setTimeout(r, 25));
+	assert.equal(counter.starts(), 1);
+	await assert.rejects(runDetachedWorker(started.dir), new RegExp(`experiment ${started.id} has a supervisor already \\(pid ${started.status.pid} on .*this call did not start the adapter`));
+	assert.equal(readStatus(root, started.id)?.pid, started.status.pid, "status.json names the second supervisor");
+	// Negative control: the first supervisor ends the run as usual.
+	const [outcome] = await waitExperiments(root, [started.id], { timeoutS: 30 });
+	assert.equal(outcome.status, "completed");
+	assert.equal(outcome.result?.measurements.x.value, 1);
+	assert.equal(counter.starts(), 1, "the adapter ran two times");
 });
 
 test("a blocking run writes status.json with its own pid, and a wait gives its result", async (t) => {

@@ -293,6 +293,11 @@ no `result.json`, the next wait writes `result.json` with the status `error`. Th
 at the timeout of the run (`timeout_s`, default 3600 s). On `SIGTERM`, it stops the adapter and records the run
 as `cancelled`.
 
+An experiment runs one time. `simra run --detached-worker <dir>` is the internal command of the supervisor. A second
+call for a run that ended starts no adapter and writes no record: it exits with 0 when the stored result is
+`completed`, else with 1. A second call for a run that did not end fails with `experiment <id> has a supervisor
+already`, and changes nothing. To run again, start a new experiment.
+
 A blocking run is `cancelled` when its caller aborts it (the abort signal of `runExperiment`, a stopped tool call in
 pi). When the caller aborted before the adapter started, the adapter does not start. The run still gets its records:
 `result.json` has the status `cancelled` and the line `the run was cancelled before the adapter started: the adapter

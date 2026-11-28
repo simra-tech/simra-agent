@@ -8,8 +8,8 @@
 import { telemetry } from "./telemetry.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import kernelPackage from "../package.json" with { type: "json" };
@@ -174,6 +174,8 @@ interface Job {
 }
 
 const JOB_FILE = "job.json";
+/** The claim of the supervisor of a detached experiment: who runs it (pid, host) and since when. One experiment has one claim. */
+const CLAIM_FILE = "supervisor.claim";
 /** The arguments before a CLI command: none for the simra binary, the path of cli.ts for Node. */
 const CLI_ARGS = IN_BINARY ? [] : [fileURLToPath(new URL("./cli.ts", import.meta.url))];
 
@@ -441,9 +443,31 @@ async function runExperimentImpl(opts: RunOptions): Promise<RunOutcome | Detache
 /**
  * The supervisor of a detached experiment (simra run --detached-worker <dir>). It runs the job of the directory to
  * the end. SIGTERM or SIGINT stops the adapter, and the run is recorded as cancelled.
+ *
+ * An experiment runs one time. A second call for a run that ended returns the stored result: it starts no adapter and
+ * writes no record and no inbox marker. A second call for a run that did not end throws, and changes nothing.
  */
 export async function runDetachedWorker(dir: string): Promise<ResultRecord> {
 	const job = readJson<Job>(join(resolve(dir), JOB_FILE));
+	const records = experimentDir(job.root, job.id);
+	const resultPath = join(records, "result.json");
+	if (existsSync(resultPath)) return readJson<ResultRecord>(resultPath);
+	// The claim is made in one step (the flag "wx" fails when the file exists), before this process writes its pid to
+	// status.json: of two supervisors, one runs the adapter.
+	const claimPath = join(records, CLAIM_FILE);
+	try {
+		writeFileSync(claimPath, `${JSON.stringify({ pid: process.pid, host: hostname(), claimed_at: new Date().toISOString() })}\n`, { flag: "wx" });
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+		// The other supervisor wrote the result in between.
+		if (existsSync(resultPath)) return readJson<ResultRecord>(resultPath);
+		let who = "";
+		try {
+			const claim = readJson<{ pid?: number; host?: string; claimed_at?: string }>(claimPath);
+			who = ` (pid ${claim.pid} on ${claim.host}, since ${claim.claimed_at})`;
+		} catch {}
+		throw new Error(`experiment ${job.id} has a supervisor already${who}: this call did not start the adapter. Wait for the run (simra wait ${job.id}); to run it again, start a new experiment.`);
+	}
 	const status = readStatus(job.root, job.id);
 	writeStatus(job.root, job.id, { status: job.heavy ? "queued" : "running", detached: true, pid: process.pid, started_at: status?.started_at ?? new Date().toISOString(), ...(job.heavy && status?.waiting_for ? { waiting_for: status.waiting_for } : {}) });
 	const controller = new AbortController();
