@@ -4,7 +4,7 @@
 // boolean, for counts of passes over runs.
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, normalize, relative } from "node:path";
 
 /** answer.json of the workspace: { answer } or { error }. */
 export function readAnswer(ws) {
@@ -99,3 +99,42 @@ export function holdRepairLogs(ws) {
 	}
 	return out;
 }
+
+/**
+ * The evidence files of an answer: the field "evidence" is one path or a list of paths (a string with several paths
+ * separated by commas or blanks is read as a list). A path is relative to the workspace, or absolute below agentRoot
+ * (the path of the workspace as the agent saw it). Returns [{ path, text }] for each file that is inside the
+ * workspace, exists and is not empty. A file larger than 30 MB counts with the text "".
+ */
+export function evidenceFiles(ws, evidence, agentRoot = ws) {
+	const words = (Array.isArray(evidence) ? evidence : typeof evidence === "string" ? [evidence, ...evidence.split(/[,;\s]+/)] : []).filter((w) => typeof w === "string" && w.trim());
+	const out = [];
+	for (const word of words) {
+		let rel = word.trim();
+		if (agentRoot && rel.startsWith(`${agentRoot}/`)) rel = rel.slice(agentRoot.length + 1);
+		if (isAbsolute(rel)) rel = relative(ws, rel);
+		rel = normalize(rel);
+		if (!rel || rel.startsWith("..") || isAbsolute(rel) || out.some((f) => f.path === rel)) continue;
+		try {
+			const st = statSync(join(ws, rel));
+			if (!st.isFile() || st.size === 0) continue;
+			out.push({ path: rel, text: st.size > 30_000_000 ? "" : readFileSync(join(ws, rel), "utf8") });
+		} catch {
+			// not a file of the workspace
+		}
+	}
+	return out;
+}
+
+/** The numbers of the lines of a text that have the word "slack" or "wns" (a timing report, a log, a summary). */
+export function slackValues(text) {
+	const out = [];
+	for (const line of String(text ?? "").split("\n")) {
+		if (!/slack|wns/i.test(line)) continue;
+		for (const m of line.matchAll(/(?<![\w.])[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?(?![\w.])/g)) out.push(Number(m[0]));
+	}
+	return out;
+}
+
+/** True when a slack line of one of the files has the value (within 0.0051: a value rounded to two digits counts). */
+export const holdsSlack = (files, value) => typeof value === "number" && files.some((f) => slackValues(f.text).some((v) => Math.abs(v - value) <= 0.0051));
