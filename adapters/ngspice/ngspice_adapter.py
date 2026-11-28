@@ -11,6 +11,10 @@ Operation "simulate". Inputs:
   measurements  optional map {name: unit}. Names are read from "name = value" lines in the ngspice output
                 (from "meas" or "print"). The unit is declared by the caller; the adapter does not check it.
                 Without this map, the adapter reports every "name = value" line it finds.
+                The last result of a name counts. When a name has several values, the last value is used, with a
+                warning. When the last result is a failed "meas" (for example in a second analysis), the measurement
+                is "failed" with value null; the reason names the earlier value, which is not used. Give each
+                analysis its own measurement names to keep each result.
   params        optional map {name: number or string}. Each becomes a ".param name=value" line after the deck
                 include. A string is written as is ("2p", "{vdd/2}"). ngspice uses the last definition of a
                 name, so this value replaces a ".param" of the same name in the deck.
@@ -321,46 +325,52 @@ def sweep_measurements(table, sources, wanted):
 
 
 def parse_log(lines, wanted):
-    """Return (measurements, diagnostics) from ngspice output lines, with the sweep measurements of ROW lines."""
-    found = {}
-    counts = {}
-    failed = {}
+    """Return (measurements, diagnostics) from ngspice output lines, with the sweep measurements of ROW lines.
+
+    The last result of a name in the output counts. A failed "meas" after a value of the same name (for example a
+    second analysis) gives "failed": the earlier value is from another analysis."""
+    results = {}  # name -> [(value, source)] in log order; the value of a failed "meas" is None
     diagnostics = []
     for number, line in enumerate(lines, 1):
         source = "work/ngspice.log:{}".format(number)
         m = VALUE_LINE.match(line)
         if m:
-            name = m.group(1)
-            found[name] = (float(m.group(2)), source)
-            counts[name] = counts.get(name, 0) + 1
+            results.setdefault(m.group(1), []).append((float(m.group(2)), source))
             continue
         m = MEAS_FAILED.match(line) or MEAS_ERROR.match(line)
         if m:
-            failed[m.group(1)] = (line.strip(), source)
+            results.setdefault(m.group(1), []).append((None, source))
         m = DIAG_LINE.match(line)
         if m and len(diagnostics) < MAX_DIAGNOSTICS:
             diagnostics.append({"severity": m.group(1).lower(), "message": line.strip(), "source": source})
 
     table, sources = parse_rows(lines)
     columns = table["columns"] if table else []
-    names = list(wanted.keys()) if wanted else sorted(found.keys())
+    found = {name: [r for r in rs if r[0] is not None] for name, rs in results.items()}
+    names = list(wanted.keys()) if wanted else sorted(name for name in found if found[name])
     measurements = {}
     for name in names:
         # A wanted ROW column is reported as <name>.min and <name>.max (below), not as a missing scalar.
-        if name in columns and name not in found and name not in failed:
+        if name in columns and name not in results:
             continue
         unit = wanted.get(name) if wanted else None
-        if name in found:
-            value, source = found[name]
+        if name not in results:
+            measurements[name] = {"value": None, "unit": unit, "status": "missing"}
+            continue
+        value, source = results[name][-1]
+        if value is not None:
             measurements[name] = {"value": value, "unit": unit, "status": "measured", "source": source}
-            if counts[name] > 1:
+            if len(found[name]) > 1:
                 diagnostics.append({"severity": "warning", "source": source,
                                     "message": "{} appears {} times in the output; the last value is used".format(
-                                        name, counts[name])})
-        elif name in failed:
-            measurements[name] = {"value": None, "unit": unit, "status": "failed", "source": failed[name][1]}
-        else:
-            measurements[name] = {"value": None, "unit": unit, "status": "missing"}
+                                        name, len(found[name]))})
+            continue
+        measurements[name] = {"value": None, "unit": unit, "status": "failed", "source": source}
+        if found[name]:
+            reason = ("the last result of {} in the output is a failure; the value {:g} of {} is from an earlier "
+                      "analysis and is not used").format(name, *found[name][-1])
+            measurements[name]["reason"] = reason
+            diagnostics.append({"severity": "warning", "source": source, "message": reason})
     if table:
         sweep, sweep_diagnostics = sweep_measurements(table, sources, wanted)
         measurements.update(sweep)

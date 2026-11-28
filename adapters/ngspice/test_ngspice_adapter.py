@@ -31,6 +31,20 @@ class ParseLogTest(unittest.TestCase):
         self.assertEqual(m["pm_deg"]["value"], 77.0)
         self.assertTrue(any("pm_deg appears 2 times" in d["message"] for d in diags))
 
+    def test_a_failure_after_a_value_is_failed(self):
+        # fixtures/meas-last-failed.log (ngspice 47): two ac runs of an RC low-pass, each with "meas ac f3db". The
+        # first gives 158.778 Hz (line 12). The second run ends below the -3 dB point, and its meas fails (line 20).
+        m, diags = adapter.parse_log(read_log("meas-last-failed.log"), {"f3db": "Hz"})
+        self.assertEqual((m["f3db"]["status"], m["f3db"]["value"], m["f3db"]["unit"]), ("failed", None, "Hz"))
+        self.assertEqual(m["f3db"]["source"], "work/ngspice.log:20")
+        self.assertIn("work/ngspice.log:12", m["f3db"]["reason"])
+        self.assertTrue(any(d["severity"] == "warning" and "f3db" in d["message"] and "not used" in d["message"] for d in diags))
+        # Without the map of measurements: the same.
+        self.assertEqual(adapter.parse_log(read_log("meas-last-failed.log"), {})[0]["f3db"]["status"], "failed")
+        # The control, fixtures/meas-last-measured.log: the same two runs in the other order. The last result counts.
+        m, _ = adapter.parse_log(read_log("meas-last-measured.log"), {"f3db": "Hz"})
+        self.assertEqual(m["f3db"], {"value": 158.778, "unit": "Hz", "status": "measured", "source": "work/ngspice.log:21"})
+
     def test_all_values_without_request(self):
         m, _ = adapter.parse_log(read_log(), {})
         self.assertEqual(sorted(m), ["gain_db", "inoise_spectrum[0]", "pm_deg", "ugf_hz"])

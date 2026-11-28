@@ -1,0 +1,10 @@
+* RC low-pass, 159 Hz: the first ac run ends below the -3 dB point, the second run has it
+Vin in 0 dc 0 ac 1
+R1 in out 1k
+C1 out 0 1u
+.control
+ac dec 20 1 10
+meas ac f3db when vdb(out)=-3
+ac dec 20 1 10k
+meas ac f3db when vdb(out)=-3
+.endc

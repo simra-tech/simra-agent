@@ -3,8 +3,13 @@
 Output of ngspice 47 (`ngspice-47`) in the environment image, on small public decks. The tests that read a file
 describe the files that this page does not list.
 
+`make_logs.py` makes each `<name>.log` from `decks/<name>.spice`: it runs the operation `simulate` of the adapter on
+the deck and copies `work/ngspice.log`. Run `python3 make_logs.py` where ngspice is on `PATH`.
+
 | File | Source |
 | --- | --- |
+| `meas-last-failed.log` | `make_logs.py`: two `ac` runs of an RC low-pass with `meas ac f3db` after each; the second run ends below the −3 dB point, so its `meas` fails |
+| `meas-last-measured.log` | `make_logs.py`: the same two runs in the other order |
 | `limits-nx-listing.log`, `limits-nx-values.log` | operation `device_limits` on IHP SG13G2 (`cornerHBT.lib hbt_typ`), deck below: `work/ngspice.log` (the `listing e` run) and `work/values.log` (the value run). The listing lines `.model`, `r.` and `c.` of the PDK subcircuit are removed |
 
 ## `limits-nx-*.log`

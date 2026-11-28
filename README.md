@@ -255,6 +255,17 @@ In pi:
 1. Run `npx pi -e ./packages/pi-extension` in the design root.
 2. Ask for a simulation. The agent calls `run_experiment` and cites the experiment id.
 
+### Measurements of an ngspice run
+
+The operation `simulate` of the ngspice adapter reads the `name = value` lines of the ngspice output (from `meas`,
+`print` or `echo`). With the input `measurements` (`{name: unit}`) it reports these names; a name that the output
+does not have is `missing`.
+
+1. The last result of a name counts. A name with several values gives the last value and a warning. When the last
+   result is a failed `meas` (for example in a second analysis), the measurement is `failed` with the value `null`,
+   and the reason names the earlier value, which is not used. Give each analysis its own measurement names to keep
+   each result.
+
 ## Run a long job
 
 A run that takes minutes (for example a DRC or LVS deck of a large layout) can run detached. The run continues in
