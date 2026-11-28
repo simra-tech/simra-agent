@@ -14,7 +14,7 @@ The record (input_files) has the hashes of resolved.json, of the last state, of 
 It reads the files of the run and runs no tool. Measurements: for each corner the worst setup and hold slack
 (setup_ws_ns@<corner>, hold_ws_ns@<corner>), each from the last step that computed it, with the evidence level of
 that step in "level" (no_wires, placement_estimate, global_route, extracted) and the step in "source"; steps,
-steps_not_done, instances, utilization, clock_buffers, timing_repair_buffers, route_usage_pct (die-wide),
+steps_not_done (a step without state_out.json, or with a state_out.json that is not a JSON object), instances, utilization, clock_buffers, timing_repair_buffers, route_usage_pct (die-wide),
 core_route_usage_pct_estimate, route_overflow; spef_files, spef_files_invalid and spef_files_not_checked (a file
 that is too large or cannot be read) when the run has extracted SPEF files.
 A slack with the level "extracted" has a value only when the SPEF file that its timing step loaded for the corner

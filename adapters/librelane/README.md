@@ -28,8 +28,10 @@ four operations:
   gives the warning that the timing analysis of this corner did not run in the step: the slack of the corner stays
   the number of the earlier step, with the level of that step. `read` gives a warning for a corner whose newest
   number has a lower level than the newest level of the run. Other warnings: a corner name that does not agree with
-  the header of the library that the corner loaded; a step that did not end; a repair table with a known pattern (see
-  the openroad adapter); a design input that is newer than the run.
+  the header of the library that the corner loaded; a step that did not end (no `state_out.json`, or a
+  `state_out.json` that is not a JSON object: such a step counts in `steps_not_done`, and its metrics are not numbers
+  of the run); a repair table with a known pattern (see the openroad adapter); a design input that is newer than the
+  run.
 - `compare`: two runs in. It gives the settings that differ, the first step that reads one of them and the first
   step whose netlists or metrics differ. A changed setting with no different step had no effect. A difference
   before the first step that reads the setting comes from another input.

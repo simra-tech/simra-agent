@@ -247,6 +247,30 @@ class Reader(Design):
         self.assertEqual(self.call("read", {"run": "runs/r1"})["measurements"]["setup_ws_ns@" + SLOW]["status"], "measured")
         self.assertEqual(self.call("read", {"run": "runs/r1", "max_spef_mb": "all"})["status"], "failed")
 
+    def test_step_with_a_cut_output_state_did_not_end(self):
+        # The last timing step wrote its metrics (or_metrics_out.json: 1.6 ns) and a state_out.json that ends after
+        # its first byte: the step did not end, and its numbers are not numbers of the run.
+        run = make_run(self.design, "r1", mid_corners=CORNERS)
+        self.assertEqual(self.call("read", {"run": "runs/r1"})["measurements"]["steps_not_done"]["value"], 0)
+        self.assertEqual(self.call("read", {"run": "runs/r1"})["measurements"]["setup_ws_ns@" + TYP]["value"], 1.6)
+        write(os.path.join(run, "38-openroad-stamidpnr-2", "state_out.json"), "{")
+        response = self.call("read", {"run": "runs/r1"})
+        m = response["measurements"]
+        self.assertEqual(m["steps_not_done"]["value"], 1)
+        typ = m["setup_ws_ns@" + TYP]
+        self.assertEqual((typ["value"], typ["level"]), (3.0, "no_wires"))
+        self.assertIn("12-openroad-staprepnr", typ["source"])
+        self.assertTrue(any(line.split()[:2] == ["38", "NO"] for line in response["report"]))
+        found = [w for w in self.warnings(response) if "38-openroad-stamidpnr-2" in w]
+        self.assertEqual(len(found), 1)
+        self.assertIn("state_out.json that is not a JSON object", found[0])
+        # The record names the state of the last step that ended, not the cut file.
+        states = [f["path"] for f in response["input_files"]["files"] if f.get("role") == "state"]
+        self.assertEqual(states, ["runs/r1/37-openroad-resizertimingpostcts/state_out.json"])
+        # Negative control: an empty state object is a complete state file.
+        write(os.path.join(run, "38-openroad-stamidpnr-2", "state_out.json"), {})
+        self.assertEqual(self.call("read", {"run": "runs/r1"})["measurements"]["steps_not_done"]["value"], 0)
+
     def test_corner_log_without_a_metric_does_not_make_a_carried_slack_a_new_one(self):
         # Step 38 gave 1.6 and 0.03 ns for each corner (wires estimated from the placement). The timing step with
         # extracted wires has the same numbers in its input state and in its output state. The log of the slow

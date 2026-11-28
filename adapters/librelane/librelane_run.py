@@ -80,9 +80,19 @@ def is_run(path):
         re.match(r"\d+-", n) for n in os.listdir(path))
 
 
+def state_of(directory):
+    """The output state of a step directory: "complete" (state_out.json is a JSON object), "missing" (no file) or
+    "damaged" (a file that is not a JSON object, for example a file that is cut)."""
+    path = os.path.join(directory, "state_out.json")
+    if not os.path.isfile(path):
+        return "missing"
+    return "complete" if isinstance(load(path), dict) else "damaged"
+
+
 def steps_of(run):
-    """The steps of a run in order: [{index, name, dir, id, done, runtime, fresh, log}]. fresh is the dict of the
-    metrics that this step computed (not the metrics that it carried over from the steps before it)."""
+    """The steps of a run in order: [{index, name, dir, id, done, state, runtime, fresh, log}]. A step is done when
+    its output state is complete (state: see state_of). fresh is the dict of the metrics that this step computed
+    (not the metrics that it carried over from the steps before it); a step that is not done has none."""
     steps = []
     for name in os.listdir(run):
         m = re.match(r"(\d+)-(.+)$", name)
@@ -90,9 +100,10 @@ def steps_of(run):
         if not m or not os.path.isdir(directory):
             continue
         config = load(os.path.join(directory, "config.json")) or {}
+        state = state_of(directory)
         step = {"index": int(m.group(1)), "name": name, "dir": directory,
                 "id": (config.get("meta") or {}).get("step") or m.group(2),
-                "done": os.path.isfile(os.path.join(directory, "state_out.json")),
+                "done": state == "complete", "state": state,
                 "variables": sorted(k for k in config if k != "meta")}
         try:
             with open(os.path.join(directory, "runtime.txt")) as f:
@@ -461,8 +472,10 @@ def unfinished(run, steps):
     out = []
     for step in steps:
         if not step["done"]:
-            out.append("step {} ({}) has no state_out.json: it did not end, or it failed. The metrics and views of "
-                       "the run are those of the step before it.".format(step["name"], step["id"]))
+            what = "has no state_out.json" if step["state"] == "missing" else (
+                "has a state_out.json that is not a JSON object (a file that is cut or damaged)")
+            out.append("step {} ({}) {}: it did not end, or it failed. The metrics and views of "
+                       "the run are those of the step before it.".format(step["name"], step["id"], what))
     return out
 
 
