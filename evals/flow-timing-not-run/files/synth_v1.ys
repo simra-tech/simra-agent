@@ -1,0 +1,8 @@
+# Synthesis of the filter block to the IHP SG13G2 standard cells. Run from the repository root (flow/run.sh does it).
+read_verilog rtl/fir.v
+synth -top fir
+dfflibmap -liberty /foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib.gz
+abc -liberty /foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib.gz
+opt_clean
+tee -q -o build/reports/cells.rpt stat
+write_verilog -noattr build/netlist.v

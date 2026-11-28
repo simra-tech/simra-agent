@@ -1,0 +1,7 @@
+{
+  "variant": "control",
+  "provenance": "Reference: the second flow run of the prepare step, with the timing script that links the top module of the netlist (link_design fir_top). Yosys 0.71, OpenSTA 3.2.0 (the sta command of the image), IHP SG13G2 PDK commit 63b8b4c4 (the file COMMIT of the PDK directory), slow corner library sg13g2_stdcell_slow_1p08V_125C.lib.gz, 6.0 ns clock, no wires. Simulated: static timing analysis. test/flow-timing-not-run-container.test.mjs makes the run again and compares.",
+  "worst_setup_slack_ns": -1.213,
+  "tol": 0.05,
+  "timing_met": false
+}
