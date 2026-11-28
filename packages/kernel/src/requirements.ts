@@ -177,7 +177,7 @@ export interface Requirement {
 	min_seeds?: number;
 	/** The ids of the assumptions that the row depends on (see "assumptions" of the file). */
 	assumptions?: string[];
-	/** Expected unit. A measurement with a different unit is not compared. */
+	/** Expected unit. A measurement with a different unit, or without a unit, is not compared (kinds measurement and monte_carlo). */
 	unit?: string;
 	op: "<=" | ">=" | "between";
 	/** One limit for all conditions, or one limit per condition name. */
@@ -239,7 +239,8 @@ export interface RequirementsFile {
 
 /**
  * Row status. "not_run": no usable experiment (not selected, or the experiment did not complete).
- * "not_measured": the experiment completed, but the value is missing or has a different unit.
+ * "not_measured": the experiment completed, but the value is missing, has a different unit, or has no unit where
+ * the requirement gives one.
  */
 export type RowStatus = "pass" | "fail" | "not_measured" | "not_run";
 
@@ -744,8 +745,10 @@ export function evaluateRow(
 	if (r.kind === "monte_carlo") {
 		const got = mcStatistic(r, run, root);
 		if ("reason" in got) return { ...row, status: "not_measured", reason: got.reason };
+		const why = unitProblem(r, got.unit, `the Monte Carlo table of experiment ${run.id}`, r.measurement as string);
+		if (why) return { ...row, value: got.value, unit: got.unit ?? null, status: "not_measured", reason: why };
 		const c = compare(r.op, limit, got.value);
-		return { ...row, value: got.value, unit: got.unit ?? r.unit ?? null, ...c, status: c.margin >= 0 ? "pass" : "fail", at: got.at, reason: got.note };
+		return { ...row, value: got.value, unit: got.unit ?? null, ...c, status: c.margin >= 0 ? "pass" : "fail", at: got.at, reason: got.note };
 	}
 	if (r.kind === "sweep") {
 		const got = sweepPoints(r, run, root);
@@ -785,9 +788,8 @@ export function evaluateRow(
 	for (const name of names) {
 		const m = measurements[name];
 		if (!valid(m)) return { ...row, status: "not_measured", reason: `experiment ${run.id} gave no value for ${name}` };
-		if (r.unit && m.unit && r.unit !== m.unit) {
-			return { ...row, value: m.value, unit: m.unit, status: "not_measured", reason: `unit is ${m.unit}, the requirement expects ${r.unit}` };
-		}
+		const why = unitProblem(r, m.unit, `experiment ${run.id}`, name);
+		if (why) return { ...row, value: m.value, unit: m.unit ?? null, status: "not_measured", reason: why };
 	}
 	// The entry with the smallest margin decides the row ("between": the side nearer to its limit).
 	const scored = names.map((name) => ({ m: measurements[name], ...compare(r.op, limit, measurements[name].value as number) }));
@@ -795,12 +797,24 @@ export function evaluateRow(
 	return {
 		...row,
 		value: worst.m.value,
-		unit: worst.m.unit ?? r.unit ?? null,
+		// The unit of the row is the unit of the measurement. The unit of the requirement is never put in its place.
+		unit: worst.m.unit ?? null,
 		margin: worst.margin,
 		margin_rel: worst.margin_rel,
 		status: worst.margin >= 0 ? "pass" : "fail",
 		at: sweep ? (worst.m.at ?? null) : null,
 	};
+}
+
+/**
+ * Why a value with this unit is not compared with the limit of the requirement, or null. A requirement with a unit
+ * needs a value with the same unit: a value without a unit is not taken as a value in the unit of the requirement
+ * (a number in mV would pass a limit in V). A requirement without a unit takes the value as it is.
+ */
+function unitProblem(r: Requirement, unit: string | null | undefined, where: string, name: string): string | null {
+	if (!r.unit || unit === r.unit) return null;
+	if (unit) return `unit is ${unit}, the requirement expects ${r.unit}`;
+	return `${where} gave ${name} without a unit, the requirement expects ${r.unit}. A value without a unit is not compared with a limit in ${r.unit}. Give the unit with the measurement (for a simulate bench: inputs.measurements {"${name}": "${r.unit}"}), or remove unit from the requirement when the value has no unit.`;
 }
 
 const rank: Record<RowStatus, number> = { fail: 0, not_run: 1, not_measured: 2, pass: 3 };

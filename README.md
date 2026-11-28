@@ -1197,9 +1197,17 @@ of the condition (see [Run a simulation](#run-a-simulation)). The bench then com
 from a testbench that the agent writes.
 
 The check runs each experiment once per condition, also when more than one requirement reads it. Each row is
-`pass`, `fail`, `not_measured` (no value, or a different unit) or `not_run` (the experiment did not complete,
-or the row was not selected). The status is `pass` only when every row passes. A check of a part is never
+`pass`, `fail`, `not_measured` (no value, a different unit, or no unit) or `not_run` (the experiment did not
+complete, or the row was not selected). The status is `pass` only when every row passes. A check of a part is never
 `pass`.
+
+A requirement with a `unit` is compared only with a value in that unit. A value in another unit is `not_measured`. A
+value without a unit is `not_measured` too: the check does not take the unit of the requirement for the value, because
+a number in mV would then pass a limit in V. The row shows the value and the reason. Give the unit with the
+measurement (for ngspice and Xyce `simulate`: `"measurements": { "<name>": "<unit>" }` in the inputs of the
+experiment). For a count or a ratio, leave `unit` out of the requirement. The unit of a verdict row is the unit of the
+measurement. This rule is for a measurement and for a Monte Carlo statistic (the unit of the table). A sweep table has
+no units: the `unit` of a requirement of the kind `sweep` is shown and not checked.
 
 The verdict has the diagnostics (errors and warnings, with file and line) of each experiment. When a row of an
 experiment does not pass, the summary shows the diagnostics of that experiment before the rows.
