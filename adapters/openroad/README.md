@@ -74,3 +74,8 @@ public PDK ASAP7.
 [fixtures/README.md](fixtures/README.md) states the run and the changes of each one.
 
 Test: `python3 -m unittest discover -s adapters/openroad -p "test_*.py"`.
+
+Test with the tools of an image: set `SIMRA_TEST_IMAGE` (and `SIMRA_TEST_ENGINE`), then run
+`node --test test/digital-adapters-container.test.mjs`. It makes timing logs with the cell libraries of four PDKs
+and LibreLane runs with two PDKs, and compares each number of the adapter with the number that the tool wrote.
+Without the image the cases are skipped: these checks did not run.

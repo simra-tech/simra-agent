@@ -64,3 +64,8 @@ experiment (tested with LibreLane 3.1.0.dev2). The adapter uses the log readers 
 (`uses_adapters`). It has no PDK facts: corners, libraries and variables come from the run.
 
 Test: `python3 -m unittest discover -s adapters/librelane -p "test_*.py"`.
+
+Test with the tools of an image: set `SIMRA_TEST_IMAGE` (and `SIMRA_TEST_ENGINE`), then run
+`node --test test/digital-adapters-container.test.mjs`. It makes timing logs with the cell libraries of four PDKs
+and LibreLane runs with two PDKs, and compares each number of the adapter with the number that the tool wrote.
+Without the image the cases are skipped: these checks did not run.
