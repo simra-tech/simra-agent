@@ -3,6 +3,8 @@
 // 1. ihp-sg13g2 (Xyce libraries of the kit): parse finds one model gap, the PSP 103 MOS card (Xyce rejects its
 //    parameters), and fidelity warnings for the HBT card (safe-operating parameters that Xyce ignores). A one-point
 //    HB of a common-emitter npn13G2 stage at 61 GHz converges.
+//    With temperature_method dtemp_tf at 85 C, an npn13G2l stage gets the shift and gives the result of the global
+//    temperature; a deck without an HBT is refused.
 // 2. sky130A (no Xyce library in the kit; the ngspice library is read by Xyce): parse finds no model gap, and a
 //    fidelity warning that Xyce replaces BSIM4 version 4.5 by its oldest supported version.
 // It runs only with SIMRA_TEST_IMAGE, an image with Xyce, python3 and both PDKs under /foss/pdks (optional:
@@ -68,6 +70,42 @@ x1 c b 0 0 npn13G2 Nx=4
 	assert.ok(result.measurements.p_out_h1_dbm.value > -40, `${result.measurements.p_out_h1_dbm.value}`);
 	assert.ok(result.measurements.i_vcc_a.value < 0, "the supply delivers current");
 	t.diagnostic(`ihp-sg13g2 hb: P(h1) ${result.measurements.p_out_h1_dbm.value.toFixed(2)} dBm, I(vcc) ${result.measurements.i_vcc_a.value}`);
+});
+
+test("xyce hb dtemp_tf on ihp-sg13g2: the shift reaches an npn13G2l, and the result is that of the global temperature (container)", { skip, timeout: 600_000 }, async (t) => {
+	// 85 C: the global temperature converges for this stage, so it is the reference for the method.
+	const stage = (device) => `* common emitter at 61 GHz (ideal L, C, R)
+vbias bb 0 0.88
+lchoke bb b 1n
+vin in 0 sin(0 0.05 61e9)
+cin in b 100f
+vcc vcc 0 1.5
+lload vcc c 60p
+rload vcc c 300
+cout c out 100f
+rout out 0 50
+${device}
+`;
+	const root = setup(t, { "long.cir": stage("x1 c b 0 0 npn13G2l Nx=4"), "none.cir": stage("r1 c 0 1k") });
+	const inputs = { libs: [{ path: `${IHP}/cornerHBT.lib`, section: "hbt_typ" }], tones: [61e9], harmonics: 9, startup_periods: 4,
+		ports: { out: { node: "out", r_ohm: 50 } }, dc_currents: ["vcc"], temp_c: 85 };
+	const run = async (deck, method) => (await runExperiment({ root, adapter: "xyce", operation: "hb", environment: "eda",
+		inputs: { ...inputs, deck, temperature_method: method } })).result;
+	const shifted = await run("long.cir", "dtemp_tf");
+	const global = await run("long.cir", "global");
+	assert.equal(shifted.status, "completed", why(shifted));
+	assert.equal(global.status, "completed", why(global));
+	assert.ok(shifted.diagnostics.some((d) => d.message.includes("dtemp=58 on 1 HBT instances (npn13g2l: 1)")), why(shifted));
+	for (const name of ["p_out_h1_dbm", "p_out_h2_dbm"]) {
+		assert.ok(Math.abs(shifted.measurements[name].value - global.measurements[name].value) < 0.01,
+			`${name}: dtemp_tf ${shifted.measurements[name].value}, global ${global.measurements[name].value}`);
+	}
+	assert.ok(Math.abs(shifted.measurements.i_vcc_a.value / global.measurements.i_vcc_a.value - 1) < 1e-4);
+	// A deck without an HBT: the method would shift no device. It is refused, not run at 27 C.
+	const none = await run("none.cir", "dtemp_tf");
+	assert.equal(none.status, "failed");
+	assert.ok(none.diagnostics.some((d) => d.severity === "error" && d.message.includes("applies to no device")), why(none));
+	t.diagnostic(`ihp-sg13g2 hb at 85 C, npn13G2l: P(h1) dtemp_tf ${shifted.measurements.p_out_h1_dbm.value.toFixed(4)} dBm, global ${global.measurements.p_out_h1_dbm.value.toFixed(4)} dBm`);
 });
 
 test("xyce parse on sky130A (ngspice library): no gap, BSIM4 version substituted (container)", { skip, timeout: 600_000 }, async (t) => {

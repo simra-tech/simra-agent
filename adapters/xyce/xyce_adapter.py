@@ -22,9 +22,11 @@ Behaviour of Xyce 7.10 that the adapter guards against (each one gives a wrong n
   - The YLIN device (Touchstone data in Xyce) is an open circuit in .ac, .tran, .lin and .op. The adapter refuses a
     deck with YLIN in simulate; YLIN is accepted in hb.
   - At a global temperature of -40 C or 125 C the HB of a PDK HBT circuit often fails (DC point or HB Newton) where it
-    converges at 27 C. Input temperature_method "dtemp_tf" (hb, hb_limits) runs at a global 27 C with dtemp = T - 27
-    on every npn13G2 instance and vbic_tf of the HBT corner section scaled by ((T + 273) / 300)^0.7 (registry entry
-    xyce-sg13g2-hbt-dtemp: the card computes tf from the global temperature only).
+    converges at 27 C. Input temperature_method "dtemp_tf" (hb, hb_limits) runs at a global 27 C with vbic_tf of the
+    HBT corner section scaled by ((T + 273) / 300)^0.7 and dtemp = T - 27 on every instance of a cell whose card takes
+    tf from vbic_tf (registry entry xyce-sg13g2-hbt-dtemp: the card computes tf from the global temperature only).
+    The cells come from the section. A run in which no instance gets the shift is refused: it would be a 27 C run
+    with the transit time of T.
   - With ".options measure measfail=0" or default_val, the measure file has a number for a failed measure (0 s for a
     crossing that does not occur). The log says FAILED. The adapter takes FAILED from the log: the measurement is
     failed with the value null.
@@ -530,7 +532,7 @@ def simulate(request):
 
 
 # ------------------------------------------------------------------------------------------------------------- hb
-HBT_INSTANCE = re.compile(r"^\s*x\S*\s.*\snpn13g2(\s|$)", re.IGNORECASE)
+TF_LAW = "vbic_tf*((temper+273)/300)**0.7"
 
 
 def tf_factor(temp_c):
@@ -559,6 +561,55 @@ def hbt_section_tf(lib, section, temp_c, out_path):
     with open(out_path, "w") as fh:
         fh.write("* {} section {}: vbic_tf x {:.6f} for {:g} C at a global 27 C (simra xyce adapter, dtemp_tf)\n{}".format(lib, section, k, temp_c, body))
     return None
+
+
+def tf_cells(path, depth=0):
+    """{cell (lower case): True or False}: the subcircuits of a library file and its includes (4 levels) whose text
+    uses vbic_tf, the parameter that dtemp_tf scales. True when the card has the temperature law of the method
+    (tf = ... vbic_tf*((temper+273)/300)**0.7): the factor of tf_factor is then exact for it."""
+    cells, current, body = {}, None, []
+    try:
+        with open(os.path.expandvars(path), errors="replace") as fh:
+            text = fh.read().splitlines()
+    except OSError:
+        return cells
+    for line in text:
+        low = line.strip().lower()
+        if low.startswith(".subckt"):
+            words = low.split()
+            current, body = (words[1] if len(words) > 1 else None), []
+        elif low.startswith(".ends"):
+            joined = re.sub(r"\s+", "", "".join(body))
+            if current and "vbic_tf" in joined:
+                cells[current] = TF_LAW in joined
+            current = None
+        elif current:
+            body.append(low)
+        else:
+            m = INCLUDE_LINE.match(line)
+            words = split_args(m.group(2)) if m else []
+            if words and depth < 4:
+                name = os.path.expandvars(words[0])
+                cells.update(tf_cells(name if os.path.isabs(name) else os.path.join(os.path.dirname(path), name), depth + 1))
+    return cells
+
+
+def subckt_instances(lines):
+    """[(index of the last line, cell (lower case), text)] of the X instances; an instance can continue on "+" lines."""
+    out, k = [], 0
+    while k < len(lines):
+        if not re.match(r"^\s*x", lines[k], re.I):
+            k += 1
+            continue
+        last = k
+        while last + 1 < len(lines) and lines[last + 1].lstrip().startswith("+"):
+            last += 1
+        text = " ".join([lines[k]] + [l.lstrip()[1:] for l in lines[k + 1:last + 1]])
+        words = [w for w in text.split(";")[0].split() if "=" not in w]
+        if len(words) >= 2:
+            out.append((last, words[-1].lower(), text))
+        k = last + 1
+    return out
 
 
 def inline_includes(lines, depth=0):
@@ -596,17 +647,39 @@ def apply_dtemp_tf(inputs, libs, circuit, work_dir):
             new_libs.append((lib, section))
     if not scaled:
         return None, None, None, None, "temperature_method dtemp_tf needs the HBT corner library (cornerHBT.lib with a section) in libs"
+    # The scaled vbic_tf acts on every card of the section that uses it, so every instance of such a cell gets dtemp.
+    cells = {}
+    for path, section in new_libs:
+        if section is None:
+            cells.update(tf_cells(path))
     flat = inline_includes(circuit)
-    n = 0
-    for i, line in enumerate(flat):
-        if HBT_INSTANCE.match(line):
-            if re.search(r"\sdtemp\s*=", line, re.I):
-                return None, None, None, None, "temperature_method dtemp_tf: the instance '{}' already sets dtemp".format(line.split()[0])
-            flat[i] = line.rstrip() + " dtemp={:g}".format(dt)
-            n += 1
+    local = {l.split()[1].lower() for l in flat if re.match(r"^\s*\.subckt\s+\S", l, re.I)}
+    shifted, others = {}, {}
+    for last, cell, text in subckt_instances(flat):
+        if cell not in cells:
+            if cell not in local:
+                others[cell] = others.get(cell, 0) + 1
+            continue
+        if not cells[cell]:
+            return None, None, None, None, ("temperature_method dtemp_tf: the card of the cell {} uses vbic_tf but does not scale tf by "
+                                            "((temper+273)/300)**0.7, so the factor of the method is not valid for the instance '{}'").format(
+                                                cell, text.split()[0])
+        if re.search(r"\sdtemp\s*=", text, re.I):
+            return None, None, None, None, "temperature_method dtemp_tf: the instance '{}' already sets dtemp".format(text.split()[0])
+        code, semicolon, comment = flat[last].partition(";")
+        flat[last] = code.rstrip() + " dtemp={:g}".format(dt) + (" ;" + comment if semicolon else "")
+        shifted[cell] = shifted.get(cell, 0) + 1
+    if not shifted:
+        return None, None, None, None, (
+            "temperature_method dtemp_tf applies to no device: the deck and its includes have no instance of a cell that takes tf "
+            "from vbic_tf in the HBT corner section ({}). The run would be at 27 C with the transit time of {:g} C. Use "
+            "temperature_method global, or check the cell names").format(", ".join(sorted(cells)) or "the section has no such cell", float(temp_c))
     inputs = dict(inputs, temp_c=27)
-    msg = ("temperature method dtemp_tf: global 27 C, dtemp={:g} on {} npn13G2 instances, vbic_tf x {:.4f} in {} HBT "
-           "corner section(s) (registry xyce-sg13g2-hbt-dtemp)").format(dt, n, tf_factor(float(temp_c)), scaled)
+    count = lambda d: ", ".join("{}: {}".format(c, d[c]) for c in sorted(d))  # noqa: E731
+    msg = ("temperature method dtemp_tf: global 27 C, dtemp={:g} on {} HBT instances ({}), vbic_tf x {:.4f} in {} HBT "
+           "corner section(s) (registry xyce-sg13g2-hbt-dtemp)").format(dt, sum(shifted.values()), count(shifted), tf_factor(float(temp_c)), scaled)
+    if others:
+        msg += ". Instances of other library cells stay at 27 C: " + ", ".join("{} ({})".format(c, others[c]) for c in sorted(others))
     return inputs, new_libs, flat, msg, None
 
 

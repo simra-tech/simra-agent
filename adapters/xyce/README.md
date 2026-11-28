@@ -17,7 +17,10 @@ The xyce adapter runs Xyce and gives typed results. It has three operations:
 The inputs, measurements and outputs are in [adapter.json](adapter.json). The adapter needs Python 3.6 or later
 (standard library only) and Xyce 7.
 
-The adapter has no PDK facts. The model libraries come from the caller (input `libs`).
+The adapter has no PDK facts. The model libraries come from the caller (input `libs`). One exception:
+`temperature_method: "dtemp_tf"` has the file name of the IHP SG13G2 HBT corner library, the parameter `vbic_tf` and
+the temperature law of the HBT cards in the adapter. It checks the law in each card that it meets. These facts belong
+in a technology pack; the packs have no section for them yet.
 
 ## Guards
 
@@ -38,7 +41,7 @@ refuses or reports these cases:
 | an HB point exits with 0 but without the output | point status `missing`, never a value |
 | the HB output spectrum is two-sided | power from 2 &#124;X&#124;; tested against a closed form |
 | an MPI start failure | retried two times |
-| HB of an HBT circuit fails at a global −40 C or 125 C (DC point failed, or no HB Newton convergence) where 27 C converges | `temperature_method: "dtemp_tf"` (hb, hb_limits): a global 27 C, `dtemp` = T − 27 on every npn13G2 instance of the deck and its includes, `vbic_tf` of the cornerHBT.lib section scaled by ((T + 273) / 300)^0.7; other devices (MIM) stay at 27 C. A PA output stage: global fails at 4 of 4 cases, dtemp_tf converges at 4 of 4 |
+| HB of an HBT circuit fails at a global −40 C or 125 C (DC point failed, or no HB Newton convergence) where 27 C converges | `temperature_method: "dtemp_tf"` (hb, hb_limits): a global 27 C, `vbic_tf` of the cornerHBT.lib section scaled by ((T + 273) / 300)^0.7, and `dtemp` = T − 27 on every instance, in the deck and its includes, of a cell whose card takes tf from `vbic_tf` (the adapter reads the cells from the section: npn13G2, npn13G2l, npn13G2v and their `_5t` forms). The run is refused when no instance gets the shift, or when a card uses `vbic_tf` with another temperature law. Other devices (MIM) stay at 27 C; the info diagnostic counts the shifted instances per cell and names the other library cells. A PA output stage: global fails at 4 of 4 cases, dtemp_tf converges at 4 of 4. An npn13G2l stage at 0 C, 60 C and 85 C: dtemp_tf and global agree to 1e-5 dB (simulated, Xyce 7.10) |
 
 ## Cross-simulator device check
 

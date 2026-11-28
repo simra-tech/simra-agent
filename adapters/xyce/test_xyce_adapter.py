@@ -286,36 +286,81 @@ class HarmonicBalanceTest(unittest.TestCase):
         self.assertIn("'ports' is required", adapter.hb_inputs({"tones": [1e9]})[1])
 
 
+def hbt_library(d, cells=("npn13G2", "npn13G2l"), law="((temper+273)/300)**0.7"):
+    """A small HBT corner library in the form of the IHP SG13G2 Xyce kit (made here, no kit text): cornerHBT.lib with
+    the section hbt_typ, which sets vbic_tf and includes a model file with one subcircuit per cell. Each card takes tf
+    from vbic_tf and the global temperature. Returns the path of cornerHBT.lib."""
+    lib = os.path.join(d, "cornerHBT.lib")
+    with open(lib, "w") as fh:
+        fh.write(".LIB hbt_typ\n.param vbic_tf = 1.0\n.include sg13g2_hbt_mod.lib\n.ENDL hbt_typ\n")
+    with open(os.path.join(d, "sg13g2_hbt_mod.lib"), "w") as fh:
+        for cell in cells:
+            fh.write(".subckt {0} c b e bn\n.param Nx=1 dtemp=0\nQ{0} c b e bn {0}_vbic dtemp=dtemp\n.model {0}_vbic npn\n"
+                     "+ level = 12\n+ tf = '2.0E-13*vbic_tf*{1}'\n.ends {0}\n".format(cell, law))
+        fh.write(".subckt pnpMPA c b e\nQ1 c b e pnpMPA_mod\n.model pnpMPA_mod pnp\n+ tf = 1e-11\n.ends pnpMPA\n")
+    return lib
+
+
 class TemperatureMethodTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+
     def test_dtemp_tf(self):
-        d = tempfile.mkdtemp()
-        try:
-            lib = os.path.join(d, "cornerHBT.lib")
-            with open(lib, "w") as fh:
-                fh.write(".LIB hbt_typ\n.param vbic_tf = 1.0\n.include sg13g2_hbt_mod.lib\n.ENDL hbt_typ\n")
-            with open(os.path.join(d, "core.spice"), "w") as fh:
-                fh.write(".subckt core a b\nxq1 a b 0 0 npn13G2 Nx=2\nxq2 a b 0 0 npn13g2 Nx=8 m=1\nr1 a b 10\n.ends core\n")
-            circuit = ['.include "%s"' % os.path.join(d, "core.spice"), "xdut n1 n2 core"]
-            inputs, libs, flat, msg, err = adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ"), ("/x/cornerCAP.lib", "cap_typ")], circuit, d)
-            self.assertIsNone(err)
-            self.assertEqual(inputs["temp_c"], 27)
-            self.assertIsNone(libs[0][1])
-            self.assertEqual(libs[1], ("/x/cornerCAP.lib", "cap_typ"))
-            text = open(libs[0][0]).read()
-            k = ((125 + 273.0) / 300.0) ** 0.7
-            self.assertIn("{1.0*%.6f}" % k, text)
-            self.assertIn('.include "%s"' % os.path.join(d, "sg13g2_hbt_mod.lib"), text)
-            self.assertIn("xq1 a b 0 0 npn13G2 Nx=2 dtemp=98", flat)
-            self.assertIn("xq2 a b 0 0 npn13g2 Nx=8 m=1 dtemp=98", flat)
-            self.assertIn("r1 a b 10", flat)
-            self.assertIn("on 2 npn13G2 instances", msg)
-            # unchanged at 27 C; an instance with its own dtemp is an error
-            self.assertEqual(adapter.apply_dtemp_tf({"temp_c": 27}, [(lib, "hbt_typ")], circuit, d)[2], circuit)
-            bad = ["xq9 a b 0 0 npn13G2 dtemp=3"]
-            self.assertIn("already sets dtemp", adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ")], bad, d)[4])
-            self.assertIn("needs the HBT corner library", adapter.apply_dtemp_tf({"temp_c": 125}, [], circuit, d)[4])
-        finally:
-            shutil.rmtree(d)
+        d = self.d
+        lib = hbt_library(d)
+        with open(os.path.join(d, "core.spice"), "w") as fh:
+            fh.write(".subckt core a b\nxq1 a b 0 0 npn13G2 Nx=2\nxq2 a b 0 0 npn13g2 Nx=8 m=1\nr1 a b 10\n.ends core\n")
+        circuit = ['.include "%s"' % os.path.join(d, "core.spice"), "xdut n1 n2 core"]
+        inputs, libs, flat, msg, err = adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ"), ("/x/cornerCAP.lib", "cap_typ")], circuit, d)
+        self.assertIsNone(err)
+        self.assertEqual(inputs["temp_c"], 27)
+        self.assertIsNone(libs[0][1])
+        self.assertEqual(libs[1], ("/x/cornerCAP.lib", "cap_typ"))
+        text = open(libs[0][0]).read()
+        k = ((125 + 273.0) / 300.0) ** 0.7
+        self.assertIn("{1.0*%.6f}" % k, text)
+        self.assertIn('.include "%s"' % os.path.join(d, "sg13g2_hbt_mod.lib"), text)
+        self.assertIn("xq1 a b 0 0 npn13G2 Nx=2 dtemp=98", flat)
+        self.assertIn("xq2 a b 0 0 npn13g2 Nx=8 m=1 dtemp=98", flat)
+        self.assertIn("r1 a b 10", flat)
+        self.assertIn("dtemp=98 on 2 HBT instances (npn13g2: 2)", msg)
+        # unchanged at 27 C; an instance with its own dtemp is an error
+        self.assertEqual(adapter.apply_dtemp_tf({"temp_c": 27}, [(lib, "hbt_typ")], circuit, d)[2], circuit)
+        bad = ["xq9 a b 0 0 npn13G2 dtemp=3"]
+        self.assertIn("already sets dtemp", adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ")], bad, d)[4])
+        self.assertIn("needs the HBT corner library", adapter.apply_dtemp_tf({"temp_c": 125}, [], circuit, d)[4])
+
+    def test_dtemp_tf_reaches_every_cell_that_takes_tf_from_vbic_tf(self):
+        # The scaled vbic_tf acts on every card of the section that uses it. An instance of such a cell without dtemp
+        # would have the transit time of 125 C at a junction temperature of 27 C: neither a hot nor a nominal device.
+        lib = hbt_library(self.d)
+        self.assertEqual(adapter.tf_cells(lib), {"npn13g2": True, "npn13g2l": True})
+        circuit = ["x1 c b 0 0 npn13G2l Nx=4 ; the long device", "x2 c b 0 0", "+ npn13G2 Nx=2", "+ m=1", "xc c 0 cap_cmim w=5u l=5u",
+                   "q9 c b 0 pnpMPA_mod"]
+        _, _, flat, msg, err = adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ")], circuit, self.d)
+        self.assertIsNone(err)
+        self.assertEqual(flat, ["x1 c b 0 0 npn13G2l Nx=4 dtemp=98 ; the long device", "x2 c b 0 0", "+ npn13G2 Nx=2", "+ m=1 dtemp=98",
+                                "xc c 0 cap_cmim w=5u l=5u", "q9 c b 0 pnpMPA_mod"])
+        self.assertIn("dtemp=98 on 2 HBT instances (npn13g2: 1, npn13g2l: 1)", msg)
+        self.assertIn("stay at 27 C: cap_cmim (1)", msg)
+
+    def test_dtemp_tf_on_no_device_is_an_error(self):
+        lib = hbt_library(self.d)
+        # No instance of a cell of the section: the temperature would apply to no device.
+        for circuit in (["r1 a b 10", "xc a 0 cap_cmim w=5u l=5u"], ["q1 c b 0 npn13G2_vbic"], ["x1 c b e pnpMPA"]):
+            err = adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ")], circuit, self.d)[4]
+            self.assertIn("applies to no device", err)
+            self.assertIn("npn13g2, npn13g2l", err)
+        # A card that uses vbic_tf with another temperature law: the factor of the method is not valid for it.
+        other = os.path.join(self.d, "other")
+        os.makedirs(other)
+        lib = hbt_library(other, law="((temper+273)/300)**1.2")
+        err = adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ")], ["x1 c b 0 0 npn13G2 Nx=4"], other)[4]
+        self.assertIn("does not scale tf by ((temper+273)/300)**0.7", err)
+        # Control: the same circuit with the law of the method is accepted.
+        lib = hbt_library(self.d)
+        self.assertIsNone(adapter.apply_dtemp_tf({"temp_c": 125}, [(lib, "hbt_typ")], ["x1 c b 0 0 npn13G2 Nx=4"], self.d)[4])
 
 
 if __name__ == "__main__":
