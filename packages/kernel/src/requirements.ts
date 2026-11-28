@@ -83,6 +83,7 @@ export interface ConnectionsGate {
  * params and temperature, or for an hb experiment the xyce operation hb_limits with all its inputs (cycle means and
  * peak voltages under the drive). The limits come from the technology pack (each with its PDK source, or an assumption) and extra_limits.
  * tran gives a transient per experiment for the peak values. A run without a result makes its gate row not run.
+ * A gate without an experiment is an error of the file (validateRequirements): it would give no row.
  */
 export interface LimitsGate {
 	experiments?: string[];
@@ -321,6 +322,16 @@ const DESIGN_MIGRATION =
 	"with the inputs of the design section, and without limits.area_um2 and limits.gate_area_um2), and add requirements " +
 	"without conditions on its measurements design_errors (<= 0) and area_um2";
 
+/**
+ * The experiments of the operating-limit gate when gates.limits.experiments does not list them: every ngspice simulate
+ * and xyce hb experiment that a requirement cites.
+ */
+function defaultLimitExperiments(file: RequirementsFile): string[] {
+	const experiments = file.experiments ?? {};
+	const names = (Array.isArray(file.requirements) ? file.requirements : []).map((r) => r?.experiment).filter((e) => typeof e === "string");
+	return [...new Set(names)].filter((e) => (experiments[e]?.adapter === "ngspice" && experiments[e]?.operation === "simulate") || (experiments[e]?.adapter === "xyce" && experiments[e]?.operation === "hb"));
+}
+
 /** Every problem in the file, so that the author can fix them all at once. An empty list means valid. */
 export function validateRequirements(file: RequirementsFile): string[] {
 	const errors: string[] = [];
@@ -421,7 +432,13 @@ export function validateRequirements(file: RequirementsFile): string[] {
 	if (lg !== undefined) {
 		if (!lg || typeof lg !== "object") errors.push("gates.limits: must be an object");
 		else {
-			for (const e of lg.experiments ?? []) if (!experiments[e]) errors.push(`gates.limits: experiment "${e}" is not defined`);
+			// A gate without an experiment would give no row, and the check could pass without it.
+			if (lg.experiments !== undefined && !(Array.isArray(lg.experiments) && lg.experiments.length && lg.experiments.every((x) => typeof x === "string" && x))) {
+				errors.push("gates.limits: experiments must list the experiments of the gate (or leave the field out: every ngspice simulate and xyce hb experiment that a requirement cites)");
+			} else if (lg.experiments === undefined && !defaultLimitExperiments(file).length) {
+				errors.push("gates.limits: no requirement cites an ngspice simulate or a xyce hb experiment, so the gate has no experiment and would give no row. Name the experiments of the gate in gates.limits.experiments, or remove the gate.");
+			}
+			for (const e of Array.isArray(lg.experiments) ? lg.experiments : []) if (typeof e === "string" && e && !experiments[e]) errors.push(`gates.limits: experiment "${e}" is not defined`);
 			for (const [e, t] of Object.entries(lg.tran ?? {})) {
 				if (!experiments[e]) errors.push(`gates.limits.tran: experiment "${e}" is not defined`);
 				if (!(t && isNumber(t.step_s) && isNumber(t.stop_s) && t.step_s > 0 && t.step_s < t.stop_s && (t.start_s === undefined || (isNumber(t.start_s) && t.start_s >= 0 && t.start_s < t.stop_s)))) {
@@ -836,18 +853,19 @@ interface LimitRow {
 }
 
 /**
- * The rows of the operating-limit gate: for each device_limits run (one per experiment and condition), one row per
- * limit that applies (the worst device). A run without its limits table gives one row that is not run, so the check
- * cannot pass.
+ * The rows of the operating-limit gate: for each planned device_limits run (one per experiment and condition), one row
+ * per limit that applies (the worst device). A run without its limits table gives one row that is not run, so the
+ * check cannot pass. A planned run that did not start (result null: the check was cancelled before it) gives such a
+ * row too: a gate of the file is never left out of the verdict.
  */
-export function limitsGateRows(runs: { experiment: string; condition: string | null; id: string; result: ResultRecord }[], root: string): VerdictRow[] {
+export function limitsGateRows(runs: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null }[], root: string): VerdictRow[] {
 	const out: VerdictRow[] = [];
 	const order = [...runs].sort((a, b) => (a.experiment + (a.condition ?? "")).localeCompare(b.experiment + (b.condition ?? "")));
 	for (const run of order) {
 		const base = { condition: run.condition, unit: "V", margin: null, margin_rel: null, experiment: run.id, at: null, gate: { name: "limits", stage: run.experiment, covered_by: [] as string[] } };
-		const file = run.result.outputs.find((f) => f.role === "device_limits");
+		const file = run.result?.outputs.find((f) => f.role === "device_limits");
 		let table: { limits: LimitRow[] } | null = null;
-		let why = run.result.status !== "completed" ? `experiment ${run.id} ended with status ${run.result.status}` : !file ? `experiment ${run.id} has no limits table` : null;
+		let why = !run.result ? "the check was cancelled before this experiment" : run.result.status !== "completed" ? `experiment ${run.id} ended with status ${run.result.status}` : !file ? `experiment ${run.id} has no limits table` : null;
 		if (!why && file) {
 			try {
 				const path = resolve(root, file.path);
@@ -1232,7 +1250,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	// The operating-limit gate: one device_limits run per (experiment, condition) pair of the gate.
 	const lg = file.gates?.limits;
 	const isHb = (e: string) => file.experiments[e]?.adapter === "xyce" && file.experiments[e]?.operation === "hb";
-	const gateExperiments = lg ? (lg.experiments ?? [...new Set(file.requirements.map((r) => r.experiment))].filter((e) => (file.experiments[e]?.adapter === "ngspice" && file.experiments[e]?.operation === "simulate") || isHb(e))) : [];
+	const gateExperiments = lg ? (lg.experiments ?? defaultLimitExperiments(file)) : [];
 	// An experiment of the gate runs at the conditions of its rows. An experiment that no selected row cites (for
 	// example a DC bench for the gate only) runs at every condition of the check; before, it gave no gate row at all.
 	// A row without a condition (for example an EM row) adds no condition: the DC point of a corner bench needs one.
@@ -1259,7 +1277,9 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 
 	const id = newExperimentId();
 	const runs = new Map<string, { id: string; result: ResultRecord }>();
-	const limitRuns: { experiment: string; condition: string | null; id: string; result: ResultRecord }[] = [];
+	// One entry per planned run of the operating-limit gate. An entry without a result (the check was cancelled before
+	// the run) still gives its gate row, as not run.
+	const limitRuns: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null }[] = limitPairs.map((p) => ({ ...p, id: null, result: null }));
 	const list = [...pairs, ...reportedPairs];
 	const done: (VerdictRecord["experiments"][number] | null)[] = list.map(() => null);
 	const jobs = list.map(([pair, { experiment, condition }], i) => async () => {
@@ -1279,7 +1299,8 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		const diagnostics = outcome.result.diagnostics.filter((d) => d.severity !== "info");
 		done[i] = { id: outcome.id, experiment, condition, status: outcome.result.status, diagnostics };
 	});
-	for (const { experiment, condition } of limitPairs) {
+	for (const planned of limitRuns) {
+		const { experiment, condition } = planned;
 		jobs.push(async () => {
 			const all = experimentInputs(file, experiment, condition);
 			// An xyce hb experiment: the operation hb_limits runs the same harmonic balance (all its inputs) and checks the
@@ -1303,7 +1324,8 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 				decisions: cited.get(experiment),
 				signal: opts.signal,
 			});
-			limitRuns.push({ experiment, condition, id: outcome.id, result: outcome.result });
+			planned.id = outcome.id;
+			planned.result = outcome.result;
 			const diagnostics = outcome.result.diagnostics.filter((d) => d.severity !== "info");
 			done.push({ id: outcome.id, experiment: `gate limits ${experiment}`, condition, status: outcome.result.status, diagnostics });
 		});

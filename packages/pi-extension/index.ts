@@ -1391,6 +1391,8 @@ export default function (pi: ExtensionAPI) {
 			"  {step_s, stop_s, start_s}} for the peak), extra_limits ([{id, class, quantity, op, limit, source or assumption}])}.",
 			"  The check runs the operation device_limits of the adapter at each experiment and condition: the operating limits of each",
 			"  device from the technology pack (HBT VCE, VCB, VEB, IC per emitter; MOS VDS, VGS) with their PDK source.",
+			"  A gate without an experiment (no requirement cites an ngspice simulate or a xyce hb experiment, and experiments is not",
+			"  given) is an error of the file. A run of the gate that did not start gives a row that is not run.",
 			"- gates.stability (optional): {stages, conditions, band_hz (default [1e9, 300e9])}. Each stage needs a mu requirement",
 			"  (op >=, limit >= 1, stage set) whose band contains band_hz at each condition; else its gate row is not run and the",
 			"  check cannot pass.",

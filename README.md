@@ -1438,6 +1438,9 @@ condition of its rows, with the same deck, libs, params and temperature:
 1. The experiments are every ngspice `simulate` experiment that a requirement cites, unless `experiments` lists them.
    An experiment of the list that no selected row cites (for example a DC bench for the gate only) runs at every
    condition of the check. A row without a condition (for example an EM row) adds no condition to the gate.
+   A gate without an experiment is an error of the file: `gates.limits` without `experiments` in a file where no
+   requirement cites an ngspice `simulate` or a xyce `hb` experiment, or an empty `experiments` list. Such a gate would
+   give no row. Name the experiments of the gate in `experiments`, or remove the gate.
 2. The limits come from the technology pack (`ngspice.limits.<pdk>`), each with its PDK source. For IHP SG13G2:
    V<sub>CE</sub> ≤ 1.6 V (npn13G2, npn13G2l) and ≤ 2.2 V (npn13G2v), V<sub>CB</sub> ≤ 3.8 V, V<sub>EB</sub> ≤ 1.0 V,
    V<sub>BE</sub> ≤ 1.6 V, I<sub>C</sub> per emitter ≤ 3.5 mA / 3.0 mA / 0.5 mA, MOS |V<sub>DS</sub>| and
@@ -1465,7 +1468,8 @@ condition of its rows, with the same deck, libs, params and temperature:
    currents include the junction charging currents (registry `xyce-sg13g2-hb-terminal-currents`); their cycle means
    are exact.
 6. One row per limit and per experiment and condition takes the worst device and names it. A run without its limits
-   table gives a row that is `not_run`, so the check cannot pass.
+   table gives a row that is `not_run`, so the check cannot pass. The check plans the runs of the gate before it
+   starts. A planned run that did not start, because the check was cancelled, gives a `not_run` row too.
 
 ### Netlist gate
 
