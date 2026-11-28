@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpat
 import { hostname } from "node:os";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { ackDecisionInbox, type DecisionMarker, INBOX_SCHEMA, readDecisionInbox, writeDecisionMarker } from "./inbox.ts";
-import { experimentDir, experimentsDir, type ExperimentRecord, newExperimentId, readJson, type ResultRecord, writeJsonAtomic } from "./records.ts";
+import { compareRecordTime, experimentDir, experimentsDir, type ExperimentRecord, newExperimentId, readJson, type ResultRecord, writeJsonAtomic } from "./records.ts";
 import type { VerdictRecord } from "./requirements.ts";
 
 // The directory of the checks (requirements.ts checksDir). It is repeated here: requirements.ts imports the runner,
@@ -378,7 +378,8 @@ export function listVerdicts(root: string): VerdictRecord[] {
 			if (v && Array.isArray(v.rows)) out.push(v);
 		} catch {}
 	}
-	return out;
+	// Two ids of the same second sort by their random part: the time of the record decides.
+	return out.sort(compareRecordTime);
 }
 
 /** true when the path is the reference, or a file under the reference (a directory). Both are relative to the design root. */

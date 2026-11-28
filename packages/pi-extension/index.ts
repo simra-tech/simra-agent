@@ -63,6 +63,7 @@ import {
 	queryTable,
 	readLog,
 	latestVerdict,
+	listChecks,
 	loadRequirements,
 	sha256File,
 	formatDiagnostic,
@@ -359,19 +360,8 @@ export function endGuardItems(cwd: string, deliverables: string[]): string[] {
 	const root = findRoot(cwd) ?? cwd;
 	const reqPath = join(root, "requirements.json");
 	if (!existsSync(reqPath)) return items;
-	const checks = join(root, "simra", "checks");
-	const verdicts = (existsSync(checks) ? readdirSync(checks) : [])
-		.map((id) => join(checks, id, "verdict.json"))
-		.filter((p) => existsSync(p))
-		.map((p) => {
-			try {
-				return JSON.parse(readFileSync(p, "utf8")) as { id: string; created_at: string; experiments?: { experiment: string; condition: string | null; status: string }[] };
-			} catch {
-				return null;
-			}
-		})
-		.filter((v): v is NonNullable<typeof v> => v !== null && Number.isFinite(Date.parse(v.created_at)))
-		.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+	// The last check is the check that started last (kernel listChecks), as for query_results and assumption_rows.
+	const verdicts = listChecks(root).flatMap((c) => (c.verdict && Number.isFinite(Date.parse(c.verdict.created_at)) ? [c.verdict] : []));
 	const last = verdicts.at(-1);
 	if (!last) {
 		items.push("No check_requirements run is recorded for requirements.json.");
@@ -1329,6 +1319,7 @@ export default function (pi: ExtensionAPI) {
 			"experiment, newest first; the condition is the condition of its check, else the temperature and params of the inputs.",
 			"source \"checks\": one row per verdict row of a check (default the newest; check gives an id), with the limit, the",
 			"margin, the sweep point or seed, and the reason. A filter on check or requirement selects checks.",
+			"The newest check is the check that started last; of two checks of one second, the one whose verdict was written last.",
 			"Filters: experiment (an id prefix or a text in the purpose; for checks the experiment name), condition (exact),",
 			"measurement and requirement (a text, or /regex/), status, operation (for example monte_carlo or device_limits).",
 		].join("\n"),

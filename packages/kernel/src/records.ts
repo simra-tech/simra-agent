@@ -132,6 +132,28 @@ export function newExperimentId(now = new Date()): string {
 	return `${stamp}-${randomBytes(3).toString("hex")}`;
 }
 
+/** The second in an id (yyyymmdd-hhmmss-xxxxxx, UTC) as a time in ms, or NaN for another id. */
+export function idTime(id: string): number {
+	const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(id);
+	return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : Number.NaN;
+}
+
+/**
+ * The order of two records whose id starts with the second of their start (a check, an experiment, a decision),
+ * oldest first: by that second, then by the recorded time (created_at), then by the id. The random end of an id does
+ * not order two records of one second. A record without a readable time is the last of its second: it is never
+ * placed before a record that it could follow.
+ */
+export function compareRecordTime(a: { id: string; created_at?: unknown }, b: { id: string; created_at?: unknown }): number {
+	const written = (x: { created_at?: unknown }) => (typeof x.created_at === "string" ? Date.parse(x.created_at) : Number.NaN);
+	const started = (x: { id: string; created_at?: unknown }) => {
+		const t = idTime(x.id);
+		return Number.isNaN(t) ? written(x) : t;
+	};
+	const order = (x: number, y: number) => (Number.isNaN(x) ? (Number.isNaN(y) ? 0 : 1) : Number.isNaN(y) ? -1 : x - y);
+	return order(started(a), started(b)) || order(written(a), written(b)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /** Write JSON through a temporary file, so a reader never sees a half-written record. */
 export function writeJsonAtomic(path: string, value: unknown): void {
 	const tmp = `${path}.tmp-${process.pid}`;

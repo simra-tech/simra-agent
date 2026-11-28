@@ -23,6 +23,7 @@ import { designTechnologyDirs, findPack } from "./packs.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import {
+	compareRecordTime,
 	type Diagnostic,
 	type ExecutionStatus,
 	type ExperimentRecord,
@@ -1113,12 +1114,38 @@ export function assumptionUses(file: RequirementsFile, id?: string): AssumptionU
 	});
 }
 
-/** The newest verdict of the design root (by its id, which starts with the time), or null. */
-export function latestVerdict(root: string): VerdictRecord | null {
+/**
+ * The checks of the design root, oldest first: by the second of their start (the id), then by the time of the verdict
+ * (created_at), then by the id (records.ts compareRecordTime). verdict is null for a verdict.json that cannot be read;
+ * such a check is the last of its second.
+ */
+export function listChecks(root: string): { id: string; verdict: VerdictRecord | null }[] {
 	const dir = checksDir(root);
-	if (!existsSync(dir)) return null;
-	const ids = readdirSync(dir).filter((d) => existsSync(join(dir, d, "verdict.json"))).sort();
-	return ids.length ? readJson<VerdictRecord>(join(dir, ids[ids.length - 1], "verdict.json")) : null;
+	if (!existsSync(dir)) return [];
+	const out: { id: string; verdict: VerdictRecord | null; created_at?: unknown }[] = [];
+	for (const id of readdirSync(dir)) {
+		const path = join(dir, id, "verdict.json");
+		if (!existsSync(path)) continue;
+		let verdict: VerdictRecord | null = null;
+		try {
+			const v = readJson<VerdictRecord>(path);
+			if (v && typeof v === "object" && !Array.isArray(v)) verdict = v;
+		} catch {}
+		out.push({ id, verdict, created_at: verdict?.created_at });
+	}
+	return out.sort(compareRecordTime).map(({ id, verdict }) => ({ id, verdict }));
+}
+
+/**
+ * The newest verdict of the design root, or null: the check that started last (see listChecks). Two checks of one
+ * second are ordered by the time of their verdict, not by the random end of their id. It throws when the newest
+ * verdict.json cannot be read: an older check is not given in its place.
+ */
+export function latestVerdict(root: string): VerdictRecord | null {
+	const last = listChecks(root).at(-1);
+	if (!last) return null;
+	if (!last.verdict) throw new Error(`the newest check ${last.id} cannot be read (${relative(root, join(checksDir(root), last.id, "verdict.json"))}). An older check is not given in its place.`);
+	return last.verdict;
 }
 
 export function loadRequirements(root: string, file = REQUIREMENTS_FILE): { path: string; file: RequirementsFile } {

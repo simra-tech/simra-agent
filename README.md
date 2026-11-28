@@ -1559,6 +1559,12 @@ elements include a 150 µm base-bias line: the cause that the agent found by han
 measurements of the experiments (newest first; filters `--experiment`, `--condition`, `--measurement` (text or
 `/regex/`), `--operation`, `--status`), or the rows of a check (`--source checks`, `--check <id>`, `--requirement`).
 
+Without `--check`, or with `--check latest`, the query reads the newest check. The newest check is the check that
+started last. The id of a check starts with the second of its start. Two checks of one second are ordered by the time
+of their verdict (`created_at` of `verdict.json`), not by the random end of the id. `npx simra assumptions`, the pi
+tool `assumption_rows`, the end guard and `answerConsistency` use the same order. When the `verdict.json` of the
+newest check cannot be read, the command names the file and gives no older check in its place.
+
 ### Assumptions
 
 A row can depend on a stated assumption, for example a system level that no block measures. Define it once and

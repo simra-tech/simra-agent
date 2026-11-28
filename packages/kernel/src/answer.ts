@@ -13,9 +13,10 @@
 //    in the check needs a value in the answer.
 // 6. meets_spec of the answer equals "every row of that check passes".
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { VerdictRecord } from "./requirements.ts";
+import { idTime } from "./records.ts";
+import { listChecks, type VerdictRecord } from "./requirements.ts";
 import { sha256File } from "./runner.ts";
 
 export interface AnswerConsistency {
@@ -26,26 +27,9 @@ export interface AnswerConsistency {
 	design_sha256: string | null;
 }
 
+/** The readable verdicts of the design root, oldest first (requirements.ts listChecks). A verdict that cannot be read is not a check of record. */
 function verdicts(root: string): VerdictRecord[] {
-	const dir = join(root, "simra", "checks");
-	if (!existsSync(dir)) return [];
-	const out: VerdictRecord[] = [];
-	for (const id of readdirSync(dir).sort()) {
-		const p = join(dir, id, "verdict.json");
-		if (!existsSync(p)) continue;
-		try {
-			out.push(JSON.parse(readFileSync(p, "utf8")) as VerdictRecord);
-		} catch {
-			// a verdict that is being written: not a check of record
-		}
-	}
-	return out;
-}
-
-/** The start time of a check from its id (yyyymmdd-hhmmss-xxxxxx, UTC), or NaN. */
-function checkStart(id: string): number {
-	const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(id);
-	return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : Number.NaN;
+	return listChecks(root).flatMap((c) => (c.verdict ? [c.verdict] : []));
 }
 
 const fmt = (x: unknown) => (typeof x === "number" ? Number(x.toPrecision(6)).toString() : String(x));
@@ -74,7 +58,7 @@ export function answerConsistency(root: string, answerFile: string, designFile: 
 	const designTime = statSync(dp).mtimeMs;
 	if (statSync(ap).mtimeMs < designTime) items.push(`${answerFile} is older than ${designFile}: the design changed after the answer was written.`);
 	const all = verdicts(root);
-	const ofDesign = all.filter((v) => (v.design_file ? v.design_file.path === designFile && v.design_file.sha256 === sha : checkStart(v.id) >= designTime - 1000));
+	const ofDesign = all.filter((v) => (v.design_file ? v.design_file.path === designFile && v.design_file.sha256 === sha : idTime(v.id) >= designTime - 1000));
 	const check = ofDesign.at(-1);
 	if (!check) {
 		items.push(`No check of the final ${designFile} is recorded${all.length ? ` (the last check, ${all.at(-1)!.id}, was of another version of the file)` : ""}.`);

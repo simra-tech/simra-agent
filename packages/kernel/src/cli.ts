@@ -39,7 +39,7 @@
 //                             --parallel <n> (experiments at the same time, default 4)
 //   simra assumptions [<id>] [--file <path>]
 //                             list each assumption of requirements.json (or the one given), the requirements that depend
-//                             on it, and the rows of the newest check that depend on it
+//                             on it, and the rows of the newest check that depend on it (the check that started last)
 //   simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json]
 //                             device-class probe: one small deck per device class of the technology pack in ngspice and
 //                             in Xyce (two jobs); print the table class x simulator (simulates, parses, fails, not run)
