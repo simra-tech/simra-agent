@@ -21,13 +21,14 @@ import { citeDecisions } from "./decisions.ts";
 import { type Analysis, checkNetlist, fitBandFindings, fittedModels, type InstanceParamClass, type NetlistRules } from "./netlist.ts";
 import { designTechnologyDirs, findPack } from "./packs.ts";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
 import {
 	compareRecordTime,
 	type Diagnostic,
 	type ExecutionStatus,
 	type ExperimentRecord,
+	type FileHash,
 	type Measurement,
 	newExperimentId,
 	readJson,
@@ -575,6 +576,68 @@ export function sameAsOtherCondition(file: RequirementsFile, r: Requirement, c: 
 	return null;
 }
 
+/** The run of an experiment of a check at a condition, or null when the check has none. */
+export type CornerRunOf = (experiment: string, condition: string) => { id: string; result: ResultRecord } | null;
+
+/** A path as the file system names it (links followed), or the path itself when it is not there. */
+function realPath(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+}
+
+/**
+ * The inputs of a run with each file name replaced by what the run read there, and the files that were found. A text
+ * that names an input file of the run (result.json input_files) becomes the sha256 of that file; a text that names a
+ * directory becomes the hashes of the input files under it. So "typ.rpt", "./typ.rpt", a link to it and a copy of it
+ * are the same input. A text that names a file that the run did not record becomes its path with the links followed.
+ */
+function inputsAsRead(value: unknown, read: Map<string, FileHash>, root: string, found: Map<string, FileHash>): unknown {
+	if (Array.isArray(value)) return value.map((v) => inputsAsRead(v, read, root, found));
+	if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, inputsAsRead(v, read, root, found)]));
+	if (typeof value !== "string" || !value) return value;
+	const path = realPath(resolve(root, value));
+	const file = read.get(path);
+	if (file) {
+		found.set(path, file);
+		return `sha256:${file.sha256}`;
+	}
+	const under = [...read].filter(([p]) => p.startsWith(`${path}${sep}`)).sort(([a], [b]) => (a < b ? -1 : 1));
+	if (under.length) {
+		for (const [p, f] of under) found.set(p, f);
+		return `files:${stable(under.map(([p, f]) => [relative(path, p), f.sha256]))}`;
+	}
+	return existsSync(path) ? `path:${path}` : value;
+}
+
+/**
+ * Another condition of the requirement whose run in this check read the same measurement from the same input as the
+ * run at the condition c, with the files that both runs read, or null. Two names of one file, or two files with the
+ * same content, are one input: a row at c is then not a result at c. One file with a measurement per corner
+ * ("{condition}" in the measurement name) is not such a case: the measurement names differ.
+ */
+export function sameEvidenceAsOtherCondition(file: RequirementsFile, r: Requirement, c: string, runOf: CornerRunOf, root: string): { condition: string; run: string; files: FileHash[] } | null {
+	if (!file.experiments?.[r.experiment] || !file.conditions?.[c]) return null;
+	const signature = (x: string): { text: string; id: string; files: FileHash[] } | null => {
+		const run = runOf(r.experiment, x);
+		if (!run || run.result.status !== "completed") return null;
+		const read = new Map((run.result.input_files?.files ?? []).map((f) => [realPath(resolve(root, f.path)), f]));
+		const found = new Map<string, FileHash>();
+		const inputs = inputsAsRead(experimentInputs(file, r.experiment, x), read, root, found);
+		return { text: stable([inputs, atCondition(rowMeasurement(r), x)]), id: run.id, files: [...found.values()] };
+	};
+	const mine = signature(c);
+	if (!mine) return null;
+	for (const other of [...(r.conditions ?? []), ...(r.reported?.conditions ?? [])]) {
+		if (other === c || typeof other !== "string" || !file.conditions[other]) continue;
+		const theirs = signature(other);
+		if (theirs && theirs.text === mine.text) return { condition: other, run: theirs.id, files: mine.files };
+	}
+	return null;
+}
+
 function limitFor(r: Requirement, condition: string | null): Limit | undefined {
 	if (isNumber(r.limit) || Array.isArray(r.limit)) return r.limit;
 	return condition === null ? undefined : (r.limit as Record<string, Limit> | undefined)?.[condition];
@@ -1075,8 +1138,10 @@ export function stabilityGateRows(file: RequirementsFile, rows: VerdictRow[]): V
  * value and the status of the row of its requirement at that corner when that row is a pass or a fail. In every other
  * case the gate row is not run, with the reason: the requirement has no row at the corner, the corner is only
  * reported, the check did not select the row, or the row has no value. So the check cannot pass on the other corners.
+ * With evidence (the runs of the check), a row whose run read the same measurement from the same input files as the
+ * run of another condition is not run either (sameEvidenceAsOtherCondition).
  */
-export function cornersGateRows(file: RequirementsFile, rows: VerdictRow[]): VerdictRow[] {
+export function cornersGateRows(file: RequirementsFile, rows: VerdictRow[], evidence?: { root: string; runOf: CornerRunOf }): VerdictRow[] {
 	const gate = file.gates?.corners;
 	if (!gate) return [];
 	const covered = gate.requirements ? file.requirements.filter((r) => gate.requirements?.includes(r.id)) : file.requirements.filter((r) => r.conditions !== undefined);
@@ -1088,6 +1153,7 @@ export function cornersGateRows(file: RequirementsFile, rows: VerdictRow[]): Ver
 			// The limit of this corner. A file without a limit for the corner gives none: the limit of another corner is not shown.
 			const limit = limitFor(r, c) ?? null;
 			const same = row ? sameAsOtherCondition(file, r, c) : null;
+			const copy = row && same === null && evidence ? sameEvidenceAsOtherCondition(file, r, c, evidence.runOf, evidence.root) : null;
 			const base: VerdictRow = {
 				requirement: `gate corners ${r.id}`,
 				condition: c,
@@ -1106,6 +1172,9 @@ export function cornersGateRows(file: RequirementsFile, rows: VerdictRow[]): Ver
 			};
 			if (row && same !== null) {
 				out.push({ ...base, reason: `no result at the required corner ${c}: the row reads the same measurement with the same inputs as the corner ${same}. It is not a result at ${c}.` });
+			} else if (row && copy) {
+				const files = copy.files.slice(0, 3).map((f) => `${f.path} sha256:${f.sha256.slice(0, 12)}`).join(", ");
+				out.push({ ...base, reason: `no result at the required corner ${c}: its run read the same measurement ${base.measurement} from the same input as the run of the corner ${copy.condition} (experiment ${copy.run})${files ? `: ${files}${copy.files.length > 3 ? `, and ${copy.files.length - 3} more` : ""}` : ""}. Two names of one file, or two files with the same content, are one result. It is not a result at ${c}. For a report with several corners, put {condition} in the measurement name.` });
 			} else if (row && (row.status === "pass" || row.status === "fail")) {
 				out.push({ ...base, value: row.value, margin: row.margin, margin_rel: row.margin_rel, status: row.status, at: row.at, reason: `from requirement ${r.id}${row.reason ? `: ${row.reason}` : ""}` });
 			} else if (row) {
@@ -1396,7 +1465,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		}
 	}
 	rows.push(...stabilityGateRows(file, rows));
-	rows.push(...cornersGateRows(file, rows));
+	rows.push(...cornersGateRows(file, rows, { root, runOf: (experiment, condition) => runs.get(key(experiment, condition)) ?? null }));
 	rows.push(...connectionGateRows(file, root));
 	rows.push(...limitsGateRows(limitRuns, root));
 	rows.push(...netlistGateRows(file, root));

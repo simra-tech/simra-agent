@@ -1403,6 +1403,8 @@ export default function (pi: ExtensionAPI) {
 			"  with the condition name (librelane read: \"setup_ws_ns@{condition}\").",
 			"  Two conditions of a requirement that give the same inputs and read the same measurement are an error: put",
 			"  \"{condition}\" in the measurement name, or give each condition its inputs.",
+			"  Two conditions whose runs read the same measurement from the same file (two names of the file, a link, a copy) give",
+			"  gate rows that are not run: one report is one result. One report with a measurement per corner covers its corners.",
 			"- gates.netlist (optional): {file, subckt, pins, devices, given, wiring, couplings, fitted, em_passives_min, allow_params,",
 			"  technology}: one row with the rule errors of the design file (the instance parameters of each PDK device come from the",
 			"  technology pack; a parameter that changes the device physics, for example selft or dtemp, is an error unless",

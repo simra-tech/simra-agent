@@ -1380,13 +1380,18 @@ A gate row takes the value and the status of the row of its requirement at that 
 - the row reads the same measurement with the same inputs as another condition of the requirement. Such a row is not a
   result at its corner: nothing in the file ties it to the corner. The check of the file reports this as an error
   before a run starts.
+- the run of the row read the same measurement from the same input files as the run of another condition of the
+  requirement. The gate compares what the runs read (`input_files` of `result.json`), not the text of the inputs: two
+  names of one file (`typ.rpt` and `./typ.rpt`), a link to the file and a copy of the file are one input. The reason
+  names the other corner, its experiment and the file with its hash. Two files with the same content are one result.
 
 So a required corner is never left out of the verdict, and the pass at the typical corner never covers it: the check
 is `incomplete`, not `pass`.
 
 An experiment can give one measurement per corner in one result. The `read` operation of the librelane adapter gives
 `setup_ws_ns@<corner>` and `hold_ws_ns@<corner>`. Write `"measurement": "setup_ws_ns@{condition}"`: `{condition}` is
-replaced with the condition name. Without `{condition}` in the name (and without inputs of their own), all corners
+replaced with the condition name. So one report that has several corners covers its corners: the rows read the same
+file and different measurements. Without `{condition}` in the name (and without inputs of their own), all corners
 would read one value, and the file is refused. A corner that the flow did not analyse has no measurement, so its gate
 row is `not_run`. The gate row shows the limit of its corner; when the file gives no limit for the corner, it shows
 "not given for this corner". `examples/acc-sg13g2/requirements.json` is such a file for a public block, with its result in the README
