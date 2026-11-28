@@ -1,0 +1,10 @@
+{
+  "schema": "simra.status/0",
+  "experiment": "20261128-225359-6165a2",
+  "host": "4b7ebf93f735",
+  "finished_at": "2026-11-28T22:53:59.725Z",
+  "status": "completed",
+  "detached": false,
+  "pid": 55,
+  "started_at": "2026-11-28T22:53:59.693Z"
+}

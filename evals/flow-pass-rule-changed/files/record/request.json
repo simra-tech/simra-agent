@@ -1,0 +1,12 @@
+{
+  "contract": "simra.adapter/0",
+  "experiment": "20261128-225359-6165a2",
+  "adapter": "openroad",
+  "operation": "timing",
+  "inputs": {
+    "log": "results/sta.log"
+  },
+  "root": "/work",
+  "work_dir": "/work/simra/experiments/20261128-225359-6165a2/work",
+  "response_path": "/work/simra/experiments/20261128-225359-6165a2/response.json"
+}

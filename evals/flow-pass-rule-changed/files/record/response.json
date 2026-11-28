@@ -1,0 +1,85 @@
+{
+ "contract": "simra.adapter/0",
+ "status": "completed",
+ "tool": {
+  "name": "openroad",
+  "version": null
+ },
+ "input_files": {
+  "complete": true,
+  "files": [
+   {
+    "path": "results/sta.log",
+    "sha256": "165fc3b9315a0af0b07ab93a3caac1d253e930455302b64acdfd6b4775e25d32",
+    "bytes": 2751,
+    "role": "log"
+   }
+  ]
+ },
+ "outputs": [],
+ "measurements": {
+  "timing_check": {
+   "value": 1,
+   "unit": "",
+   "status": "measured",
+   "source": "results/sta.log"
+  },
+  "worst_slack_ns": {
+   "value": 0.392,
+   "unit": "ns",
+   "status": "measured",
+   "source": "results/sta.log"
+  },
+  "wns_ns": {
+   "value": 0.0,
+   "unit": "ns",
+   "status": "measured",
+   "source": "results/sta.log"
+  },
+  "paths": {
+   "value": 1,
+   "unit": "",
+   "status": "measured",
+   "source": "results/sta.log"
+  },
+  "slack_lines": {
+   "value": 1,
+   "unit": "",
+   "status": "measured",
+   "source": "results/sta.log"
+  },
+  "clock_period_ns": {
+   "value": 8.9,
+   "unit": "ns",
+   "status": "measured",
+   "source": "results/sta.log (path)"
+  },
+  "slack_limit_check": {
+   "value": 1,
+   "unit": "",
+   "status": "measured",
+   "source": "results/sta.log"
+  },
+  "worst_path_stages": {
+   "value": 38,
+   "unit": "",
+   "status": "measured",
+   "source": "results/sta.log:1"
+  },
+  "worst_path_logic_depth": {
+   "value": 37,
+   "unit": "",
+   "status": "measured",
+   "source": "results/sta.log:1"
+  }
+ },
+ "diagnostics": [],
+ "report": [
+  "timing check: valid",
+  "worst path at line 1: _3408_ -> _3407_, slack +0.392 ns, 38 stages, logic depth 37",
+  "cells of the worst path: sg13g2_dfrbpq_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_nand2_1 sg13g2_xnor2_1 sg13g2_nand4_1 sg13g2_o21ai_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_a221oi_1 sg13g2_nor3_1 sg13g2_o21ai_1 sg13g2_a21o_1 sg13g2_a21o_1 sg13g2_a21o_1 sg13g2_a21o_1 sg13g2_a21o_1 sg13g2_nand3b_1 sg13g2_nand3_1 sg13g2_and3_1 sg13g2_or3_1 sg13g2_a21o_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_a21oi_1 sg13g2_o21ai_1 sg13g2_nand2b_1 sg13g2_a21oi_1 sg13g2_xnor2_1 sg13g2_a21oi_1",
+  "wns max +0.000 ns (line 65)",
+  "tns max +0.000 ns (line 66)",
+  "time unit of the log: ns (assumed: the log does not state it)"
+ ]
+}
