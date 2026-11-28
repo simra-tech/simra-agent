@@ -1,0 +1,6 @@
+read_verilog acc.v
+synth -top acc
+dfflibmap -liberty /work/lib/sg13g2_stdcell_slow_1p08V_125C.lib
+abc -liberty /work/lib/sg13g2_stdcell_slow_1p08V_125C.lib
+opt_clean
+write_verilog -noattr acc.nl.v

@@ -1,6 +1,6 @@
 # Fixtures of the openroad adapter
 
-Each fixture is the output of a tool run on a public design with the public PDK IHP SG13G2. The sources of the
+Each fixture is the output of a tool run on a public design with the public PDK IHP SG13G2 (one fixture: ASAP7). The sources of the
 runs that are not in `examples/` are in `make/`. The scripts in `make/` read the Liberty files from `/work/lib/`
 (unpacked copies of the PDK files) and the LEF files from the PDK directory of the tool image.
 
@@ -21,8 +21,12 @@ fixtures (`hold_*.log`, `global_route.log`) are from OpenROAD 26Q1-1024.
 | `sta_half_cycle.log` | `make/halfcycle.v` (a rising-edge flip-flop to a falling-edge flip-flop), `make/halfcycle_synth.ys`, then `make/halfcycle_sta.tcl` at a period of 10 ns. The clock edges of the path are 5 ns apart. | none |
 | `sta_units_ps.log` | `examples/acc-sg13g2/src/acc.v` with `make/units_ps_sta.tcl`: `set_cmd_units -time ps`, `report_units`, then the timing reports in ps | none |
 | `placed_repair_before_and_after.log` | `examples/acc-sg13g2/src/acc.v` with `make/placed_repair.tcl`: floorplan, placement, a violation report, `repair_design`, the same report again (200 max fanout violators before, 2 after) | 25 of 200 rows of the table before the repair kept |
+| `sta_setup_met_hold_lower.log` | `examples/acc-sg13g2/src/acc.v`, `make/acc_synth.ys`, then `make/acc_relaxed_sta.tcl` at a period of 20 ns: the setup check and the hold check in one log (setup slack 11.492 ns, hold slack 0.409 ns) | none |
+| `sta_library_ps.log` | `examples/acc-sg13g2/src/acc.v` with the public PDK ASAP7 (library `asap7sc7p5t`, RVT, slow corner): `make/asap7_synth.ys`, then `make/asap7_sta.tcl` at a period of 500 ps. The time unit of the Liberty files is 1 ps; the log does not state a unit. Slack -1172.369 ps. | none |
+| `sta_no_paths.log` | `make/inv_top.v` (one inverter, no clock) with `make/no_constraint_sta.tcl`: no constraint, so the tool finds no path. It prints a `wns` of 0 and a worst slack of `INF`. The exit code was 0. | none |
+| `sta_units_twice.log` | `make/inv_top.v` with `make/units_twice_sta.tcl`: one slack, reported in ps and then in ns, with `report_units` before each | none |
 | `hand_triplets.spef`, `hand_unknown_unit.spef` | written by hand, not tool output: OpenROAD writes single values and known units. Triplets (`best:typical:worst`) are part of the SPEF format. | - |
-| `slow.lib`, `typ_named_slow.lib` | test headers, not PDK files | - |
+| `slow.lib`, `typ_named_slow.lib`, `ps_unit.lib` | test headers, not PDK files | - |
 
 Results of the full runs:
 
