@@ -289,7 +289,11 @@ The prompt rules tell the agent to use these tools for long or independent runs,
 
 The runner writes `status.json` in the experiment directory: the status (`running`, then the result status), the
 start time, and the pid and host of the process that runs the experiment. When the process is gone and there is
-no `result.json`, the next wait writes `result.json` with the status `error`. The supervisor stops the adapter
+no `result.json`, the next wait writes `result.json` with the status `error`. `simra inbox`, `simra list`,
+`simra show <id>` and the inbox of the pi extension do the same for each such run of the design root, so a session
+that does not know the id finds the run: a detached run is then in the inbox, with the status `error`. The error
+line names the process and says that the run has no result. For a run that waited for the heavy-job lock, it also
+says that the adapter did not start. Start the run again as a new experiment. The supervisor stops the adapter
 at the timeout of the run (`timeout_s`, default 3600 s). On `SIGTERM`, it stops the adapter and records the run
 as `cancelled`.
 
@@ -370,7 +374,9 @@ directory `<lock>.queue`, with one file for each waiting run. The lock needs sym
 A detached run that ends writes a marker file, `simra/inbox/<id>.json`, in the design root. (A decision that waits
 for the owner has a marker there too; see [Decisions](#decisions).) The marker stays until
 the result is read: by a wait (`simra wait`, `wait_experiments`, `simra jobs`, `run_jobs`) or by `simra show <id>`.
-So a session that did other work, or a new session, finds the runs that ended.
+So a session that did other work, or a new session, finds the runs that ended. A detached run whose supervisor is
+gone (killed, or lost in a restart of the machine) has no marker from its supervisor: the read of the inbox writes
+its `error` result and its marker.
 
 From a plain command line, run `npx simra inbox`. The command prints one line for each ended run whose result was
 not read, and the state of the heavy-job lock:

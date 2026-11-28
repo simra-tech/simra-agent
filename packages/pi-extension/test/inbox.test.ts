@@ -3,7 +3,7 @@
 // named one time; a wait takes it out of the inbox. The tools take pass_rule and heavy.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -80,6 +80,37 @@ test("a heavy detached run with a pass rule: the tool result names both, and the
 	// The wait gives the summary and takes the run out of the inbox.
 	const waited = await tools.get("wait_experiments").execute("call-2", { ids: [id] }, undefined, undefined, ctx);
 	assert.match(waited.content[0].text, new RegExp(`^experiment ${id}: completed`));
+	assert.deepEqual(readInbox(root), []);
+});
+
+test("a detached run whose supervisor is gone is named in the next tool result, as an error", async (t) => {
+	const { root, tools, emit } = session(t);
+	const ctx = { cwd: root };
+	const run = tools.get("run_experiment");
+	const started = await run.execute("call-1", { adapter: "fake", operation: "run", inputs: { mode: "sleep" }, purpose: "long", detached: true }, undefined, undefined, ctx);
+	const id = started.details.id;
+	const status = () => JSON.parse(readFileSync(join(root, "simra", "experiments", id, "status.json"), "utf8"));
+	const alive = (pid: number) => {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	// Negative control: while the supervisor lives, a tool result has no note, and the run has no result.
+	assert.equal(await emit("tool_result", bashResult, ctx), undefined);
+	assert.equal(status().status, "running");
+	const supervisor = status().pid;
+	process.kill(supervisor, "SIGKILL");
+	for (let i = 0; i < 400 && alive(supervisor); i++) await sleep(25);
+	assert.equal(alive(supervisor), false);
+	const noted = await emit("tool_result", { ...bashResult, toolCallId: "c2" }, ctx);
+	const text = noted.content.map((c: any) => c.text).join("\n");
+	assert.match(text, new RegExp(`Simra inbox: 1 detached run ended and its result was not read\\n {2}${id} fake\\.run: error, ended .* \\(long\\)\\nread: wait_experiments with ids \\["${id}"\\]`));
+	assert.equal(await emit("tool_result", { ...bashResult, toolCallId: "c3" }, ctx), undefined, "the run is named one time");
+	const waited = await tools.get("wait_experiments").execute("call-2", { ids: [id] }, undefined, undefined, ctx);
+	assert.match(waited.content[0].text, new RegExp(`^experiment ${id}: error[^]*the supervisor process \\(pid ${supervisor}\\) ended before it wrote result\\.json; this was recorded at `));
 	assert.deepEqual(readInbox(root), []);
 });
 

@@ -126,6 +126,9 @@ The runner (`packages/kernel`) does these steps for each experiment:
 `result.json` is the source of truth: a run without `result.json` did not end. The status `running` is only in
 `status.json`, never in `result.json`. When the process of `status.json` is gone and there is no `result.json`,
 the next wait (`waitExperiments`, `simra wait`, `wait_experiments`) writes `result.json` with the status `error`.
+A reader that does not know the id does the same for each such run of the design root (`reconcileRuns`: `simra inbox`,
+`simra list`, the inbox of the pi extension), and a detached run gets its marker in `simra/inbox/`. A run without
+`status.json` is left alone.
 
 Request (written by the runner):
 

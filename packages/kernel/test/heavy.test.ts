@@ -235,6 +235,42 @@ test("a cancelled heavy run stops the tool that its adapter started, and keeps t
 	assert.equal(heavyQueue(lock).holder, null);
 });
 
+test("a queued run whose supervisor is gone: simra inbox and simra list find it without its id, as an error", async (t) => {
+	const { root, lock } = setup(t);
+	mkdirSync(lock, { recursive: true }); // another tool holds the lock for the whole test: the run stays in the queue
+	const simra = (...args: string[]) => spawnSync(process.execPath, [cli, "--root", root, ...args], { encoding: "utf8", env: { ...process.env, SIMRA_NO_ANALYTICS: "1" } }).stdout;
+	const queued = await start(root, { mode: "ok" }, true);
+	await until("the supervisor waits in the queue", () => heavyQueue(lock).waiting.some((w) => w.experiment === queued.id));
+	// Negative control: while the supervisor lives, the run is queued, it has no result, and it is not in the inbox.
+	assert.match(simra("list"), new RegExp(`^${queued.id}  queued  fake\\.run`, "m"));
+	assert.match(simra("inbox"), new RegExp(`^inbox: no ended run waits for a read\\n[^]*waiting 1: experiment ${queued.id} `));
+	assert.equal(existsSync(join(queued.dir, "result.json")), false);
+
+	const supervisor = readStatus(root, queued.id)?.pid as number;
+	process.kill(supervisor, "SIGKILL");
+	await until("the supervisor is gone", () => !alive(supervisor));
+	// A new process that knows no id: the inbox names the run, and the list has its status.
+	const inbox = simra("inbox");
+	assert.match(inbox, new RegExp(`^inbox: 1 detached run ended and its result was not read\\n {2}${queued.id} fake\\.run: error, ended .*, heavy job \\(heavy test\\)\\nread: simra wait`));
+	assert.doesNotMatch(inbox, /waiting 1:/);
+	assert.match(simra("list"), new RegExp(`^${queued.id}  error  fake\\.run`, "m"));
+	const recorded = result(root, queued.id);
+	assert.equal(recorded.status, "error");
+	assert.match(recorded.errors[0], new RegExp(`^the supervisor process \\(pid ${supervisor}\\) ended before it wrote result\\.json, while the run waited for the heavy-job lock \\(the adapter did not start\\); this was recorded at .*start it again as a new experiment\\.$`));
+	assert.equal(existsSync(join(queued.dir, "response.json")), false);
+	assert.equal(readStatus(root, queued.id)?.status, "error");
+	// A second read changes nothing: one marker, the same result.
+	assert.deepEqual(readInbox(root).map((m) => [m.experiment, m.status, m.heavy]), [[queued.id, "error", true]]);
+	simra("inbox");
+	assert.deepEqual(result(root, queued.id), recorded);
+	assert.equal(readInbox(root).length, 1);
+	// A wait reads the result and takes the run out of the inbox.
+	const [outcome] = await waitExperiments(root, [queued.id], { timeoutS: 0 });
+	assert.equal(outcome.status, "error");
+	assert.deepEqual(outcome.result, recorded);
+	assert.deepEqual(readInbox(root), []);
+});
+
 test("heavy_operations of the configuration makes an operation heavy; a queued run that is stopped is cancelled", async (t) => {
 	assert.equal(isHeavyOperation(["librelane.replay", "klayout.*"], "klayout", "drc"), true);
 	assert.equal(isHeavyOperation(["librelane.replay"], "librelane", "read"), false);

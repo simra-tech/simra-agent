@@ -83,6 +83,7 @@ import {
 	runExperiment,
 	runJobs,
 	readInbox,
+	reconcileRuns,
 	formatInbox,
 	decisionInbox,
 	formatDecisionInbox,
@@ -654,6 +655,8 @@ export default function (pi: ExtensionAPI) {
 		let decisions: ReturnType<typeof decisionInbox>;
 		try {
 			const root = findRoot(cwd) ?? cwd;
+			// A detached run whose supervisor is gone gets its error result and its marker here: the note names it.
+			reconcileRuns(root);
 			fresh = readInbox(root).filter((m) => !inboxTold.has(m.experiment));
 			// A class A decision that waits for the owner, and an answer of the owner that nobody has read: each is named
 			// one time in a session, as an ended run is.

@@ -1,13 +1,15 @@
 // Wait for experiments: a detached run (or a blocking run in another process) ends when its result.json exists.
-// A run whose process is gone without result.json is recorded as "error" by the wait.
+// A run whose process is gone without result.json is recorded as "error": by the wait that names it, or by a reader
+// that looks for such runs (reconcileRuns: simra inbox, simra list, the inbox of the pi extension).
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { hostname } from "node:os";
 import { join, relative } from "node:path";
-import { ackInbox } from "./inbox.ts";
+import { ackInbox, writeInboxMarker } from "./inbox.ts";
 import {
 	type ExecutionStatus,
 	experimentDir,
+	experimentsDir,
 	type ExperimentRecord,
 	finishStatus,
 	readJson,
@@ -47,7 +49,10 @@ function alive(pid: number): boolean {
 	}
 }
 
-/** Write the error result of a run whose process ended before it wrote result.json. */
+/**
+ * Write the error result of a run whose process ended before it wrote result.json. A detached run also gets its marker
+ * in the inbox, as from its supervisor: a session that does not know the id finds the run there.
+ */
 function recordDead(root: string, id: string, experiment: ExperimentRecord, status: StatusRecord | null): ResultRecord {
 	// Stop the adapter if it still runs. It is in a process group of its own (adapter_pid). In a record of an earlier
 	// kernel, the adapter of a detached run is in the process group of the supervisor.
@@ -61,6 +66,8 @@ function recordDead(root: string, id: string, experiment: ExperimentRecord, stat
 	const now = new Date();
 	const started = status?.started_at ?? experiment.created_at;
 	const who = status ? `the ${status.detached ? "supervisor" : "runner"} process (pid ${status.pid})` : "the run (no status.json)";
+	// The status "queued" is replaced by "running" before the adapter starts (see executeJob).
+	const queued = status?.status === "queued" ? ", while the run waited for the heavy-job lock (the adapter did not start)" : "";
 	const result: ResultRecord = {
 		schema: RESULT_SCHEMA,
 		experiment: id,
@@ -70,7 +77,7 @@ function recordDead(root: string, id: string, experiment: ExperimentRecord, stat
 		duration_s: Math.max(0, (now.getTime() - Date.parse(started)) / 1000),
 		exit_code: null,
 		signal: null,
-		errors: [`${who} ended before it wrote result.json; a wait recorded this at ${now.toISOString()}`],
+		errors: [`${who} ended before it wrote result.json${queued}; this was recorded at ${now.toISOString()}. The run has no result: start it again as a new experiment.`],
 		tool: null,
 		input_files: null,
 		outputs: [],
@@ -78,9 +85,49 @@ function recordDead(root: string, id: string, experiment: ExperimentRecord, stat
 		diagnostics: [],
 		logs: { adapter_stdout: relative(root, join(dir, "adapter.stdout.log")), adapter_stderr: relative(root, join(dir, "adapter.stderr.log")) },
 	};
+	// The inbox marker goes first, as in the runner: a wait that reads the result removes it.
+	if (status?.detached) {
+		try {
+			writeInboxMarker(root, id, result, experiment);
+		} catch {
+			// The marker is a notice; a write error must not lose the result.
+		}
+	}
 	writeJsonAtomic(join(dir, "result.json"), result);
 	finishStatus(root, id, result);
 	return result;
+}
+
+/**
+ * Look at one run without result.json: when status.json names a process of this host that is gone, write the error
+ * result (and, for a detached run, the inbox marker), as a wait does. It returns true when the run has a result now.
+ * A run without status.json is left alone: its process can be about to write it. A record that cannot be read is left
+ * to the wait that names the run.
+ */
+export function reconcileRun(root: string, id: string): boolean {
+	const dir = experimentDir(root, id);
+	if (existsSync(join(dir, "result.json"))) return true;
+	try {
+		if (!readStatus(root, id)) return false;
+		return pollExperiment(root, id, readJson<ExperimentRecord>(join(dir, "experiment.json"))) !== null;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Look at each run of the design root without result.json (see reconcileRun). A reader that does not know the ids
+ * calls it first: simra inbox, simra list, the inbox of the pi extension. It returns the ids that got their result
+ * in this call.
+ */
+export function reconcileRuns(root: string): string[] {
+	let ids: string[];
+	try {
+		ids = readdirSync(experimentsDir(root)).sort();
+	} catch {
+		return [];
+	}
+	return ids.filter((id) => /^[\w.-]+$/.test(id) && !existsSync(join(experimentDir(root, id), "result.json")) && reconcileRun(root, id));
 }
 
 /** The result of the run, or null while it runs. A run whose process is gone without result.json gets an error result. */

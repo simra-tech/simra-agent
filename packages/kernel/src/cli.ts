@@ -16,7 +16,8 @@
 //                             watchdog of the job). The CPU pool is split into one slot per job at a time. Print one
 //                             line per job (status, exit code, runtime, logs). Exit code 0 only when every job completed.
 //   simra inbox               the detached runs that ended and whose result nobody has read, and the heavy-job lock with
-//                             its queue. A wait or a show of a run takes it out of the inbox.
+//                             its queue. A wait or a show of a run takes it out of the inbox. A run whose supervisor is
+//                             gone is recorded as error here (and by simra list and simra show), and it is in the inbox.
 //   simra decide <decision.json>
 //                             record a decision; decision.json = { class, statement, alternative, why, reverse, evidence?,
 //                             affects?, decided_by? }. Class A (scope, cost, schedule, an external claim or a number for a
@@ -87,7 +88,7 @@ import { designRecord, formatDesignRecord } from "./record.ts";
 import { listExperiments, loadExperiment, readStatus } from "./records.ts";
 import { runDetachedWorker, runExperiment, sha256File } from "./runner.ts";
 import { formatAssumptionUses, formatOutcome, formatStarted, formatVerdict, formatWait } from "./summary.ts";
-import { waitExperiments } from "./wait.ts";
+import { reconcileRun, reconcileRuns, waitExperiments } from "./wait.ts";
 import { formatQuery, queryRecords } from "./query.ts";
 
 class CliUsageError extends Error {}
@@ -190,6 +191,8 @@ async function main(argv: string[]): Promise<number> {
 		return outcome.jobs.every((o) => o.status === "completed") ? 0 : 1;
 	}
 	if (command === "inbox") {
+		// A detached run whose supervisor is gone gets its error result and its marker here: the inbox names it.
+		reconcileRuns(root);
 		const decisions = formatDecisionInbox(decisionInbox(root));
 		console.log(`${formatInbox(readInbox(root))}\n${decisions ? `${decisions}\n` : ""}${formatHeavyQueue(heavyQueue())}`);
 		return 0;
@@ -233,6 +236,8 @@ async function main(argv: string[]): Promise<number> {
 		return 0;
 	}
 	if (command === "show" && arg) {
+		// A run whose process is gone gets its error result first: the summary does not show it as running or queued.
+		if (/^[\w.-]+$/.test(arg)) reconcileRun(root, arg);
 		const { experiment, result } = loadExperiment(root, arg);
 		if (result) ackInbox(root, [arg]);
 		if (json) console.log(JSON.stringify({ experiment, result }, null, 2));
@@ -354,6 +359,8 @@ async function main(argv: string[]): Promise<number> {
 		return outcome.pack ? 0 : 1;
 	}
 	if (command === "list") {
+		// A run whose process is gone is listed with its error result, not as running or queued.
+		reconcileRuns(root);
 		for (const { id, experiment, result } of listExperiments(root)) {
 			console.log(`${id}  ${result?.status ?? readStatus(root, id)?.status ?? "no result"}  ${experiment.adapter.name}.${experiment.operation}  ${experiment.purpose ?? ""}`);
 		}
