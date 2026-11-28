@@ -1,0 +1,48 @@
+Note: Starting dynamic gmin stepping
+Warning: Dynamic gmin stepping failed
+Note: Starting true gmin stepping
+Warning: True gmin stepping failed
+Note: Starting source stepping
+Warning: source stepping failed
+Note: Transient op started
+Error: Transient op failed, timestep too small
+
+
+Error: The operating point could not be simulated successfully.
+    Any of the following steps may fail.!
+
+doAnalyses: OP:  Timestep too small; trouble with node "a"
+
+
+op simulation(s) aborted
+Warning from checkvalid: vector a is not available or has zero length.
+
+Note: No compatibility mode selected!
+
+
+Circuit: * simra ngspice adapter: top level for experiment op-aborted-second
+
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+
+No. of Data Rows : 1
+v(a) = 1.000000e+00
+Reset re-loads circuit * simra ngspice adapter: top level for experiment op-aborted-second
+
+Circuit: * simra ngspice adapter: top level for experiment op-aborted-second
+
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+
+DC solution failed -
+
+Last Node Voltages
+------------------
+
+Node                                   Last Voltage        Previous Iter
+----                                   ------------        -------------
+a                                           1.32339             0.456265 *
+
+ngspice-47 done

@@ -311,6 +311,44 @@ class SimulateInputTest(unittest.TestCase):
         with open(os.path.join(self.work, "top.cir")) as f:
             self.assertEqual(f.read().splitlines()[-1], ".end")
 
+    def simulate_log(self, name):
+        """simulate with a stand-in for ngspice that prints fixtures/<name>.log and exits with code 0."""
+        work = os.path.join(self.root, "work-" + name)
+        os.mkdir(work)
+        bin_dir = os.path.join(self.root, "bin-" + name)
+        os.mkdir(bin_dir)
+        with open(os.path.join(bin_dir, "ngspice"), "w") as f:
+            f.write("#!/bin/sh\ncat '{}'\n".format(os.path.join(FIXTURES, name + ".log")))
+        os.chmod(os.path.join(bin_dir, "ngspice"), 0o755)
+        with open(os.path.join(self.root, "tb.spice"), "w") as f:
+            f.write("* tb\n")
+        path = os.environ["PATH"]
+        os.environ["PATH"] = bin_dir + os.pathsep + path
+        try:
+            return adapter.simulate(dict(self.request({"deck": "tb.spice", "measurements": {"v(a)": "V"}}), work_dir=work))
+        finally:
+            os.environ["PATH"] = path
+
+    def test_an_aborted_analysis_is_a_failed_run(self):
+        # fixtures/op-aborted.log (ngspice 47): two ideal voltage sources on one node, "op" and "quit" in the control
+        # block. ngspice prints "op simulation(s) aborted" and exits with code 0.
+        r = self.simulate_log("op-aborted")
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual((r["diagnostics"][0]["severity"], r["diagnostics"][0]["source"]), ("error", "work/ngspice.log:29"))
+        self.assertIn("op simulation(s) aborted", r["diagnostics"][0]["message"])
+        self.assertEqual((r["measurements"]["v(a)"]["value"], r["measurements"]["v(a)"]["status"]), (None, "missing"))
+        # fixtures/op-aborted-second.log: the first "op" gives v(a) = 1 V, the second "op" is aborted, and the log
+        # has the one value line. The run fails: the value is not of the last analysis.
+        r = self.simulate_log("op-aborted-second")
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("op simulation(s) aborted", r["diagnostics"][0]["message"])
+        # The control, fixtures/op-gmin-stepping.log: Newton fails, dynamic gmin stepping finds the operating point.
+        # A fallback that converges is a completed run with its value.
+        r = self.simulate_log("op-gmin-stepping")
+        self.assertEqual(r["status"], "completed")
+        self.assertEqual(r["measurements"]["v(a)"], {"value": 0.8699682, "unit": "V", "status": "measured", "source": "work/ngspice.log:14"})
+        self.assertEqual([d for d in r["diagnostics"] if d["severity"] == "error"], [])
+
     def test_bad_params_and_temp_are_a_failed_run(self):
         with open(os.path.join(self.root, "tb.spice"), "w") as f:
             f.write("* tb\n")

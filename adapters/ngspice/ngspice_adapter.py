@@ -35,6 +35,9 @@ reports <name>.min and <name>.max for each column, with "at" ({<sweep>: value}, 
 
 The adapter hashes every file that the simulation reads (deck, includes, libraries, .spiceinit, OSDI models)
 and every file that it writes. It never decides whether a result is good: it reports execution status only.
+The status is "failed" when ngspice exits with another code than 0, and when ngspice aborts an analysis
+("<analysis> simulation(s) aborted" in the log), also when the control block goes on and the exit code is 0. A
+convergence fallback that finds the point (gmin stepping, source stepping) is not a failure.
 It gives a warning for each simulator option that changes the circuit (see OPTION_RULES), with its file and line.
 
 Operation "operating_point". Inputs: deck, libs, params and temp_c, as for simulate, and technology (optional, the name of a
@@ -73,6 +76,8 @@ VALUE_LINE = re.compile(r"^\s*([A-Za-z_][\w.\[\]()]*)\s*=\s*(" + NUMBER + r")(\s
 MEAS_TRAILER = re.compile(r"^(?:\s*(?:at|targ|trig|from|to)=\s*" + NUMBER + r")*$", re.IGNORECASE)
 MEAS_FAILED = re.compile(r"^\s*meas\s+\w+\s+(\S+)\s.*failed!", re.IGNORECASE)
 MEAS_ERROR = re.compile(r"^\s*Error:\s*measure\s+(\S+)", re.IGNORECASE)
+# ngspice prints this line when an analysis ends with an error (no DC point, time step too small, ...).
+ABORTED_LINE = re.compile(r"^\s*\S+ simulation\(s\) aborted\s*$", re.IGNORECASE)
 DIAG_LINE = re.compile(r"^\s*(error|warning)\b[:\s]*(.*)$", re.IGNORECASE)
 INCLUDE_LINE = re.compile(r"^\s*\.(include|inc|lib)\s+(.*)$", re.IGNORECASE)
 OSDI_LINE = re.compile(r"^\s*osdi\s+(.*)$", re.IGNORECASE)
@@ -528,6 +533,14 @@ def run(request, tool, top_name, deck_path, libs, wanted, extra_inputs=()):
             json.dump(table, f, indent=2)
             f.write("\n")
     diagnostics.extend(log_diagnostics)
+    # An aborted analysis is a failed run, also when the control block goes on and ngspice exits with code 0. The log
+    # has the error output before the standard output, so the adapter cannot tell which values come after the abort.
+    aborted = [(number, line.strip()) for number, line in enumerate(log_lines, 1) if ABORTED_LINE.match(line)]
+    if aborted:
+        diagnostics.insert(0, {"severity": "error", "source": "work/ngspice.log:{}".format(aborted[0][0]), "message": (
+            "ngspice aborted an analysis ('{}'{}). The run is failed: a value in the output can be of an earlier "
+            "analysis. Other lines of the log give the cause").format(
+                aborted[0][1], "" if len(aborted) == 1 else ", {} times".format(len(aborted)))})
     if code != 0:
         diagnostics.insert(0, {"severity": "error", "message": "ngspice exited with code {}".format(code), "source": "adapter"})
 
@@ -542,7 +555,7 @@ def run(request, tool, top_name, deck_path, libs, wanted, extra_inputs=()):
 
     return {
         "contract": CONTRACT,
-        "status": "completed" if code == 0 else "failed",
+        "status": "completed" if code == 0 and not aborted else "failed",
         "tool": tool,
         "input_files": {"files": closure.files, "complete": not closure.missing},
         "outputs": outputs,

@@ -76,4 +76,21 @@ for (const [name, { config, skip }] of Object.entries(environments)) {
 		// 10 % to 90 % of an RC step with 1 us: ln(9) us.
 		assert.ok(Math.abs(m.trise.value / (Math.log(9) * 1e-6) - 1) < 0.01, `trise = ${m.trise.value}`);
 	});
+
+	test(`ngspice: an aborted analysis is a failed run, a fallback that converges is not (${name})`, { skip, timeout: 120_000 }, async (t) => {
+		const simulate = design(t, name, config, ["op-aborted.spice", "op-aborted-second.spice", "op-gmin-stepping.spice"]);
+		// No operating point; the control block ends with "quit", so ngspice exits with code 0.
+		const aborted = await simulate("op-aborted.spice", { measurements: { "v(a)": "V" } });
+		assert.equal(aborted.status, "failed", JSON.stringify(aborted.diagnostics));
+		assert.match(aborted.diagnostics[0].message, /op simulation\(s\) aborted/);
+		assert.equal(aborted.measurements["v(a)"].value, null);
+		// The first op gives 1 V, the second op is aborted: the run fails, the 1 V is not the result of the last op.
+		const second = await simulate("op-aborted-second.spice", { measurements: { "v(a)": "V" } });
+		assert.equal(second.status, "failed", JSON.stringify(second.measurements));
+		// The control: dynamic gmin stepping finds the operating point of a 5 V source, 1 ohm and an exponential element.
+		const fallback = await simulate("op-gmin-stepping.spice", { measurements: { "v(a)": "V" } });
+		assert.equal(fallback.status, "completed", JSON.stringify(fallback.diagnostics));
+		const va = fallback.measurements["v(a)"].value;
+		assert.ok(Math.abs(5 - va - 1e-14 * (Math.exp(va / 0.02585) - 1)) < 1e-3, `v(a) = ${va} does not solve the circuit`);
+	});
 }

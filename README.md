@@ -270,6 +270,11 @@ does not have is `missing`.
    read this line as 2 V before). Print the plain number, for example `echo vout = $&vout` or `print vout`. The
    adapter accepts what `meas` prints after its value (`at=`, `targ=`, `trig=`, `from=`, `to=`) and the declared
    unit itself (`vout = 0.002 V` with the unit `V`).
+3. A run in which ngspice aborts an analysis is `failed`, also when the `.control` block goes on and ngspice exits
+   with code 0 (for example with `quit`). ngspice prints `<analysis> simulation(s) aborted` for it, for example
+   when it finds no DC point. The first diagnostic names the log line. A value of such a run can be of an earlier
+   analysis, so no requirement uses it. A convergence fallback that finds the point (gmin stepping, source
+   stepping) is not a failure: the run is `completed` with its warnings.
 
 ## Run a long job
 
@@ -960,7 +965,8 @@ a number means that the point has no value.
 2. For each column `<name>`, it reports `<name>.min` and `<name>.max`. Each has `at`, the sweep point where the
    value occurs, for example `{"vcm": 0.4}`.
 3. `<name>.min` and `<name>.max` are `measured` only when every sweep point has a value. Otherwise they are
-   `failed`, with a warning. A missing point is never a pass.
+   `failed`, with a warning. A missing point is never a pass. When ngspice aborts the analysis of a point (for
+   example no DC point), the whole run is `failed`.
 4. A requirement on `<name>` uses the worst point: `.min` for `>=`, `.max` for `<=`, and both for `between`.
    The verdict row gives `at`, and the summary shows it, for example `@ vcm=0.4`.
 

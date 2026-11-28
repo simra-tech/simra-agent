@@ -10,6 +10,9 @@ the deck and copies `work/ngspice.log`. Run `python3 make_logs.py` where ngspice
 | --- | --- |
 | `meas-last-failed.log` | `make_logs.py`: two `ac` runs of an RC low-pass with `meas ac f3db` after each; the second run ends below the −3 dB point, so its `meas` fails |
 | `meas-last-measured.log` | `make_logs.py`: the same two runs in the other order |
+| `op-aborted.log` | `make_logs.py`: two ideal voltage sources on one node, `op`, `print` and `quit`; ngspice aborts the `op` and exits with code 0 |
+| `op-aborted-second.log` | `make_logs.py`: a first `op` with a solution (1 V), then a parameter value without a real solution and a second `op`, which ngspice aborts |
+| `op-gmin-stepping.log` | `make_logs.py`: an exponential source without limiting; Newton fails, dynamic gmin stepping finds the operating point |
 | `value-trailers.log` | `make_logs.py`: a 2 mV node printed with `echo` as `2 mV`, `2 (millivolt)` and `0.002 V`, and with `print`; then a transient of an RC step with five forms of `meas` (`max`, `avg`, `trig`/`targ`, `when`, `find`/`at`) |
 | `limits-nx-listing.log`, `limits-nx-values.log` | operation `device_limits` on IHP SG13G2 (`cornerHBT.lib hbt_typ`), deck below: `work/ngspice.log` (the `listing e` run) and `work/values.log` (the value run). The listing lines `.model`, `r.` and `c.` of the PDK subcircuit are removed |
 
