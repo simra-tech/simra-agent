@@ -81,6 +81,20 @@ class Plan(unittest.TestCase):
             self.assertIn(z, p["mesh"]["z"])
         self.assertEqual(p["cells"], (len(p["mesh"]["x"]) - 1) * (len(p["mesh"]["y"]) - 1) * (len(p["mesh"]["z"]) - 1))
 
+    def test_a_port_keeps_the_direction_from_to(self):
+        # Port 2 from M2 down to M1: the solver gets the ends in this order (start at 56, stop at 51). A port with
+        # its ends in the other order has the other polarity: the transmission to it changes its sign.
+        forward = self.plan()
+        reversed_ = self.plan(ports=[PORTS[0], dict(PORTS[1], **{"from": "M2", "to": "M1"})])
+        self.assertEqual([(q["z0"], q["z1"]) for q in reversed_["ports"]], [(51.0, 56.0), (56.0, 51.0)])
+        self.assertEqual(oa.port_ends(reversed_["ports"][1]), ([300.0, 0.0, 56.0], [300.0, 0.0, 51.0]))
+        # Control: the forward port, and the same geometry and mesh for both directions.
+        self.assertEqual(oa.port_ends(forward["ports"][1]), ([300.0, 0.0, 51.0], [300.0, 0.0, 56.0]))
+        self.assertEqual(reversed_["mesh"], forward["mesh"])
+        self.assertEqual(reversed_["cells"], forward["cells"])
+        # The two are not columns of one S-matrix.
+        self.assertNotEqual(oa.model_fingerprint(reversed_), oa.model_fingerprint(forward))
+
     def test_bad_inputs_are_refused_with_the_reason(self):
         for kw, text in (({"ports": []}, "ports"), ({"band_hz": [5e9, 1e9]}, "band_hz"), ({"excite": [3]}, "excite"),
                          ({"ports": [dict(PORTS[0], to="V1")]}, "conductor layers"), ({"ports": [dict(PORTS[0], to="M1")]}, "same height"),

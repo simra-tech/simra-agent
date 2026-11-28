@@ -20,7 +20,8 @@ run that stops at max_timesteps did not converge: its S-parameters can be wrong.
 Method (see README.md): metals are conducting sheets at the bottom face (Zmin) of the layer, with the conductivity
 and the thickness of the stackup; vias are solid conductors from the sheet of the metal below to the top of the via;
 dielectrics are boxes over the whole domain; a lumped port is a z-directed current source with a resistance, from
-the sheet of one layer (or the bottom of the domain, "bottom") to the sheet of another. Default boundaries: PML_8 on
+the sheet of one layer (or the bottom of the domain, "bottom") to the sheet of another; the order "from", "to" is the
+polarity of the port. Default boundaries: PML_8 on
 the four sides and on the top, PEC at the bottom. First-order MUR boundaries do not absorb the quasi-static field of
 an on-chip line: the energy stays at a plateau and the end criterion is never reached.
 
@@ -224,8 +225,9 @@ def build_plan(inputs, stackup, polygons, sigma_scale=None):
         if abs(z1 - z0) < 1e-9:
             raise ValueError("port %d: 'from' and 'to' are at the same height" % k)
         (x0, x1), (y0, y1) = span(p.get("x"), "port %d: x" % k), span(p.get("y"), "port %d: y" % k)
+        # z0 is the height of "from" and z1 the height of "to", in this order: the order is the polarity of the port
         plan_ports.append({"name": p.get("name", "p%d" % k), "x": [x0, x1], "y": [y0, y1],
-                           "z0": min(z0, z1), "z1": max(z0, z1), "r_ohm": float(p.get("r_ohm", 50.0))})
+                           "z0": z0, "z1": z1, "r_ohm": float(p.get("r_ohm", 50.0))})
     if not any(polygons.values()):
         raise ValueError("the cell has no polygons on the selected layers")
     xs = [pt[0] for polys in polygons.values() for poly in polys for pt in poly] + [x for p in plan_ports for x in p["x"]]
@@ -333,6 +335,12 @@ def model_fingerprint(plan):
     end criterion. Not in it: the excited port, max_timesteps and the paths of the run."""
     text = json.dumps({k: plan[k] for k in FINGERPRINT_KEYS}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def port_ends(port):
+    """(start, stop) of a lumped port for the solver, in um: start at the height of "from", stop at the height of
+    "to". The solver takes the port voltage from start to stop, so the order sets the sign of the port voltage."""
+    return [port["x"][0], port["y"][0], port["z0"]], [port["x"][1], port["y"][1], port["z1"]]
 
 
 def check_cut(cut):
@@ -754,8 +762,8 @@ def solve(plan_path):
             prop.AddBox(b[:3], b[3:], priority=sl["priority"])
     ports = []
     for k, p in enumerate(plan["ports"], 1):
-        ports.append(fdtd.AddLumpedPort(k, p["r_ohm"], [p["x"][0], p["y"][0], p["z0"]], [p["x"][1], p["y"][1], p["z1"]], "z",
-                                        excite=1 if k == exc else 0, priority=150))
+        start, stop = port_ends(p)
+        ports.append(fdtd.AddLumpedPort(k, p["r_ohm"], start, stop, "z", excite=1 if k == exc else 0, priority=150))
     for axis in "xyz":
         grid.SetLines(axis, plan["mesh"][axis])
     try:
