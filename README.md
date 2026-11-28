@@ -1116,6 +1116,13 @@ files that it includes from the design root. The default options are `reltol=1e-
 3. Fewer seeds than `min_seeds` (default 30), or the same value in every seed (mismatch not active), are also
    `not_measured`. The operation itself fails when no measurement varies.
 
+Files of the seeds. The first seed runs in `work/`. Each other seed runs in its own directory `work/seeds/<seed>/`,
+so a file that the deck writes (for example `wrdata ac.txt v(out)`) is there once per seed: `work/ac.txt` for the
+first seed, `work/seeds/2/ac.txt` for seed 2. The outputs of the experiment list each kept file with its hash. Kept
+are the files that the deck wrote, and `ngspice.log` and `top.cir` of each seed that is not `ok`. The log and the top
+level of an `ok` seed are removed; its values are in `work/mc.json`. A deck that writes large files does so once per
+seed.
+
 On the detector cell of the R2 design (tt, 60 seeds, simulated) the operation gives an offset σ of 3.88 mV; the R2
 record has σ 4.07 mV from 198 seeds.
 

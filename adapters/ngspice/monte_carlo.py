@@ -12,8 +12,11 @@ Method:
 2. The deck and the files that it includes from the design root are written as one file (work/mc_deck.cir). Each
    subcircuit instance of a device of the mismatch list gets the instance parameter of the pack (IHP: mm_ok=1; the
    PDK mismatch models give no mismatch without it), when the line does not set it.
-3. Seed s: ".options seed=s" and the options line. The run of the first seed is the hashed run (work/ngspice.log);
-   the others run in work/seeds/.
+3. Seed s: ".options seed=s" and the options line. The run of the first seed is the hashed run in work/
+   (work/ngspice.log). Each other seed runs in its own directory work/seeds/<s>/ (top.cir, ngspice.log), so a file
+   that the deck writes (for example with wrdata) is there once per seed. Kept after the run, and listed in the
+   outputs with their hashes: each file that the deck wrote, and the log and the top level of a seed that is not
+   "ok". The log and the top level of an "ok" seed are removed (its values are in work/mc.json).
 4. A seed is "ok" (every measurement has a value), "no_dc" (ngspice found no DC point, from its log) or "failed".
    The DC of a seed is "newton", "fallback" (gmin or source stepping, or the transient op) or "none".
    A seed without a value is reported in work/mc.json and in the counts, never dropped in silence.
@@ -150,10 +153,10 @@ def option_line(options):
     return ".options " + " ".join(parts)
 
 
-def top_text(libs, settings, seed, options):
+def top_text(libs, settings, seed, options, deck="mc_deck.cir"):
     lines = ["* simra ngspice adapter: Monte Carlo seed {}".format(seed)]
     lines += ['.lib "{}"{}'.format(p, " " + s if s else "") for p, s in libs]
-    lines.append('.include "mc_deck.cir"')
+    lines.append('.include "{}"'.format(deck))
     lines.append(".options seed={}".format(seed))
     lines.append(options)
     lines += settings
@@ -177,23 +180,51 @@ def seed_values(lines, wanted):
 
 
 def run_seed(args):
-    """One seed in work/seeds. Returns {seed, status, dc, values}."""
-    work, root, seed, text, wanted = args
-    name = "s{}".format(seed)
-    with open(os.path.join(work, name + ".cir"), "w") as fh:
+    """One seed in its own directory <seeds dir>/<seed>, so that the files that the deck writes do not replace
+    those of another seed. Returns {seed, status, dc, values}."""
+    sdir, root, seed, text, wanted = args
+    work = os.path.join(sdir, str(seed))
+    os.makedirs(work, exist_ok=True)
+    top = os.path.join(work, "top.cir")
+    with open(top, "w") as fh:
         fh.write(text)
     env = dict(os.environ, NGSPICE_INPUT_DIR=os.path.realpath(root))
-    log_path = os.path.join(work, name + ".log")
+    log_path = os.path.join(work, "ngspice.log")
     with open(log_path, "w") as log:
-        subprocess.call(["ngspice", "-b", name + ".cir"], cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
+        subprocess.call(["ngspice", "-b", "top.cir"], cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
     with open(log_path, errors="replace") as f:
         text_log = f.read()
     values = seed_values(text_log.splitlines(), wanted)
     status, dc = classify(text_log, values, wanted)
     if status == "ok":
+        # The values are in mc.json. The files that the deck wrote stay.
         os.remove(log_path)
-        os.remove(os.path.join(work, name + ".cir"))
+        os.remove(top)
+        if not os.listdir(work):
+            os.rmdir(work)
     return {"seed": seed, "status": status, "dc": dc, "values": values}
+
+
+def seed_outputs(sdir, root):
+    """The output entries of the files that stay in the seed directories, by seed and name."""
+    def order(name):
+        return (0, int(name)) if name.isdigit() else (1, name)
+    entries = []
+    for seed in sorted(os.listdir(sdir), key=order):
+        for base, dirs, names in os.walk(os.path.join(sdir, seed)):
+            dirs.sort()
+            for name in sorted(names):
+                path = os.path.join(base, name)
+                entries.append({"path": na.display_path(path, root), "sha256": na.sha256(path), "bytes": os.path.getsize(path)})
+    return entries
+
+
+def process_count(inputs):
+    """The seeds that run at the same time: the input parallel, or else the CPUs of the process."""
+    parallel = inputs.get("parallel")
+    if parallel is None:
+        parallel = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return max(1, min(int(parallel), 64))
 
 
 def statistics(seeds, wanted):
@@ -276,7 +307,7 @@ def monte_carlo(request):
     with open(os.path.join(work, "mc_deck.cir"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
 
-    # The first seed is the hashed run; the others run in work/seeds.
+    # The first seed is the hashed run in work; each other seed runs in its own directory work/seeds/<seed>.
     first = top_text(mm_libs, settings, start, opt_line)
     with open(os.path.join(work, "top.cir"), "w") as fh:
         fh.write(first)
@@ -288,13 +319,12 @@ def monte_carlo(request):
     seeds = [{"seed": start, "status": status0, "dc": dc0, "values": values0}]
     sdir = os.path.join(work, "seeds")
     os.makedirs(sdir, exist_ok=True)
-    with open(os.path.join(sdir, "mc_deck.cir"), "w") as fh:
-        fh.write("\n".join(lines) + "\n")
-    procs = max(1, min(int(inputs.get("parallel", len(os.sched_getaffinity(0)))), 64))
-    jobs = [(sdir, root, s, top_text(mm_libs, settings, s, opt_line), wanted) for s in range(start + 1, start + n)]
-    with Pool(procs) as pool:
+    # ngspice looks for an include file in the directory of the including file: work/seeds/<seed>/../../mc_deck.cir.
+    jobs = [(sdir, root, s, top_text(mm_libs, settings, s, opt_line, deck="../../mc_deck.cir"), wanted)
+            for s in range(start + 1, start + n)]
+    with Pool(process_count(inputs)) as pool:
         seeds += pool.map(run_seed, jobs)
-    os.remove(os.path.join(sdir, "mc_deck.cir"))
+    kept = seed_outputs(sdir, root)
     if not os.listdir(sdir):
         os.rmdir(sdir)
 
@@ -309,7 +339,7 @@ def monte_carlo(request):
     bad = [s["seed"] for s in seeds if s["status"] != "ok"]
     if bad:
         diagnostics.append({"severity": "warning", "source": "adapter", "message":
-                            "{} of {} seeds have no value (no_dc {}, failed {}): seeds {}; logs in work/seeds".format(
+                            "{} of {} seeds have no value (no_dc {}, failed {}): seeds {}; logs in work/seeds/<seed>/ngspice.log (the first seed: work/ngspice.log)".format(
                                 len(bad), len(seeds), m["seeds_no_dc"]["value"], m["seeds_failed"]["value"], bad[:20])})
     nolib = [r["path"] + (" " + r["section"] if r["section"] else "") for r in lib_rows if not r["mismatch"]]
     if nolib:
@@ -322,6 +352,7 @@ def monte_carlo(request):
         fh.write("\n")
     response["outputs"] = [o for o in response["outputs"] if not o["path"].endswith("mc.json")]
     response["outputs"].append({"path": na.display_path(path, root), "sha256": na.sha256(path), "bytes": os.path.getsize(path), "role": "monte_carlo"})
+    response["outputs"].extend(kept)
     response["measurements"] = m
     response["diagnostics"] = diagnostics
     response["status"] = "completed" if ok and (len(ok) < 2 or varies) else "failed"

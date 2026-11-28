@@ -1,5 +1,6 @@
 """Tests of the monte_carlo and device_limits helpers (no ngspice needed)."""
 
+import json
 import os
 import shutil
 import tempfile
@@ -67,6 +68,80 @@ class MonteCarloHelpers(unittest.TestCase):
         self.assertEqual(mc.option_line({"reltol": 1e-3, "itl1": 1000}), ".options itl1=1000 reltol=0.001")
         self.assertIsNone(mc.option_line({"reltol": "x"}))
         self.assertIsNone(mc.option_line({"bad name": 1}))
+
+
+class MonteCarloRun(unittest.TestCase):
+    """The whole operation with a stand-in for ngspice. It reads the seed from the top level, prints
+    "gain_db = 52.<seed>" and, when the deck has a wrdata line, writes the file wave.txt with the seed, as a deck does
+    that saves a waveform. With the comment "no value for seed 3" in the deck, seed 3 prints no value."""
+
+    NGSPICE = """#!/bin/sh
+seed=$(sed -n 's/^\\.options seed=\\([0-9]*\\).*/\\1/p' "$2")
+deck=mc_deck.cir
+[ -f "$deck" ] || deck=../../mc_deck.cir
+if grep -q wrdata "$deck"; then echo "$seed 0.5" > wave.txt; fi
+if grep -q "no value for seed $seed" "$deck"; then echo "Error: no value"; exit 0; fi
+echo "gain_db = 52.$seed"
+"""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.work = os.path.join(self.root, "work")
+        os.mkdir(self.work)
+        os.mkdir(os.path.join(self.root, "bin"))
+        with open(os.path.join(self.root, "bin", "ngspice"), "w") as f:
+            f.write(self.NGSPICE)
+        os.chmod(os.path.join(self.root, "bin", "ngspice"), 0o755)
+        with open(os.path.join(self.root, "corner.lib"), "w") as f:
+            f.write(".lib tt\n.endl\n.lib tt_mismatch\n.endl\n")
+        path = os.environ["PATH"]
+        os.environ["PATH"] = os.path.join(self.root, "bin") + os.pathsep + path
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+
+    def run_mc(self, control):
+        with open(os.path.join(self.root, "tb.spice"), "w") as f:
+            f.write("* bench\nX1 d g 0 0 nmos_x w=1u\n.control\n{}\n.endc\n.end\n".format(control))
+        return mc.monte_carlo({"contract": "simra.adapter/0", "experiment": "t", "operation": "monte_carlo", "root": self.root,
+                               "work_dir": self.work, "inputs": {
+                                   "deck": "tb.spice", "libs": [{"path": "corner.lib", "section": "tt"}], "seeds": 3, "parallel": 1,
+                                   "measurements": {"gain_db": "dB"},
+                                   "mismatch": {"lib_suffix": "_mismatch", "instance_param": "mm_ok=1", "devices": ["nmos_x"]}}})
+
+    def files(self):
+        return sorted(os.path.relpath(os.path.join(d, n), self.root) for d, _, names in os.walk(self.work) for n in names)
+
+    def test_each_seed_keeps_the_files_that_the_deck_writes(self):
+        r = self.run_mc("wrdata wave.txt v(out)")
+        self.assertEqual((r["status"], r["measurements"]["seeds_ok"]["value"]), ("completed", 3))
+        # One waveform file per seed, each with the data of its own seed. The first seed is the run in work/.
+        waves = {1: "work/wave.txt", 2: "work/seeds/2/wave.txt", 3: "work/seeds/3/wave.txt"}
+        for seed, path in waves.items():
+            with open(os.path.join(self.root, path)) as f:
+                self.assertEqual(f.read(), "{} 0.5\n".format(seed))
+        # Each file is in the outputs with its hash. The log and the top level of a seed with its values are removed.
+        outputs = {o["path"]: o for o in r["outputs"]}
+        for path in waves.values():
+            self.assertEqual(outputs[path]["sha256"], mc.na.sha256(os.path.join(self.root, path)))
+        self.assertEqual(self.files(), sorted(outputs))
+        self.assertEqual([p for p in outputs if p.startswith("work/seeds/")], ["work/seeds/2/wave.txt", "work/seeds/3/wave.txt"])
+
+    def test_a_deck_that_writes_no_file_keeps_no_seed_directory(self):
+        # The control: the outputs of a run without files of the deck, as before.
+        r = self.run_mc("* no file")
+        self.assertEqual((r["status"], r["measurements"]["seeds_ok"]["value"]), ("completed", 3))
+        self.assertEqual(self.files(), ["work/mc.json", "work/mc_deck.cir", "work/ngspice.log", "work/top.cir"])
+        self.assertEqual(sorted(o["path"] for o in r["outputs"]), self.files())
+        with open(os.path.join(self.work, "mc.json")) as f:
+            self.assertEqual([s["values"]["gain_db"] for s in json.load(f)["seeds"]], [52.1, 52.2, 52.3])
+
+    def test_a_seed_without_a_value_keeps_its_log(self):
+        r = self.run_mc("* no value for seed 3")
+        self.assertEqual([r["measurements"][k]["value"] for k in ("seeds_ok", "seeds_failed")], [2, 1])
+        kept = ["work/seeds/3/ngspice.log", "work/seeds/3/top.cir"]
+        self.assertEqual([p for p in self.files() if p.startswith("work/seeds/")], kept)
+        self.assertEqual([o["path"] for o in r["outputs"] if o["path"].startswith("work/seeds/")], kept)
+        self.assertTrue(any("work/seeds/<seed>/ngspice.log" in d["message"] for d in r["diagnostics"]))
 
 
 LISTING = """   111 : q.xdut.xq1.qnpn13g2 c b 0 xdut.xq1.s1 xdut.xq1.t xdut.xq1:npn13g2_nx_vbic dtemp=0 m=1 area=1
