@@ -47,9 +47,10 @@ max_fanout_violations, max_capacitance_violations when the log reports them. The
 Operation "spef". Inputs:
   spef               an extracted SPEF file, relative to the design root; .gz is read
   max_zero_fraction  optional (default 0.25): the share of the resistance segments that can be 0 ohm
-It reads the file and runs no tool. The check is "invalid" when the file has no net, no resistance segment, only
-segments of 0 ohm, or more segments of 0 ohm than max_zero_fraction. Measurements: spef_check (1 when valid; else
-failed, with the reason), nets, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_total_pf.
+It reads the file and runs no tool. The check is "invalid" when the file has no net, a net without its *END line
+(a file that ends inside a net is not complete), no resistance segment, only segments of 0 ohm, or more segments of
+0 ohm than max_zero_fraction. Measurements: spef_check (1 when valid; else failed, with the reason), nets,
+nets_unclosed, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_total_pf.
 The response status is "failed" for an invalid file.
 """
 
@@ -383,7 +384,7 @@ def spef(request):
     status, reason = orspef.check_spef(counts, limit)
     measurements = {"spef_check": measured(1, "", shown) if status == "valid" else not_measured("failed", "", "invalid: " + reason)}
     scaled = not counts["unit_errors"]
-    for name, key, unit in (("nets", "nets", ""), ("res_segments", "res_segments", ""), ("res_zero_segments", "res_zero_segments", ""),
+    for name, key, unit in (("nets", "nets", ""), ("nets_unclosed", "nets_unclosed", ""), ("res_segments", "res_segments", ""), ("res_zero_segments", "res_zero_segments", ""),
                             ("res_negative_segments", "res_negative_segments", ""), ("res_bad_rows", "res_bad_rows", ""),
                             ("res_total_ohm", "res_total_ohm", "ohm"), ("cap_total_pf", "cap_total_pf", "pF")):
         if unit and not scaled:
@@ -398,10 +399,12 @@ def spef(request):
              "nets {} (with resistance segments {}, all segments 0 ohm {})".format(counts["nets"], counts["nets_with_res"], counts["nets_all_zero"])]
     diagnostics = []
     if status != "valid":
-        diagnostics.append({"severity": "error", "source": shown, "message": "invalid: " + reason + (
-            " Find where the extraction takes the layer resistance from (a rule file of the extractor, or the technology "
-            "LEF with extract_parasitics -lef_res), and check that this source has resistance values. Do not report "
-            "timing with this file as timing with extracted wires.")})
+        # A file with a net that has no end is a problem of the file, not of the layer resistance.
+        advice = (" Run the extraction again, or copy the file again, and check the new file." if counts["nets_unclosed"] else
+                  " Find where the extraction takes the layer resistance from (a rule file of the extractor, or the technology "
+                  "LEF with extract_parasitics -lef_res), and check that this source has resistance values.")
+        diagnostics.append({"severity": "error", "source": shown, "message": "invalid: " + reason + advice + (
+            " Do not report timing with this file as timing with extracted wires.")})
     return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": {"name": "openroad", "version": None},
             "input_files": hashed(path, shown, "spef"), "outputs": [], "measurements": measurements,
             "diagnostics": diagnostics, "report": lines}

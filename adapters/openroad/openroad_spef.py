@@ -2,7 +2,8 @@
 
 An extraction can end without an error and write a SPEF whose wires have no resistance, for example when the
 extraction takes the layer resistance from a technology LEF that has no RESISTANCE values. The timing with such a
-file looks better than it is. The check counts the resistance segments and the segments with 0 ohm.
+file looks better than it is. The check counts the resistance segments and the segments with 0 ohm. It also checks
+that each net of the file has its end: a file that ends inside a net is a part of an extraction.
 """
 
 import gzip
@@ -47,7 +48,12 @@ def read_spef(path, examples=5):
     """The counts of a SPEF file: {design, r_unit, c_unit, unit_errors, nets, nets_with_res, res_segments,
     res_zero_segments, res_negative_segments, res_bad_rows, res_total_ohm, cap_total_pf, zero_nets (the first nets
     whose segments are all 0 ohm), nets_without_res (the first nets with no segment), nets_all_zero, bad_rows (the
-    first rows of a *RES section that are not a resistance), res_zero_fraction}.
+    first rows of a *RES section that are not a resistance), res_zero_fraction, nets_unclosed, unclosed_nets, cut}.
+
+    A net starts with *D_NET and ends with *END. nets_unclosed: the nets without their *END line (unclosed_nets: the
+    first ones, with the line of their *D_NET). cut: {net, line, last_line} when the file ends inside a net (a file
+    that a tool did not finish, or a copy that stopped), else None. The counts of such a file are of a part of the
+    extraction.
 
     A resistance is one number or a triplet (best:typical:worst). A triplet is one segment: its typical value goes
     into the sum, the segments of 0 ohm (below 1e-6 ohm) are counted for each of the three corners (res_zero_by_corner; a single
@@ -60,16 +66,22 @@ def read_spef(path, examples=5):
     out = {"design": None, "r_unit": None, "c_unit": None, "unit_errors": [], "nets": 0, "nets_with_res": 0, "res_segments": 0,
            "res_zero_segments": 0, "res_negative_segments": 0, "res_bad_rows": 0, "res_total_ohm": 0.0, "cap_total_pf": 0.0,
            "zero_nets": [], "nets_without_res": [], "nets_all_zero": 0, "bad_rows": [], "res_zero_by_corner": [0, 0, 0],
-           "triplets": 0}
+           "triplets": 0, "nets_unclosed": 0, "unclosed_nets": [], "cut": None}
     r_scale, c_scale = 1.0, 1.0
     names = {}
     section = None
-    net, net_segments, net_zero = None, 0, 0
+    net, net_segments, net_zero, net_line = None, 0, 0, 0
+    number = 0
 
-    def close():
+    def close(ended):
+        """The end of the open net: at its *END line (ended), or at the next *D_NET or the end of the file (not ended)."""
         if net is None:
             return
         name = names.get(net, net)
+        if not ended:
+            out["nets_unclosed"] += 1
+            if len(out["unclosed_nets"]) < examples:
+                out["unclosed_nets"].append("{}, line {}".format(name, net_line))
         if net_segments == 0:
             if len(out["nets_without_res"]) < examples:
                 out["nets_without_res"].append(name)
@@ -89,9 +101,9 @@ def read_spef(path, examples=5):
             if line.startswith("*"):
                 word = line.split(None, 1)[0]
                 if word == "*D_NET" or word == "*R_NET":
-                    close()
+                    close(False)
                     parts = line.split()
-                    net, net_segments, net_zero = parts[1] if len(parts) > 1 else "?", 0, 0
+                    net, net_segments, net_zero, net_line = parts[1] if len(parts) > 1 else "?", 0, 0, number
                     section = "net"
                     out["nets"] += 1
                     total = spef_value(parts[2]) if len(parts) > 2 else None
@@ -102,7 +114,7 @@ def read_spef(path, examples=5):
                     section = word[1:].lower()
                     continue
                 if word == "*END":
-                    close()
+                    close(True)
                     net, section = None, None
                     continue
                 if word == "*DESIGN":
@@ -155,7 +167,9 @@ def read_spef(path, examples=5):
                         out["res_zero_by_corner"][corner] += 1
                 if max(abs(v) for v in values) < ZERO_OHM:
                     net_zero += 1
-    close()
+    if net is not None:
+        out["cut"] = {"net": names.get(net, net), "line": net_line, "last_line": number}
+    close(False)
     if out["r_unit"] is None:
         out["unit_errors"].append("no *R_UNIT line")
     if out["c_unit"] is None:
@@ -170,6 +184,15 @@ def check_spef(counts, max_zero_fraction=MAX_ZERO_FRACTION):
     """The verdict of the resistance check: ("valid", None) or ("invalid", reason)."""
     if counts["nets"] == 0:
         return "invalid", "the file has no net (*D_NET): nothing was extracted"
+    if counts["cut"]:
+        cut = counts["cut"]
+        return "invalid", ("the file ends inside the net {} (the net starts in line {}, the file ends in line {}): the net has "
+                           "no *END line. The file is not complete: a tool did not finish it, or a copy stopped. The counts "
+                           "are of the part that is there ({} nets).").format(cut["net"], cut["line"], cut["last_line"], counts["nets"])
+    if counts["nets_unclosed"]:
+        return "invalid", ("{} of {} nets have no *END line (first: {}): the file is damaged or not complete, and its "
+                           "segments cannot be counted for each net.").format(
+                               counts["nets_unclosed"], counts["nets"], "; ".join(counts["unclosed_nets"][:2]))
     if counts["unit_errors"]:
         return "invalid", ("the units of the file are not supported: {}. The check knows OHM, KOHM and MOHM, and FF, PF and "
                            "NF. Without the unit, the resistance values cannot be checked.").format("; ".join(counts["unit_errors"]))

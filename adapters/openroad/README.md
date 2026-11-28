@@ -87,9 +87,12 @@ no tool. It has three operations:
 - `spef`: an extracted SPEF file in (plain or `.gz`). It counts the nets, the resistance segments and the segments of
   0 ohm (below 1e-6 ohm). A resistance is one number or a triplet (`best:typical:worst`); each is one segment, and
   the segments of 0 ohm are counted for each corner (a corner without resistance is `invalid`). The
-  verdict is `invalid` when the file has no net, a missing or unknown `*R_UNIT` or `*C_UNIT`, a row of a `*RES`
+  verdict is `invalid` when the file has no net, a net without its `*END` line, a missing or unknown `*R_UNIT` or `*C_UNIT`, a row of a `*RES`
   section that is not a resistance, no resistance segment, a negative segment (-1e-9 ohm or lower), only segments of 0 ohm, or a share of
   such segments above `max_zero_fraction` (default 0.25); else `valid`. A file that cannot be read gives `not run`.
+  A file that ends inside a net (a tool that did not finish, a copy that stopped) is `invalid`: `nets_unclosed`
+  counts the nets without their `*END` line, and the other counts are of the part that is there. The format has no
+  end mark for the file, so a file that is cut exactly after an `*END` line is not found by this check.
   An extraction can end with exit code 0 and write a file without wire resistance, for example with
   `extract_parasitics -lef_res` and a technology LEF without `RESISTANCE` values.
 

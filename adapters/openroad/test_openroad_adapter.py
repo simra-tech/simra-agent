@@ -609,6 +609,39 @@ class SpefCheck(unittest.TestCase):
             # Negative control: the same net with a plain value and the units is valid.
             self.assertEqual(orspef.check_spef(self.spef(work, net.format("1 n1:1 n1:2 12.5\n")))[0], "valid")
 
+    def test_a_file_that_ends_inside_a_net_is_invalid(self):
+        # The extraction of the fixture, cut after the first resistance row of its first net: a file that a tool
+        # did not finish, or a copy that stopped. The part that is there has one net with resistance.
+        text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))
+        first_row = text.index("\n", text.index("*RES\n") + 5) + 1
+        with tempfile.TemporaryDirectory() as work:
+            path = os.path.join(work, "cut.spef")
+            with open(path, "w") as f:
+                f.write(text[:first_row])
+            counts = orspef.read_spef(path)
+            self.assertEqual((counts["nets"], counts["res_segments"], counts["nets_unclosed"]), (1, 1, 1))
+            self.assertEqual(counts["cut"]["net"], "_0000_")
+            status, reason = orspef.check_spef(counts)
+            self.assertEqual(status, "invalid")
+            self.assertIn("the file ends inside the net _0000_", reason)
+            self.assertIn("no *END line", reason)
+            # A cut inside the header of a later net, and a net that starts before the net before it has ended.
+            second = text.index("*D_NET", text.index("*D_NET") + 1)
+            with open(path, "w") as f:
+                f.write(text[:second] + "*D_NET *71 0.0005\n*CONN\n")
+            self.assertIn("the file ends inside the net _0001_", orspef.check_spef(orspef.read_spef(path))[1])
+            net = "*D_NET n{0} 2.0\n*CONN\n*I u{0}:A I\n*CAP\n1 n{0}:1 2.0\n*RES\n1 n{0}:1 n{0}:2 12.5\n{1}"
+            open_net = self.spef(work, net.format(1, "") + net.format(2, "*END\n"))
+            self.assertEqual((open_net["nets"], open_net["nets_unclosed"], open_net["cut"]), (2, 1, None))
+            status, reason = orspef.check_spef(open_net)
+            self.assertEqual(status, "invalid")
+            self.assertIn("1 of 2 nets have no *END line (first: n1, line 6)", reason)
+            # Negative control: the same two nets, each with its *END line; and the complete fixture.
+            closed = self.spef(work, net.format(1, "*END\n") + net.format(2, "*END\n"))
+            self.assertEqual((closed["nets_unclosed"], closed["cut"]), (0, None))
+            self.assertEqual(orspef.check_spef(closed), ("valid", None))
+        self.assertEqual(orspef.read_spef(os.path.join(FIX, "acc_lef_res.spef"))["nets_unclosed"], 0)
+
     def test_a_gz_file_that_is_not_gzip_data_is_an_error_of_the_read(self):
         with tempfile.TemporaryDirectory() as work:
             path = os.path.join(work, "x.spef.gz")
@@ -951,6 +984,31 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertEqual(bad["report"][0], "spef check: invalid")
         self.assertIn("-lef_res", bad["diagnostics"][0]["message"])
         self.assertEqual(self.run_op("spef", {"spef": "none.spef"})["status"], "failed")
+
+    def test_spef_cut_inside_a_net(self):
+        text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))
+        with tempfile.TemporaryDirectory() as work:
+            def run(name, content):
+                with open(os.path.join(work, name), "w") as f:
+                    f.write(content)
+                request = {"contract": "simra.adapter/0", "experiment": None, "adapter": "openroad", "operation": "spef",
+                           "inputs": {"spef": name}, "root": work, "work_dir": work, "response_path": os.path.join(work, "response.json")}
+                with open(os.path.join(work, "request.json"), "w") as f:
+                    json.dump(request, f)
+                self.assertEqual(openroad_adapter.main(["openroad_adapter.py", os.path.join(work, "request.json")]), 0)
+                with open(request["response_path"]) as f:
+                    return json.load(f)
+
+            cut = run("cut.spef", text[:text.index("\n", text.index("*RES\n") + 5) + 1])
+            self.assertEqual(cut["status"], "failed")
+            self.assertEqual(cut["measurements"]["spef_check"]["status"], "failed")
+            self.assertIn("ends inside the net", cut["measurements"]["spef_check"]["reason"])
+            self.assertEqual((cut["measurements"]["nets"]["value"], cut["measurements"]["nets_unclosed"]["value"]), (1, 1))
+            self.assertIn("not complete", cut["diagnostics"][0]["message"])
+            self.assertNotIn("-lef_res", cut["diagnostics"][0]["message"])
+            # Negative control: the whole file.
+            whole = run("whole.spef", text)
+            self.assertEqual((whole["status"], whole["measurements"]["nets_unclosed"]["value"]), ("completed", 0))
 
 
 if __name__ == "__main__":
