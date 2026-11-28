@@ -47,10 +47,15 @@
 // For the codex arm, the proxy holds the access token of the Codex login on this host instead, and the sandbox gets
 // only the Linux Codex package (--codex-dir or SIMRA_CODEX_DIR: the vendor/<target> directory of the npm package
 // @openai/codex@<version>-linux-<arch>), mounted read-only. No login file goes into the sandbox.
+// A model with "subscription: true" in MODELS (for example openai-codex/gpt-6.2-sol) uses the same Codex login for
+// the simra and pi arms: pi's openai-codex provider calls the proxy with a placeholder token (see
+// SUBSCRIPTION_PLACEHOLDER), and the proxy puts in the token and the account of the login. Such a model has no
+// OpenCode block and does not run on the opencode arm.
 //
 // Usage: node evals/run-arm.mjs <task dir> <simra|pi|opencode|codex> [--model <id>] [--runs <dir>] [--timeout-min <n>]
 //        [--context lean|full]   (simra arm: lean leaves the reasoning of earlier turns out of each model call)
 //        [--upstream <url>] [--codex-dir <dir>]
+//        [--cpus <list>]         (the CPUs of this run, for example 2-3, in place of the list of the task environment)
 //        [--harness <checkout>]  (mount packages/, adapters/, technologies/ and workarounds/ of a checkout of this
 //                                 repository over the copy in the image, read-only: a change is tested without an
 //                                 image build. The base of the image must fit the checkout: same dependencies.)
@@ -79,6 +84,17 @@ const PREPARE_DIR = "/prepare";
 export const HARNESS_DIRS = ["packages", "adapters", "technologies", "workarounds"];
 /** The Codex backend of a ChatGPT subscription. */
 export const CODEX_UPSTREAM = "https://chatgpt.com/backend-api/codex";
+/** The upstream for pi's openai-codex provider, which adds /codex/responses to its base URL. */
+export const SUBSCRIPTION_UPSTREAM = "https://chatgpt.com/backend-api";
+/**
+ * The token that pi gets for a subscription model. pi's openai-codex provider reads the account from the token
+ * (a JWT claim) before each call, so the placeholder has the form of a token with a placeholder account. It is
+ * not signed and no API accepts it. The proxy replaces the Authorization and the account header of each request.
+ */
+export const SUBSCRIPTION_PLACEHOLDER = [{ alg: "none", typ: "JWT" }, { "https://api.openai.com/auth": { chatgpt_account_id: "placeholder-account" } }]
+	.map((part) => Buffer.from(JSON.stringify(part)).toString("base64"))
+	.concat("placeholder")
+	.join(".");
 
 /**
  * The models for the arms. keyVar: the variable that holds the key. upstream: the API that the proxy forwards to.
@@ -129,6 +145,21 @@ export const MODELS = {
 						variants: { high: { reasoningEffort: "high" } },
 					},
 				},
+			},
+		},
+	},
+	// On the Codex login of this host (a ChatGPT subscription), for the simra, pi and codex arms. pi 1.5.0 does not
+	// list this model, so the entry gives its data (context window as in the model list of Codex CLI 0.172.0).
+	"openai-codex/gpt-6.2-sol": {
+		keyVar: "OPENAI_API_KEY",
+		subscription: true,
+		upstream: SUBSCRIPTION_UPSTREAM,
+		codex: "gpt-6.2-sol",
+		pi: {
+			"openai-codex": {
+				baseUrl: BASE_URL,
+				apiKey: SUBSCRIPTION_PLACEHOLDER,
+				models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol", api: "openai-codex-responses", reasoning: true, input: ["text", "image"], contextWindow: 500_000, maxTokens: 128_000 }],
 			},
 		},
 	},
@@ -187,7 +218,7 @@ export function companionDir(taskDir, companion, dir) {
 /** The sandbox command with the companion: start /companion/<script> in the background (log: companion.log in the state mount), then the command. */
 export const companionCommand = (script, command) => ["/bin/sh", "-c", `${COMPANION_DIR}/${script} > ${STATE}/companion.log 2>&1 & exec "$0" "$@"`, ...command];
 
-export function makeWorkspace(taskDir, task, ws) {
+export function makeWorkspace(taskDir, task, ws, cpus = null) {
 	checkGenerated(taskDir, task);
 	mkdirSync(ws, { recursive: true });
 	for (const [name, src] of Object.entries(task.files)) {
@@ -198,6 +229,8 @@ export function makeWorkspace(taskDir, task, ws) {
 	}
 	const env = loadConfig(ws).environments[task.environment];
 	if (!env || env.kind !== "container") throw new Error(`environment "${task.environment}" must be a container environment`);
+	// --cpus: the CPU list of this run in place of the list of the task environment (for runs side by side).
+	if (cpus) env.cpus = cpus;
 	// In the sandbox, the task environment is the container itself.
 	const inside = { kind: "local", ...(env.cpus ? { cpus: env.cpus } : {}) };
 	writeFileSync(join(ws, "simra.local.json"), `${JSON.stringify({ environments: { [task.environment]: inside } }, null, 2)}\n`);
@@ -457,11 +490,13 @@ export function codexAccess(minutes, home = process.env.CODEX_HOME ?? join(homed
 }
 
 /** The agent command in the container. Configuration files go to the host directory state (mounted at STATE). */
-function armCommand(arm, state, prompt, modelId) {
+export function armCommand(arm, state, prompt, modelId) {
 	const model = MODELS[modelId];
 	if (arm === "simra" || arm === "pi") {
 		mkdirSync(join(state, "pi-agent"), { recursive: true });
 		writeFileSync(join(state, "pi-agent", "models.json"), JSON.stringify({ providers: model.pi }, null, 2));
+		// A subscription model: server-sent events only. The proxy has no WebSocket path, and pi would try one first.
+		if (model.subscription) writeFileSync(join(state, "pi-agent", "settings.json"), JSON.stringify({ transport: "sse" }, null, 2));
 		const ext = arm === "simra" ? ["-e", EXTENSION] : [];
 		return {
 			command: ["pi", "--session-dir", `${STATE}/sessions`, "-ne", ...ext, "-ns", "-np", "--model", modelId, "--thinking", "high", "--mode", "json", "-p", prompt],
@@ -469,6 +504,7 @@ function armCommand(arm, state, prompt, modelId) {
 		};
 	}
 	if (arm === "opencode") {
+		if (!model.opencode) throw new Error(`model "${modelId}" has no OpenCode block (a subscription model runs on the simra, pi and codex arms)`);
 		mkdirSync(join(state, "opencode", "config", "opencode"), { recursive: true });
 		// The sandbox is the boundary, as for pi, which has no permission checks. In "opencode run", a check that
 		// asks (for example a read outside /work, such as the PDK) is rejected and ends the session.
@@ -573,7 +609,9 @@ async function main() {
 	const ws = join(run, "ws");
 	const state = join(run, "state");
 	mkdirSync(join(state, "home"), { recursive: true });
-	const env = makeWorkspace(taskDir, task, ws);
+	const cpuList = opt("--cpus", null);
+	if (cpuList !== null && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(cpuList)) throw new Error(`--cpus is a CPU list such as 0-1 or 2,3, not "${cpuList}"`);
+	const env = makeWorkspace(taskDir, task, ws, cpuList);
 	// The CPUs of the run: the list of the task environment, or else the CPU list of this process.
 	if (!env.cpus) env.cpus = ownCpus() ?? undefined;
 	const engine = env.engine ?? "podman";
@@ -617,7 +655,8 @@ async function main() {
 		cmd.command = companionCommand(companion.script, cmd.command);
 	}
 
-	const access = cmd.codex ? codexAccess(timeoutMin) : { key: process.env[model.keyVar] ?? loadDotEnv()[model.keyVar] };
+	const subscription = Boolean(cmd.codex || model.subscription);
+	const access = subscription ? codexAccess(timeoutMin) : { key: process.env[model.keyVar] ?? loadDotEnv()[model.keyVar] };
 	if (!access.key) throw new Error(`${model.keyVar} is not set`);
 	const { proxyDir, stop: stopProxy } = await startProxy(run, access.key, upstream, { engine, imageId, headers: access.headers });
 
@@ -659,7 +698,7 @@ async function main() {
 		task: task.name,
 		arm,
 		model: modelId,
-		model_access: cmd.codex ? "subscription" : "api",
+		model_access: cmd.codex || model.subscription ? "subscription" : "api",
 		...(cmd.codex ? { codex_version: cmd.version } : {}),
 		request_models: [...new Set(calls.map((c) => c.request_model))],
 		response_models: [...new Set(calls.map((c) => c.response_model))],
