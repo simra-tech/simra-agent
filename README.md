@@ -275,6 +275,9 @@ does not have is `missing`.
    when it finds no DC point. The first diagnostic names the log line. A value of such a run can be of an earlier
    analysis, so no requirement uses it. A convergence fallback that finds the point (gmin stepping, source
    stepping) is not a failure: the run is `completed` with its warnings.
+4. Without the input `measurements`, the adapter reports each name of the output: the values, and each `meas`
+   that failed, as `failed` with the value `null`. The memory report at the end of an ngspice batch run
+   (`Stack = 0 bytes.`) is not a result.
 
 ## Run a long job
 

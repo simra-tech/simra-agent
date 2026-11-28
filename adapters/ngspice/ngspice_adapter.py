@@ -10,7 +10,9 @@ Operation "simulate". Inputs:
                 a process corner. Environment variables such as $PDK_ROOT are expanded.
   measurements  optional map {name: unit}. Names are read from "name = value" lines in the ngspice output
                 (from "meas" or "print"). The unit is declared by the caller; the adapter does not check it.
-                Without this map, the adapter reports every "name = value" line it finds.
+                Without this map, the adapter reports every "name = value" line it finds, and each "meas" that
+                failed (as "failed" with value null). The memory report at the end of an ngspice batch run
+                ("Stack = 0 bytes.") is not a result.
                 The value is a plain number in the declared unit. A line with a text after the number
                 ("vout = 2 mV") gives "failed" with value null: the adapter does not read a unit or a scale from
                 the text. Accepted after the number: what "meas" prints (at=, targ=, trig=, from=, to=) and the
@@ -74,7 +76,9 @@ NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 VALUE_LINE = re.compile(r"^\s*([A-Za-z_][\w.\[\]()]*)\s*=\s*(" + NUMBER + r")(\s.*)?$")
 # What an ngspice "meas" prints after its value: "at=", "targ=", "trig=", "from=" and "to=", each with a number.
 MEAS_TRAILER = re.compile(r"^(?:\s*(?:at|targ|trig|from|to)=\s*" + NUMBER + r")*$", re.IGNORECASE)
-MEAS_FAILED = re.compile(r"^\s*meas\s+\w+\s+(\S+)\s.*failed!", re.IGNORECASE)
+# The memory report at the end of an ngspice batch run ("Stack = 0 bytes.", "Library pages = 2.371 MB."): no result.
+RESOURCE_LINE = re.compile(r"=\s*" + NUMBER + r"\s+(?:bytes|kB|MB|GB)\.\s*$")
+MEAS_FAILED = re.compile(r"^\s*\.?meas(?:ure)?\s+\w+\s+(\S+)\s.*failed!", re.IGNORECASE)
 MEAS_ERROR = re.compile(r"^\s*Error:\s*measure\s+(\S+)", re.IGNORECASE)
 # ngspice prints this line when an analysis ends with an error (no DC point, time step too small, ...).
 ABORTED_LINE = re.compile(r"^\s*\S+ simulation\(s\) aborted\s*$", re.IGNORECASE)
@@ -347,6 +351,8 @@ def parse_log(lines, wanted):
     diagnostics = []
     for number, line in enumerate(lines, 1):
         source = "work/ngspice.log:{}".format(number)
+        if RESOURCE_LINE.search(line):
+            continue
         m = VALUE_LINE.match(line)
         if m:
             name, text = m.group(1), (m.group(3) or "").strip()
@@ -367,8 +373,8 @@ def parse_log(lines, wanted):
     table, sources = parse_rows(lines)
     columns = table["columns"] if table else []
     found = {name: [r for r in rs if r[0] is not None] for name, rs in results.items()}
-    # Without the map: each name with a value line (read or not).
-    names = list(wanted.keys()) if wanted else sorted(n for n, rs in results.items() if found[n] or any(r[2] for r in rs))
+    # Without the map: each name with a result in the output, also a "meas" that failed.
+    names = list(wanted.keys()) if wanted else sorted(results)
     measurements = {}
     for name in names:
         # A wanted ROW column is reported as <name>.min and <name>.max (below), not as a missing scalar.

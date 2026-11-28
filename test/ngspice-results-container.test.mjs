@@ -77,6 +77,17 @@ for (const [name, { config, skip }] of Object.entries(environments)) {
 		assert.ok(Math.abs(m.trise.value / (Math.log(9) * 1e-6) - 1) < 0.01, `trise = ${m.trise.value}`);
 	});
 
+	test(`ngspice: without the map of measurements, a failed .meas is reported and the memory report is not (${name})`, { skip, timeout: 120_000 }, async (t) => {
+		// A deck without a control block: ".meas tran vend" has a value, ".meas tran tcross" has no crossing.
+		const simulate = design(t, name, config, ["meas-no-control.spice"]);
+		const { status, measurements: m, diagnostics } = await simulate("meas-no-control.spice");
+		assert.equal(status, "completed", JSON.stringify(diagnostics));
+		assert.deepEqual(Object.keys(m).sort(), ["tcross", "vend"]);
+		assert.deepEqual([m.tcross.status, m.tcross.value], ["failed", null]);
+		// The control: the measurement with a value.
+		assert.deepEqual([m.vend.status, m.vend.value], ["measured", 1]);
+	});
+
 	test(`ngspice: an aborted analysis is a failed run, a fallback that converges is not (${name})`, { skip, timeout: 120_000 }, async (t) => {
 		const simulate = design(t, name, config, ["op-aborted.spice", "op-aborted-second.spice", "op-gmin-stepping.spice"]);
 		// No operating point; the control block ends with "quit", so ngspice exits with code 0.
