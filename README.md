@@ -265,6 +265,11 @@ does not have is `missing`.
    result is a failed `meas` (for example in a second analysis), the measurement is `failed` with the value `null`,
    and the reason names the earlier value, which is not used. Give each analysis its own measurement names to keep
    each result.
+2. The value is a plain number in the declared unit. A line with a text after the number, for example
+   `vout = 2 mV`, is `failed` with the value `null`: the adapter does not read a unit or a scale from the text (it
+   read this line as 2 V before). Print the plain number, for example `echo vout = $&vout` or `print vout`. The
+   adapter accepts what `meas` prints after its value (`at=`, `targ=`, `trig=`, `from=`, `to=`) and the declared
+   unit itself (`vout = 0.002 V` with the unit `V`).
 
 ## Run a long job
 

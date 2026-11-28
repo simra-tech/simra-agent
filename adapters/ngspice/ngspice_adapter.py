@@ -11,6 +11,10 @@ Operation "simulate". Inputs:
   measurements  optional map {name: unit}. Names are read from "name = value" lines in the ngspice output
                 (from "meas" or "print"). The unit is declared by the caller; the adapter does not check it.
                 Without this map, the adapter reports every "name = value" line it finds.
+                The value is a plain number in the declared unit. A line with a text after the number
+                ("vout = 2 mV") gives "failed" with value null: the adapter does not read a unit or a scale from
+                the text. Accepted after the number: what "meas" prints (at=, targ=, trig=, from=, to=) and the
+                declared unit itself ("vout = 0.002 V" with the unit "V").
                 The last result of a name counts. When a name has several values, the last value is used, with a
                 warning. When the last result is a failed "meas" (for example in a second analysis), the measurement
                 is "failed" with value null; the reason names the earlier value, which is not used. Give each
@@ -63,7 +67,9 @@ import sys
 
 CONTRACT = "simra.adapter/0"
 NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
-VALUE_LINE = re.compile(r"^\s*([A-Za-z_][\w.\[\]()]*)\s*=\s*(" + NUMBER + r")(?:\s.*)?$")
+VALUE_LINE = re.compile(r"^\s*([A-Za-z_][\w.\[\]()]*)\s*=\s*(" + NUMBER + r")(\s.*)?$")
+# What an ngspice "meas" prints after its value: "at=", "targ=", "trig=", "from=" and "to=", each with a number.
+MEAS_TRAILER = re.compile(r"^(?:\s*(?:at|targ|trig|from|to)=\s*" + NUMBER + r")*$", re.IGNORECASE)
 MEAS_FAILED = re.compile(r"^\s*meas\s+\w+\s+(\S+)\s.*failed!", re.IGNORECASE)
 MEAS_ERROR = re.compile(r"^\s*Error:\s*measure\s+(\S+)", re.IGNORECASE)
 DIAG_LINE = re.compile(r"^\s*(error|warning)\b[:\s]*(.*)$", re.IGNORECASE)
@@ -328,18 +334,26 @@ def parse_log(lines, wanted):
     """Return (measurements, diagnostics) from ngspice output lines, with the sweep measurements of ROW lines.
 
     The last result of a name in the output counts. A failed "meas" after a value of the same name (for example a
-    second analysis) gives "failed": the earlier value is from another analysis."""
-    results = {}  # name -> [(value, source)] in log order; the value of a failed "meas" is None
+    second analysis) gives "failed": the earlier value is from another analysis. A "name = number" line with a text
+    after the number ("2 mV") is not a value: the text can be a unit with a scale, which the adapter does not read.
+    Only the trailers of "meas" (at=, targ=, trig=, from=, to=) and the declared unit of the name are accepted."""
+    results = {}  # name -> [(value, source, reason)] in log order; a result without a value has the value None
     diagnostics = []
     for number, line in enumerate(lines, 1):
         source = "work/ngspice.log:{}".format(number)
         m = VALUE_LINE.match(line)
         if m:
-            results.setdefault(m.group(1), []).append((float(m.group(2)), source))
+            name, text = m.group(1), (m.group(3) or "").strip()
+            if MEAS_TRAILER.match(text) or (text and text == wanted.get(name)):
+                results.setdefault(name, []).append((float(m.group(2)), source, None))
+            else:
+                results.setdefault(name, []).append((None, source, (
+                    "'{}' has the text '{}' after the number: the adapter does not read a unit or a scale. Print a "
+                    "plain number in the unit of the measurement").format(line.strip(), text)))
             continue
         m = MEAS_FAILED.match(line) or MEAS_ERROR.match(line)
         if m:
-            results.setdefault(m.group(1), []).append((None, source))
+            results.setdefault(m.group(1), []).append((None, source, None))
         m = DIAG_LINE.match(line)
         if m and len(diagnostics) < MAX_DIAGNOSTICS:
             diagnostics.append({"severity": m.group(1).lower(), "message": line.strip(), "source": source})
@@ -347,7 +361,8 @@ def parse_log(lines, wanted):
     table, sources = parse_rows(lines)
     columns = table["columns"] if table else []
     found = {name: [r for r in rs if r[0] is not None] for name, rs in results.items()}
-    names = list(wanted.keys()) if wanted else sorted(name for name in found if found[name])
+    # Without the map: each name with a value line (read or not).
+    names = list(wanted.keys()) if wanted else sorted(n for n, rs in results.items() if found[n] or any(r[2] for r in rs))
     measurements = {}
     for name in names:
         # A wanted ROW column is reported as <name>.min and <name>.max (below), not as a missing scalar.
@@ -357,7 +372,7 @@ def parse_log(lines, wanted):
         if name not in results:
             measurements[name] = {"value": None, "unit": unit, "status": "missing"}
             continue
-        value, source = results[name][-1]
+        value, source, reason = results[name][-1]
         if value is not None:
             measurements[name] = {"value": value, "unit": unit, "status": "measured", "source": source}
             if len(found[name]) > 1:
@@ -366,9 +381,10 @@ def parse_log(lines, wanted):
                                         name, len(found[name]))})
             continue
         measurements[name] = {"value": None, "unit": unit, "status": "failed", "source": source}
-        if found[name]:
+        if reason is None and found[name]:
             reason = ("the last result of {} in the output is a failure; the value {:g} of {} is from an earlier "
-                      "analysis and is not used").format(name, *found[name][-1])
+                      "analysis and is not used").format(name, *found[name][-1][:2])
+        if reason:
             measurements[name]["reason"] = reason
             diagnostics.append({"severity": "warning", "source": source, "message": reason})
     if table:

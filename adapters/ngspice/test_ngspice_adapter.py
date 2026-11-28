@@ -45,6 +45,29 @@ class ParseLogTest(unittest.TestCase):
         m, _ = adapter.parse_log(read_log("meas-last-measured.log"), {"f3db": "Hz"})
         self.assertEqual(m["f3db"], {"value": 158.778, "unit": "Hz", "status": "measured", "source": "work/ngspice.log:21"})
 
+    def test_text_after_the_number_is_not_a_scale(self):
+        # fixtures/value-trailers.log (ngspice 47): node a has 2 mV. The deck prints it as "v_mv = 2 mV", as
+        # "v_text = 2 (millivolt)", as "v_unit = 0.002 V" and, with print, as "v(a) = 2.000000e-03".
+        wanted = {"v_mv": "V", "v_text": "V", "v_unit": "V", "v(a)": "V", "vmax": "V", "vavg": "V", "trise": "s", "t50": "s", "vend": "V"}
+        m, diags = adapter.parse_log(read_log("value-trailers.log"), wanted)
+        for name, text in (("v_mv", "'mV'"), ("v_text", "'(millivolt)'")):
+            self.assertEqual((m[name]["status"], m[name]["value"], m[name]["unit"]), ("failed", None, "V"), name)
+            self.assertIn(text, m[name]["reason"])
+        self.assertEqual(m["v_mv"]["source"], "work/ngspice.log:12")
+        self.assertEqual([d["source"] for d in diags if d["severity"] == "warning"], ["work/ngspice.log:12", "work/ngspice.log:13"])
+        # The controls. A plain number, and a number with the declared unit as its text: the value.
+        self.assertEqual(m["v(a)"], {"value": 0.002, "unit": "V", "status": "measured", "source": "work/ngspice.log:15"})
+        self.assertEqual(m["v_unit"], {"value": 0.002, "unit": "V", "status": "measured", "source": "work/ngspice.log:14"})
+        # What "meas" prints after its value (at=, from= to=, targ= trig=) is not text of the value.
+        self.assertEqual([m[n]["value"] for n in ("vmax", "vavg", "trise", "t50", "vend")],
+                         [0.999955, 0.899955, 2.19721e-06, 6.93653e-07, 0.999877])
+        # Without a declared unit, a text after the number is never read.
+        auto, _ = adapter.parse_log(read_log("value-trailers.log"), {})
+        self.assertEqual([auto[n]["status"] for n in ("v_mv", "v_text", "v_unit", "v(a)", "vmax")],
+                         ["failed", "failed", "failed", "measured", "measured"])
+        # Another unit than the declared one is not read either.
+        self.assertEqual(adapter.parse_log(["v_unit = 0.002 V"], {"v_unit": "mV"})[0]["v_unit"]["status"], "failed")
+
     def test_all_values_without_request(self):
         m, _ = adapter.parse_log(read_log(), {})
         self.assertEqual(sorted(m), ["gain_db", "inoise_spectrum[0]", "pm_deg", "ugf_hz"])

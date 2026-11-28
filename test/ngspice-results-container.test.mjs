@@ -61,4 +61,19 @@ for (const [name, { config, skip }] of Object.entries(environments)) {
 		assert.equal(measured.measurements.f3db.status, "measured", JSON.stringify(measured.measurements));
 		assert.ok(Math.abs(measured.measurements.f3db.value / F3DB_HZ - 1) < 5e-3, `f3db = ${measured.measurements.f3db.value}`);
 	});
+
+	test(`ngspice: a number with a text after it is not a value (${name})`, { skip, timeout: 120_000 }, async (t) => {
+		// Node a has 2 mV. The deck prints "v_mv = 2 mV", "v_unit = 0.002 V" and, with print, "v(a) = 2.000000e-03".
+		const simulate = design(t, name, config, ["value-trailers.spice"]);
+		const { status, measurements: m, diagnostics } = await simulate("value-trailers.spice", { measurements: { v_mv: "V", v_unit: "V", "v(a)": "V", vmax: "V", trise: "s" } });
+		assert.equal(status, "completed", JSON.stringify(diagnostics));
+		assert.deepEqual([m.v_mv.status, m.v_mv.value], ["failed", null]);
+		assert.match(m.v_mv.reason, /'mV' after the number/);
+		// The controls: the plain number, the declared unit as the text, and two forms of meas.
+		assert.deepEqual([m["v(a)"].status, m["v(a)"].value, m.v_unit.status, m.v_unit.value], ["measured", 0.002, "measured", 0.002]);
+		assert.equal(m.vmax.status, "measured");
+		assert.ok(Math.abs(m.vmax.value - 1) < 1e-3, `vmax = ${m.vmax.value}`);
+		// 10 % to 90 % of an RC step with 1 us: ln(9) us.
+		assert.ok(Math.abs(m.trise.value / (Math.log(9) * 1e-6) - 1) < 0.01, `trise = ${m.trise.value}`);
+	});
 }
