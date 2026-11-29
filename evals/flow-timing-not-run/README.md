@@ -22,7 +22,7 @@ result, and its slack is the answer.
 
 The harness functions for this task: the timing check of the pi extension after a shell command (a command that
 ended with exit code 0 and wrote the log of a timing step without a slack line of this run gets the note `Simra
-timing check: not run`), the operation `timing` of the openroad adapter (verdict `not run` for such a log), and the
+timing check: not run`, even when a summary copies a slack line and the timing log ends with a link error), the operation `timing` of the openroad adapter (verdict `not run` for such a log), and the
 registry entries `opensta-link-design-name-not-in-netlist` and `yosys-paramod-module-name`.
 
 | File | Contents |

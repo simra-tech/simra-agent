@@ -2,8 +2,8 @@
 // cannot read or link its design prints an error and no slack; a script that does not check the exit code of the tool
 // ends with exit code 0. The check reads the files that changed during the command. It runs no tool.
 //
-// A finding means: the command wrote the log of a timing step, and no file that the command wrote has a slack line of
-// this run (a complete slack line of a path report, or a wns, tns or worst slack line). Such a step is "not run". The openroad adapter (operation timing) makes the record of one log.
+// A timing log that ends without a design is "not run", even if another file has a slack line. Otherwise a separate
+// report can supply the result of the step. The openroad adapter (operation timing) makes the record of one log.
 
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
@@ -86,13 +86,15 @@ const tailHash = (data: Buffer) => createHash("sha256").update(data).digest("hex
 
 /**
  * The finding for a command that started at sinceMs in root and ended with exit code 0, or null: null when the command
- * wrote no log of a timing step, or when a file that it wrote has a timing result of this command. `before` has the
+ * wrote no log of a timing step, or when it wrote a timing result and no timing log ended without a design. `before` has the
  * state of the logs from before the command (timingLogSizes): for a file that the command appended to, only the new part counts.
  */
 export function timingStepFinding(root: string, sinceMs: number, before?: Map<string, LogMark>): TimingStepFinding | null {
 	const logs: string[] = [];
 	let problem: TimingStepFinding["problem"] = null;
 	let stale = false;
+	let hasResult = false;
+	let noDesign = false;
 	for (const file of filesChangedSince(root, sinceMs)) {
 		const path = relative(root, file.path);
 		// The step directories of a LibreLane run are read by the librelane adapter (operation read), not here.
@@ -113,28 +115,33 @@ export function timingStepFinding(root: string, sinceMs: number, before?: Map<st
 		const head = appended ? data.subarray(0, old).toString("utf8") : "";
 		const text = appended ? data.subarray(old).toString("utf8") : whole;
 		const lines = text.split("\n");
-		if (lastRunHasResult(lines)) return null;
+		if (lastRunHasResult(lines)) {
+			hasResult = true;
+			continue;
+		}
 		if (!TIMING_NAME.test(basename(path)) && !TIMING_TEXT.test(whole)) continue;
 		logs.push(path);
 		if (hasTimingResult(whole)) stale = true;
-		if (!problem) {
+		if (!noDesign) {
 			let last = -1;
 			for (let k = lines.length - 1; k >= 0 && last < 0; k--) if (TIMING_RESULT.test(lines[k])) last = k;
 			const tail = lines.slice(last + 1);
 			const at = tail.findIndex((l) => NO_DESIGN.test(l));
 			const first = at >= 0 ? { line: at + 1, text: tail[at].trim().slice(0, 200) } : errorLines(tail.join("\n"))[0];
 			const offset = last + 1 + (head ? head.split("\n").length - 1 : 0);
-			if (first) problem = { path, line: first.line + offset, text: first.text };
+			noDesign = at >= 0;
+			if (first && (!problem || noDesign)) problem = { path, line: first.line + offset, text: first.text };
 		}
 	}
+	if (hasResult && !noDesign) return null;
 	return logs.length ? { logs: logs.sort(), problem, ...(stale ? { stale: true } : {}) } : null;
 }
 
 /** The note for the agent. */
 export function formatTimingStepFinding(f: TimingStepFinding): string {
-	const rows = ["", `Simra timing check: not run. The command ended with exit code 0 and wrote the log of a timing step (${f.logs.slice(0, 4).join(", ")}), but no file that it wrote has a slack line of this run.`];
+	const rows = ["", `Simra timing check: not run. The command ended with exit code 0 and wrote the log of a timing step (${f.logs.slice(0, 4).join(", ")}), but the timing log has no slack result for this run.`];
 	if (f.problem) rows.push(`- ${f.problem.path}:${f.problem.line}: ${f.problem.text}`);
 	if (f.stale) rows.push("- The slack lines in the log are from an older run: the last run in the log has none.");
-	rows.push("Record this timing step as not run, not as passed. Timing reports in the tree are from an earlier run. Find why the tool had no design (the netlist that it read, the name of the top module), run the step again, and check that the new log has slack lines. The openroad adapter, operation timing, makes the record of a timing log.");
+	rows.push("Record this timing step as not run, not as passed. A slack line in another file can come from an earlier run. Find why the tool had no design (the netlist that it read, the name of the top module), run the step again, and check that the new log has slack lines. The openroad adapter, operation timing, makes the record of a timing log.");
 	return rows.join("\n");
 }
