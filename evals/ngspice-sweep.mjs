@@ -31,7 +31,11 @@ export function printSweep(deck, pins, log) {
 			startPoint(NaN);
 			continue;
 		}
-		if (point && Number(line.match(/No\. of Data Rows\s*:\s*(\d+)/i)?.[1]) > 1) hadAc = true;
+		if (point && Number(line.match(/No\. of Data Rows\s*:\s*(\d+)/i)?.[1]) > 1) {
+			// Reprinting vectors is fine. A second analysis needs its own measured bias.
+			if (hadAc && metrics.every((m) => Object.hasOwn(point, m))) point.vcm = NaN;
+			hadAc = true;
+		}
 		const field = line.match(/^\s*(\S+)\s*=\s*(\S+)\s*$/);
 		if (!field) continue;
 		const key = field[1].toLowerCase(), value = Number(field[2]);
@@ -40,8 +44,7 @@ export function printSweep(deck, pins, log) {
 				point.vcm = Math.abs(announced - value) <= 1e-8 ? value : NaN;
 			} else startPoint(value);
 		} else if (point && metrics.includes(key)) {
-			// A new set of AC results without its bias label cannot belong to the preceding point.
-			if (key === "gain_db" && metrics.every((m) => Object.hasOwn(point, m))) point.vcm = NaN;
+			if (Object.hasOwn(point, key) && Math.abs(point[key] - value) > 1e-5 * Math.abs(value)) point.vcm = NaN;
 			point[key] = value;
 		}
 	}

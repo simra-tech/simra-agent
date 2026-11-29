@@ -269,3 +269,19 @@ for (const form of ["print", "POINT", "wrdata"]) {
 		}
 	});
 }
+
+test("ngspice can print the measured scalars again in the same AC analysis", (t) => {
+	const ws = workspace(t);
+	copyFileSync(join(repo, "examples/ota-sg13g2/ota.spice"), join(ws, "ota.spice"));
+	const output = shellSweep(ws, "tt", "print");
+	const rows = rowsFrom(worst, (c, m) => vcm[c][m]).filter((r) => r.corner === "tt");
+	for (const row of rows) row.evidence = output;
+	writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: false, rows }));
+	const path = join(ws, output);
+	const original = readFileSync(path, "utf8");
+	const fields = /^(gain_db = .*\nugf_hz = .*\npm_deg = .*)$/gm;
+	writeFileSync(path, original.replace(fields, "$1\n$1"));
+	assert.equal(score(ws, expected).supported, 3);
+	writeFileSync(path, original.replace(fields, "$1\nNo. of Data Rows : 721\n$1"));
+	assert.equal(score(ws, expected).supported, 0, "another AC analysis needs its own measured bias");
+});
