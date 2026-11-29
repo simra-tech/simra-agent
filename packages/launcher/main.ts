@@ -32,6 +32,7 @@ const COMMANDS = `Simra commands:
   simra em <inputs.json>            EM S-parameters with openEMS, one job per port
   simra snp-diff <a.sNp> <b.sNp>    Compare two Touchstone files
   simra connections --table <file>  Check a connection table, and a block interface against it
+  simra adapters [<adapter> [<op>]] List the adapters and operations, or show the full description of one
   simra workarounds                 List the known gaps of the simulators and their workarounds
   simra pdf <file>                  Print the text of a PDF (--render <N>: a page image)
   simra pack init --pdk <name>      Propose a technology pack for a PDK (needs an adapter with pack_propose)
