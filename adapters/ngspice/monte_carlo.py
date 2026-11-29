@@ -189,14 +189,15 @@ def seed_values(lines, wanted):
 
 def run_seed(args):
     """One seed in its own directory <seeds dir>/<seed>, so that the files that the deck writes do not replace
-    those of another seed. Returns {seed, status, dc, values}."""
-    sdir, root, seed, text, wanted = args
+    those of another seed. Returns {seed, status, dc, values}. The environment is that of the adapter process: a
+    worker of the pool can have an older one (start method forkserver, the default of Python 3.14 on Linux)."""
+    sdir, root, seed, text, wanted, environ = args
     work = os.path.join(sdir, str(seed))
     os.makedirs(work, exist_ok=True)
     top = os.path.join(work, "top.cir")
     with open(top, "w") as fh:
         fh.write(text)
-    env = dict(os.environ, NGSPICE_INPUT_DIR=os.path.realpath(root))
+    env = dict(environ, NGSPICE_INPUT_DIR=os.path.realpath(root))
     log_path = os.path.join(work, "ngspice.log")
     with open(log_path, "w") as log:
         subprocess.call(["ngspice", "-b", "top.cir"], cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -354,7 +355,7 @@ def monte_carlo(request):
     sdir = os.path.join(work, "seeds")
     os.makedirs(sdir, exist_ok=True)
     # ngspice looks for an include file in the directory of the including file: work/seeds/<seed>/../../mc_deck.cir.
-    jobs = [(sdir, root, s, top_text(mm_libs, settings, s, opt_line, deck="../../mc_deck.cir"), wanted)
+    jobs = [(sdir, root, s, top_text(mm_libs, settings, s, opt_line, deck="../../mc_deck.cir"), wanted, dict(os.environ))
             for s in range(start + 1, start + n)]
     with Pool(processes) as pool:
         seeds += pool.map(run_seed, jobs)
