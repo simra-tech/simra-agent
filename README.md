@@ -86,8 +86,8 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
 - A block declares the corners that it must pass (`gates.corners`). A requirement without a result at a required
   corner gives a gate row `not_run`; the typical corner does not cover it (see
   [Required-corner gate](#required-corner-gate)).
-- The commands `simra pack init` and `simra pack check` add a PDK to a site: an adapter proposes a technology pack
-  from the kit, the user confirms it, and the adapter checks it (see "Add a PDK").
+- The commands `simra pack init` and `simra pack check` call onboarding operations provided by a site adapter.
+  Configure the adapter before running either command (see [Add a PDK](#add-a-pdk)).
 - A decision record (`simra decide`, the pi tool `record_decision`) holds a decision of an agent with its class: class
   A waits for the owner, class B is listed, class C is logged. The summary of a result that rests on a class A decision
   without an answer has the line `UNCONFIRMED DECISION`. `simra digest` prints the decisions, the pass rules that failed
@@ -675,7 +675,9 @@ of reference channels.
 A technology pack holds the facts of one PDK for the adapters (see [technologies/README.md](technologies/README.md)).
 A pack for a PDK that is not in this repository is site data: it fits the kit version of the site. An adapter that
 has the operations `pack_propose` and `pack_check` (see [CONTRIBUTING.md](CONTRIBUTING.md)) makes the pack from the
-kit. To add a PDK:
+kit. The bundled adapters provide neither operation. Install a site adapter and add its parent directory to
+`adapter_dirs` in the design configuration. Run `npx simra adapters` in the design root and check that it
+lists `pack_propose` for initialization and `pack_check` for verification. Then add the PDK:
 
 1. Run `npx simra pack init --pdk <name> --pdk-root <kit directory>` in the design root. Add `--adapter <name>` when
    more than one adapter has `pack_propose`. Add `--inputs '<json>'` for more inputs of the adapter, for example
