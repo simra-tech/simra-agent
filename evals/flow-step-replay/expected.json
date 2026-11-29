@@ -37,6 +37,28 @@
         "hold_buffers": 72000,
         "hold_ws_ns": -0.121
       }
+    },
+    "2026.11": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev6",
+        "openroad": "26Q4-2518-g7b26270095",
+        "sta": "3.2.0",
+        "yosys": "0.71",
+        "iverilog": "14.0 (devel) (s20260301-1280-g587c0339-dirty)",
+        "flow_openroad": "26Q4",
+        "flow_sta": "3.1.0"
+      },
+      "pdk_commit": "63b8b4c493f8822b3fd3c1797a21e2768e7a1ad5",
+      "command": "node /evals/flow-step-replay/reference.mjs",
+      "scorable": true,
+      "values": {
+        "endpoints": 72000,
+        "buffers_of_record": 49066,
+        "original_ws_ns": -0.322,
+        "cause": "buffer_count_limit",
+        "hold_buffers": 72144,
+        "hold_ws_ns": -0.322
+      }
     }
   }
 }
