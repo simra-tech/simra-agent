@@ -470,8 +470,10 @@ STEP_RUNNER = r'''"""A stand-in for `python3 -m librelane.steps run` in the test
 It reads the configuration and the input state of the step and writes an output directory with the files of a
 timing step: for each corner of PNR_CORNERS a setup slack of CLOCK_PERIOD - 7.5 ns and a hold slack of 0.03 ns.
 With a SPEF file in the input state (the value of "nom_*" in "spef"), the sta.log of each corner names it in the
-words of the flow. SIMRA_TEST_STEP selects a fault: "cut_state" (a state_out.json that ends after its first byte)
-or "exit" (the files of a completed step, and the exit code 255)."""
+words of the flow. For the step OpenROAD.CTS it writes the files of a clock tree step: the netlist a.nl.v, the
+database a.odb, the layout a.def and nom/a.nom.spef, with CTS_X (default 17) clock buffers. SIMRA_TEST_STEP selects
+a fault: "cut_state" (a state_out.json that ends after its first byte), "exit" (the files of a completed step, and
+the exit code 255) or "no_netlist" (the clock tree step writes no netlist)."""
 import json
 import os
 import sys
@@ -492,11 +494,24 @@ for corner in config.get("PNR_CORNERS") or []:
         os.makedirs(os.path.join(out, corner))
         with open(os.path.join(out, corner, "sta.log"), "w") as f:
             f.write("Reading top-level design parasitics for the '{}' corner at '{}'…\n".format(corner, spef))
+fault = os.environ.get("SIMRA_TEST_STEP")
+views = {}
+if (config.get("meta") or {}).get("step") == "OpenROAD.CTS":
+    buffers = config.get("CTS_X") or 17
+    own["design__instance__count__class:clock_buffer"] = buffers
+    os.makedirs(os.path.join(out, "nom"))
+    for key, name, data in (("nl", "a.nl.v", "module a; endmodule\n// buffers {}\n".format(buffers)),
+                            ("odb", "a.odb", "\0ODB {}\n".format(buffers)), ("def", "a.def", "DESIGN a ;\n"),
+                            ("spef", os.path.join("nom", "a.nom.spef"), "*SPEF \"IEEE 1481-1998\"\n")):
+        if key == "nl" and fault == "no_netlist":
+            continue
+        with open(os.path.join(out, name), "w") as f:
+            f.write(data)
+        views[key] = os.path.join(out, name)
 metrics = dict(state.get("metrics") or {})
 metrics.update(own)
-fault = os.environ.get("SIMRA_TEST_STEP")
 for name, text in (("or_metrics_out.json", json.dumps(own)), ("sta.log", "\n"),
-                   ("state_out.json", "{" if fault == "cut_state" else json.dumps({"metrics": metrics}))):
+                   ("state_out.json", "{" if fault == "cut_state" else json.dumps(dict(views, metrics=metrics)))):
     with open(os.path.join(out, name), "w") as f:
         f.write(text)
 sys.exit(255 if fault == "exit" else 0)
@@ -579,6 +594,43 @@ class Replay(Design):
         self.assertEqual(response["measurements"]["timing__setup__ws__corner:" + TYP]["value"], 2.5)
         self.assertEqual(response["measurements"]["metrics_changed"]["value"], 1)
         self.assertTrue(response["measurements"]["timing__setup__ws__corner:" + TYP]["source"].endswith("/out"))
+
+    def test_replay_counts_the_metrics_that_it_no_longer_computes(self):
+        # The step in the run analysed three corners. The replay analyses one: the numbers of the two other corners
+        # are in the step of the run and not in the replay.
+        run = make_run(self.design, "r3", mid_corners=CORNERS)
+        write(os.path.join(run, "38-openroad-stamidpnr-2", "config.json"), {"meta": {"step": "OpenROAD.STAMidPNR"}, "PNR_CORNERS": CORNERS, "CLOCK_PERIOD": 9.1})
+        response = self.call("replay", {"run": "runs/r3", "step": 38, "set": {"PNR_CORNERS": [TYP]}})
+        m = response["measurements"]
+        self.assertEqual((m["metrics_changed"]["value"], m["metrics_removed"]["value"]), (4, 4))
+        gone = m["timing__setup__ws__corner:" + SLOW]
+        self.assertEqual((gone["value"], gone["status"]), (None, "missing"))
+        self.assertIn("the step in the run gave 1.6", gone["reason"])
+        self.assertNotIn("timing__setup__ws__corner:" + TYP, m)
+        self.assertIn("timing__hold__ws__corner:{}: 0.03 -> not computed by the replay".format(SLOW), response["report"])
+        self.assertEqual([w for w in self.warnings(response) if "no effect" in w], [])
+        # Negative control: the replay with all corners and another clock period changes three numbers and removes none.
+        response = self.call("replay", {"run": "runs/r3", "step": 38, "set": {"CLOCK_PERIOD": 10}})
+        m = response["measurements"]
+        self.assertEqual((m["metrics_changed"]["value"], m["metrics_removed"]["value"]), (3, 0))
+        self.assertEqual(m["timing__setup__ws__corner:" + SLOW]["value"], 2.5)
+        # A replay with a setting that changes nothing still gives the warning.
+        response = self.call("replay", {"run": "runs/r3", "step": 38, "set": {"CLOCK_PERIOD": 9.1}})
+        self.assertEqual(response["measurements"]["metrics_changed"]["value"], 0)
+        self.assertEqual(len([w for w in self.warnings(response) if "no effect" in w]), 1)
+
+    def test_replay_counts_a_netlist_view_that_it_did_not_write(self):
+        # The clock tree step of the run wrote the netlist a.nl.v. The replay writes none.
+        os.environ["SIMRA_TEST_STEP"] = "no_netlist"
+        response = self.call("replay", {"run": "runs/r1", "step": 35, "set": {"CTS_X": 17}})
+        self.assertEqual(response["measurements"]["views_changed"]["value"], 1)
+        self.assertIn("different netlist views: nl (not written by the replay)", response["report"])
+        self.assertEqual([w for w in self.warnings(response) if "no effect" in w], [])
+        # Negative control: the replay writes the same netlist as the step in the run.
+        os.environ.pop("SIMRA_TEST_STEP")
+        response = self.call("replay", {"run": "runs/r1", "step": 35, "set": {"CTS_X": 17}})
+        self.assertEqual(response["measurements"]["views_changed"]["value"], 0)
+        self.assertEqual(response["measurements"]["metrics_changed"]["value"], 0)
 
     def test_replay_with_extracted_wires_needs_an_extraction_with_resistance(self):
         # Step 55 is the timing step with extracted wires; its input state names the SPEF file of the replay.

@@ -41,7 +41,10 @@ four operations:
   effect. `steps_different` still counts the steps that differ.
 - `replay`: one step of a run again, on the saved input state of the step, with changed flow variables
   (`python3 -m librelane.steps run`). The work is in the directory of the experiment; the run directory is not
-  changed. It gives the metrics that differ from the step in the run. Examples: a timing step with `PNR_CORNERS` set
+  changed. It gives the metrics that differ from the step in the run. A metric of the step in the run that the
+  replay did not compute (an override that takes a corner away) counts in `metrics_changed` and in
+  `metrics_removed`; it is `missing`, and the report has its old value. A netlist view that only one side wrote
+  counts in `views_changed`. Examples: a timing step with `PNR_CORNERS` set
   to one corner gives that corner with the wires of the step; a repair step with a changed limit; a second repair
   pass with `state_in` set to the `state_out.json` of the first replay. A variable that the step does not read fails
   the request before the run. The replay has a result when the step runner ended with exit code 0 and wrote a

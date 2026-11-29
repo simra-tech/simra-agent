@@ -47,6 +47,10 @@ It runs this one step again with `python3 -m librelane.steps run`, on the saved 
 work directory. The run directory is not changed. It puts the tool directory of the `librelane` launcher first in
 PATH, as the launcher does. Measurements: the metrics that the replay computed and that differ from the metrics of
 the step in the run (name, value; the old value is in the report), metrics_changed, views_changed, runtime_s.
+A metric of the step in the run that the replay did not compute (an override that takes a corner away) counts in
+metrics_changed and in metrics_removed; its measurement is "missing" and the report has the old value. A worst
+value over the corners is then a value over fewer corners. A netlist view that only one side wrote counts in
+views_changed.
 The replay has a result when the step runner ended with exit code 0 and wrote a complete state_out.json. Without
 that the response is "failed": metrics_changed and views_changed are "failed" and no metric is given. A work
 directory that has a replay already keeps it: the files of the next replay are config-<n>.json, replay-<n>.log
@@ -374,6 +378,13 @@ def attempt_names(work):
         number += 1
 
 
+def written(state, key, directory):
+    """The file of the view `key` of a state when the step wrote it into its own directory, else None."""
+    name = os.path.basename(str((state or {}).get(key) or "")) if isinstance(state, dict) else ""
+    path = os.path.join(directory, name)
+    return path if name and os.path.isfile(path) else None
+
+
 def replay(request):
     root, work = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
@@ -471,13 +482,24 @@ def replay(request):
     old_metrics = step["fresh"]
     changed = [k for k in sorted(new_metrics) if not run_reader.VOLATILE.search(k) and old_metrics.get(k) != new_metrics[k]]
     changed.sort(key=lambda k: (not k.startswith("timing__"), k))
+    # A metric of the step in the run that the replay did not compute is a difference too (an override that takes
+    # a corner away, a step that ends earlier). The replay has no number for it.
+    removed = [k for k in sorted(old_metrics) if not run_reader.VOLATILE.search(k) and k not in new_metrics]
+    removed.sort(key=lambda k: (not k.startswith("timing__"), k))
+    # A netlist view differs when both sides wrote it with another content, and when only one side wrote it.
+    old_state = run_reader.load(os.path.join(step["dir"], "state_out.json"))
     views = []
     for key in run_reader.NETLIST_KEYS:
-        name = os.path.basename(str(new_state.get(key) or ""))
-        new_file, old_file = os.path.join(out_dir, name), os.path.join(step["dir"], name)
-        if name and os.path.isfile(new_file) and os.path.isfile(old_file) and run_reader.sha256(new_file) != run_reader.sha256(old_file):
-            views.append(key)
-    measurements["metrics_changed"] = measured(len(changed), "", source)
+        new_file, old_file = (written(state, key, directory) for state, directory in ((new_state, out_dir), (old_state, step["dir"])))
+        if new_file and old_file:
+            if run_reader.sha256(new_file) != run_reader.sha256(old_file):
+                views.append(key)
+        elif old_file:
+            views.append(key + " (not written by the replay)")
+        elif new_file:
+            views.append(key + " (not written by the step in the run)")
+    measurements["metrics_changed"] = measured(len(changed) + len(removed), "", source)
+    measurements["metrics_removed"] = measured(len(removed), "", source)
     measurements["views_changed"] = measured(len(views), "", source)
     level = run_reader.level_of(step, steps)
     # A number with the level "extracted" is a result only when the SPEF files of the replay have wire resistance.
@@ -496,11 +518,26 @@ def replay(request):
                 measurements[key] = measured(new_metrics[key], "", source, level=level)
     if len(changed) > MAX_REPORT:
         report.append("... {} more in {}".format(len(changed) - MAX_REPORT, display(os.path.join(out_dir, "or_metrics_out.json"), root)))
-    if overrides and not changed and not views:
+    for key in removed[:MAX_REPORT]:
+        report.append("{}: {} -> not computed by the replay".format(key, old_metrics[key]))
+        if isinstance(old_metrics[key], (int, float)) and not isinstance(old_metrics[key], bool) and len(measurements) < 40:
+            measurements[key] = dict(missing("", "not run: the replay did not compute this metric; the step in the run gave {}".format(
+                old_metrics[key])), source=source)
+    if len(removed) > MAX_REPORT:
+        report.append("... {} more metrics of the step in the run that the replay did not compute".format(len(removed) - MAX_REPORT))
+    if views:
+        report.append("different netlist views: {}".format(", ".join(views)))
+    if overrides and not changed and not removed and not views:
         diagnostics.append(warning(
             ("the replay with {} gives the same metrics and the same netlists as the step in the run: the setting has "
              "no effect at this step. Do not record it as a change of the design. Check how the flow script uses the "
              "variable (unit, rounding, a condition).").format(", ".join("{}={}".format(k, json.dumps(v)) for k, v in overrides.items())), source))
+    elif removed:
+        diagnostics.append(warning(
+            ("the replay did not compute {} of the {} metrics of step {} in the run ({}{}). They have no value in this "
+             "record: do not read a missing metric as a metric that passes.").format(
+                 len(removed), len([k for k in old_metrics if not run_reader.VOLATILE.search(k)]), step["name"],
+                 ", ".join(removed[:3]), ", ..." if len(removed) > 3 else ""), source))
     report.append("state of the replay: {}".format(display(os.path.join(out_dir, "state_out.json"), root)))
     return {"contract": CONTRACT, "status": "completed", "tool": tool(), "commands": commands, "input_files": files,
             "outputs": outputs, "measurements": measurements, "diagnostics": diagnostics, "report": report}
