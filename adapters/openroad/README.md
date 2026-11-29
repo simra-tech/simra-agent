@@ -133,12 +133,19 @@ no tool. It has three operations:
 - `spef`: an extracted SPEF file in (plain or `.gz`). It counts the nets, the resistance segments and the segments of
   0 ohm (below 1e-6 ohm). A resistance is one number or a triplet (`best:typical:worst`); each is one segment, and
   the segments of 0 ohm are counted for each corner (a corner without resistance is `invalid`). The
-  verdict is `invalid` when the file has no net, a net without its `*END` line, a net without a capacitance value in its `*D_NET` line, a missing or unknown `*R_UNIT` or `*C_UNIT`, a row of a `*RES`
+  verdict is `invalid` when the file has no net, a net without its `*END` line, a net without a capacitance value in its `*D_NET` line, a net with two or more terminals and no resistance between two different nodes, a missing or unknown `*R_UNIT` or `*C_UNIT`, a row of a `*RES`
   section that is not a resistance, no resistance segment, a negative segment (-1e-9 ohm or lower), only segments of 0 ohm, or a share of
   such segments above `max_zero_fraction` (default 0.25); else `valid`. A file that cannot be read gives `not run`.
   A file that ends inside a net (a tool that did not finish, a copy that stopped) is `invalid`: `nets_unclosed`
   counts the nets without their `*END` line, and the other counts are of the part that is there. The format has no
   end mark for the file, so a file that is cut exactly after an `*END` line is not found by this check.
+  A resistance segment is a row of a `*RES` section between two different nodes. A row from a node to the same
+  node (`res_self_loops`) carries no current between two nodes of the net: it is no segment, and it is in no count
+  and in no sum. The terminals of a net are the `*I` and `*P` lines of its `*CONN` section. A net with two or more
+  terminals and no segment (`nets_unconnected`) has no wire resistance between its terminals: a timing run takes
+  its wire as ideal. A file with more such nets than `max_unconnected_nets` (default 0) is `invalid`, and the
+  reason names the first nets with their line. A net with one terminal, and a reduced net (`*R_NET`, without
+  `*CONN`), is not such a net.
   The total capacitance of a net is the value after the net name in its `*D_NET` line. A net without a number
   there (`cap_bad_nets`) makes the file `invalid`, and `cap_total_pf` is failed with the net and its line: the
   sum of the other nets is not the capacitance of the file, and it is never reported as 0. The resistance counts

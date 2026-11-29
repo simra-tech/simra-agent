@@ -22,6 +22,8 @@ ZERO_OHM = 1e-6
 # A value at or below this (negative) is a negative resistance. The noise of an extraction without layer resistance
 # is about 1e-16 ohm, far inside this limit.
 NEGATIVE_OHM = 1e-9
+# The nets with two or more terminals and no resistance between two different nodes that a valid file can have.
+MAX_UNCONNECTED_NETS = 0
 CORNERS = ("best", "typical", "worst")
 # A value of a SPEF file is one number, or three numbers for the best, typical and worst case ('0.5:0.6:0.7').
 SPEF_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
@@ -52,10 +54,16 @@ def read_spef(path, examples=5):
     res_zero_segments, res_negative_segments, res_bad_rows, res_total_ohm, cap_total_pf, zero_nets (the first nets
     whose segments are all 0 ohm), nets_without_res (the first nets with no segment), nets_all_zero, bad_rows (the
     first rows of a *RES section that are not a resistance), res_zero_fraction, nets_unclosed, unclosed_nets, cut,
-    cap_bad_nets, bad_cap_nets, range_errors, program, version, program_line, version_line}.
+    cap_bad_nets, bad_cap_nets, range_errors, program, version, program_line, version_line, res_self_loops,
+    nets_unconnected, unconnected_nets}.
 
     program and version: the values of the *PROGRAM and *VERSION lines of the header (the tool that wrote the file),
     or None.
+
+    A resistance segment is a row of a *RES section between two different nodes. A row from a node to the same node
+    (res_self_loops) is not a segment: it is in no count and in no sum. The terminals of a net are the *I and *P
+    lines of its *CONN section. nets_unconnected: the nets with two or more terminals and no segment (no *RES row, or
+    rows from a node to the same node only); unconnected_nets: the first ones, with their line.
 
     Each number of the result is finite. A value that is beyond the range of a 64-bit float (as written, as
     '1e309', or after the unit of the file is applied) is not a value: the row is counted in res_bad_rows, the net in
@@ -83,11 +91,12 @@ def read_spef(path, examples=5):
            "res_zero_segments": 0, "res_negative_segments": 0, "res_bad_rows": 0, "res_total_ohm": 0.0, "cap_total_pf": 0.0,
            "zero_nets": [], "nets_without_res": [], "nets_all_zero": 0, "bad_rows": [], "res_zero_by_corner": [0, 0, 0],
            "triplets": 0, "nets_unclosed": 0, "unclosed_nets": [], "cut": None, "cap_bad_nets": 0, "bad_cap_nets": [],
-           "range_errors": [], "program": None, "version": None, "program_line": None, "version_line": None}
+           "range_errors": [], "program": None, "version": None, "program_line": None, "version_line": None,
+           "res_self_loops": 0, "nets_unconnected": 0, "unconnected_nets": []}
     r_scale, c_scale = 1.0, 1.0
     names = {}
     section = None
-    net, net_segments, net_zero, net_line = None, 0, 0, 0
+    net, net_segments, net_zero, net_line, net_terminals, net_loops = None, 0, 0, 0, 0, 0
     number = 0
 
     def close(ended):
@@ -99,6 +108,13 @@ def read_spef(path, examples=5):
             out["nets_unclosed"] += 1
             if len(out["unclosed_nets"]) < examples:
                 out["unclosed_nets"].append("{}, line {}".format(name, net_line))
+        if net_segments == 0 and net_terminals >= 2:
+            # The terminals of this net have no resistance between them: a timing run takes its wire as ideal.
+            out["nets_unconnected"] += 1
+            if len(out["unconnected_nets"]) < examples:
+                out["unconnected_nets"].append("{}, line {} ({} terminals, {})".format(name, net_line, net_terminals, (
+                    "{} resistor{} from a node to the same node".format(net_loops, "" if net_loops == 1 else "s") if net_loops
+                    else "no resistor")))
         if net_segments == 0:
             if len(out["nets_without_res"]) < examples:
                 out["nets_without_res"].append(name)
@@ -121,6 +137,7 @@ def read_spef(path, examples=5):
                     close(False)
                     parts = line.split()
                     net, net_segments, net_zero, net_line = parts[1] if len(parts) > 1 else "?", 0, 0, number
+                    net_terminals, net_loops = 0, 0
                     section = "net"
                     out["nets"] += 1
                     total = spef_value(parts[2]) if len(parts) > 2 else None
@@ -173,6 +190,9 @@ def read_spef(path, examples=5):
                     continue
                 if section not in ("conn", "cap", "res", "induc"):
                     continue
+                if section == "conn" and net is not None and line.split(None, 1)[0] in ("*I", "*P"):
+                    # A terminal of the net: a pin of an instance or a port. A line *N is an internal node.
+                    net_terminals += 1
             if section == "res" and net is not None:
                 parts = line.split()
                 values = spef_value(parts[3]) if len(parts) >= 4 else None
@@ -183,6 +203,12 @@ def read_spef(path, examples=5):
                     if len(out["bad_rows"]) < examples:
                         out["bad_rows"].append("line {}: {}{}".format(number, line[:80], (
                             " (a value beyond the range of a number)" if len(parts) >= 4 and SPEF_VALUE.match(parts[3]) else "")))
+                    continue
+                if parts[1] == parts[2]:
+                    # A resistor from a node to the same node carries no current between two nodes of the net: it is
+                    # no wire resistance and no segment.
+                    out["res_self_loops"] += 1
+                    net_loops += 1
                     continue
                 if len(values) == 3:
                     out["triplets"] += 1
@@ -217,8 +243,9 @@ def read_spef(path, examples=5):
     return out
 
 
-def check_spef(counts, max_zero_fraction=MAX_ZERO_FRACTION):
-    """The verdict of the resistance check: ("valid", None) or ("invalid", reason)."""
+def check_spef(counts, max_zero_fraction=MAX_ZERO_FRACTION, max_unconnected_nets=MAX_UNCONNECTED_NETS):
+    """The verdict of the resistance check: ("valid", None) or ("invalid", reason). max_unconnected_nets: the nets
+    with two or more terminals and no resistance between two different nodes that the file can have (default 0)."""
     if counts["nets"] == 0:
         return "invalid", "the file has no net (*D_NET): nothing was extracted"
     if counts["cut"]:
@@ -244,9 +271,16 @@ def check_spef(counts, max_zero_fraction=MAX_ZERO_FRACTION):
         return "invalid", ("{} of {} nets have no capacitance value in their *D_NET line (first: {}). The file is damaged, "
                            "or it has a form that this check does not read; its capacitance cannot be summed.").format(
                                counts["cap_bad_nets"], counts["nets"], "; ".join(counts["bad_cap_nets"][:2]))
+    loops = counts["res_self_loops"]
     if counts["res_segments"] == 0:
-        return "invalid", ("{} nets and no resistance segment (*RES): the file has capacitance only. The wire delay of a "
-                           "timing run with this file has no resistance.").format(counts["nets"])
+        return "invalid", ("{} nets and no resistance segment (*RES){}: the file has capacitance only. The wire delay of a "
+                           "timing run with this file has no resistance.").format(counts["nets"], (
+                               "; {} row{} of the *RES sections go{} from a node to the same node, which is no resistance "
+                               "between two nodes").format(loops, "" if loops == 1 else "s", "es" if loops == 1 else "") if loops else "")
+    if counts["nets_unconnected"] > max_unconnected_nets:
+        return "invalid", ("{} of {} nets have two or more terminals and no resistance between two different nodes (first: {}; "
+                           "the limit is {}): a timing run with this file takes the wires of these nets as ideal.").format(
+                               counts["nets_unconnected"], counts["nets"], "; ".join(counts["unconnected_nets"][:2]), max_unconnected_nets)
     if counts["res_negative_segments"]:
         return "invalid", ("{} of {} resistance segments are negative: a wire resistance cannot be negative. The "
                            "extraction is wrong.").format(counts["res_negative_segments"], counts["res_segments"])

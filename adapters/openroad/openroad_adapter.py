@@ -59,11 +59,16 @@ the log reports; a violator table that the end of the log cuts never lowers a co
 Operation "spef". Inputs:
   spef               an extracted SPEF file, relative to the design root; .gz is read
   max_zero_fraction  optional (default 0.25): the share of the resistance segments that can be 0 ohm
+  max_unconnected_nets  optional (default 0): the nets with two or more terminals and no resistance between two
+                     different nodes that the file can have
 It reads the file and runs no tool. The check is "invalid" when the file has no net, a net without its *END line
 (a file that ends inside a net is not complete), a net without a capacitance value in its *D_NET line (cap_total_pf
-is then failed with the net and its line: a sum without that net is not a capacitance of 0), no resistance segment, only segments of 0 ohm, or more segments of
+is then failed with the net and its line: a sum without that net is not a capacitance of 0), no resistance segment
+(a row of a *RES section from a node to the same node is no segment), more nets than max_unconnected_nets with two or
+more terminals (*I and *P lines of *CONN) and no resistance between two different nodes, only segments of 0 ohm, or more segments of
 0 ohm than max_zero_fraction. Measurements: spef_check (1 when valid; else failed, with the reason), nets,
-nets_unclosed, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_bad_nets, cap_total_pf.
+nets_unclosed, nets_unconnected, res_segments, res_self_loops, res_zero_segments, res_zero_fraction, res_total_ohm,
+cap_bad_nets, cap_total_pf.
 The response status is "failed" for an invalid file.
 
 An input error has a response: the adapter writes a failed response with the reason and ends with exit code 0 for a
@@ -512,6 +517,7 @@ def spef(request):
         return error
     try:
         limit = number(inputs, "max_zero_fraction", orspef.MAX_ZERO_FRACTION)
+        unconnected = number(inputs, "max_unconnected_nets", orspef.MAX_UNCONNECTED_NETS)
     except ValueError as e:
         return failure(str(e))
     try:
@@ -523,10 +529,11 @@ def spef(request):
                 "input_files": hashed(path, shown, "spef"), "outputs": [],
                 "measurements": {"spef_check": not_measured("missing", "", message)},
                 "diagnostics": [{"severity": "error", "source": shown, "message": message}], "report": ["spef check: not run", "tool version: not known (the file cannot be read)"]}
-    status, reason = orspef.check_spef(counts, limit)
+    status, reason = orspef.check_spef(counts, limit, unconnected)
     measurements = {"spef_check": measured(1, "", shown) if status == "valid" else not_measured("failed", "", "invalid: " + reason)}
     scaled = not counts["unit_errors"]
-    for name, key, unit in (("nets", "nets", ""), ("nets_unclosed", "nets_unclosed", ""), ("res_segments", "res_segments", ""), ("res_zero_segments", "res_zero_segments", ""),
+    for name, key, unit in (("nets", "nets", ""), ("nets_unclosed", "nets_unclosed", ""), ("nets_unconnected", "nets_unconnected", ""),
+                            ("res_segments", "res_segments", ""), ("res_self_loops", "res_self_loops", ""), ("res_zero_segments", "res_zero_segments", ""),
                             ("res_negative_segments", "res_negative_segments", ""), ("res_bad_rows", "res_bad_rows", ""),
                             ("cap_bad_nets", "cap_bad_nets", ""),
                             ("res_total_ohm", "res_total_ohm", "ohm"), ("cap_total_pf", "cap_total_pf", "pF")):
@@ -552,10 +559,15 @@ def spef(request):
     lines = ["spef check: {}".format(status),
              "design {}, R unit {}, C unit {}".format(counts["design"], counts["r_unit"], counts["c_unit"]),
              "nets {} (with resistance segments {}, all segments 0 ohm {})".format(counts["nets"], counts["nets_with_res"], counts["nets_all_zero"])]
+    if counts["res_self_loops"]:
+        lines.append("{} rows of the *RES sections go from a node to the same node: not counted as resistance segments".format(counts["res_self_loops"]))
+    if counts["nets_unconnected"]:
+        lines.append("{} nets with two or more terminals and no resistance between two different nodes (first: {})".format(
+            counts["nets_unconnected"], "; ".join(counts["unconnected_nets"][:3])))
     diagnostics = []
     if status != "valid":
         # A file with a net that has no end is a problem of the file, not of the layer resistance.
-        damaged = counts["nets_unclosed"] or counts["cap_bad_nets"] or counts["res_bad_rows"] or counts["range_errors"]
+        damaged = counts["nets_unclosed"] or counts["cap_bad_nets"] or counts["res_bad_rows"] or counts["range_errors"] or counts["res_self_loops"]
         advice = (" Run the extraction again, or copy the file again, and check the new file." if damaged else
                   " Find where the extraction takes the layer resistance from (a rule file of the extractor, or the technology "
                   "LEF with extract_parasitics -lef_res), and check that this source has resistance values.")

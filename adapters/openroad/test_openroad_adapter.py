@@ -1574,6 +1574,45 @@ class TimingAndSpefOperations(unittest.TestCase):
             response = run_files(work, "route", {}, {})
             self.assertEqual((response["status"], response["measurements"], response["input_files"]), ("failed", {}, {"complete": False, "files": []}))
 
+    def test_a_resistor_from_a_node_to_the_same_node_is_no_wire_resistance(self):
+        """A net with a port and a load whose only resistor goes from the port to the port: no resistance between
+        the two terminals. The same net with the resistor between the terminals is the control."""
+        head = '*SPEF "IEEE 1481-1998"\n*DESIGN "top"\n*C_UNIT 1 PF\n*R_UNIT 1 OHM\n'
+        net = "*D_NET {0} 0.1\n*CONN\n*P {0} I\n*I FF{0}:CK I\n*CAP\n1 {0} 0.1\n*RES\n1 {0} {1} 10\n*END\n"
+        with tempfile.TemporaryDirectory() as work:
+            loop = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": head + net.format("clk", "clk")})
+            m = loop["measurements"]
+            self.assertEqual((loop["status"], m["spef_check"]["status"]), ("failed", "failed"))
+            self.assertEqual((m["res_segments"]["value"], m["res_self_loops"]["value"], m["nets_unconnected"]["value"]), (0, 1, 1))
+            self.assertIn("no resistance segment (*RES); 1 row of the *RES sections goes from a node to the same node", m["spef_check"]["reason"])
+            self.assertEqual(m["res_total_ohm"]["value"], 0)
+            connected = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": head + net.format("clk", "FFclk:CK")})
+            m = connected["measurements"]
+            self.assertEqual((connected["status"], m["spef_check"]["value"]), ("completed", 1))
+            self.assertEqual((m["res_segments"]["value"], m["res_self_loops"]["value"], m["nets_unconnected"]["value"], m["res_total_ohm"]["value"]),
+                             (1, 0, 0, 10))
+            # One net of a file with such a resistor only, the other nets with wire resistance: the file is invalid,
+            # and the reason names the net.
+            mixed = {"x.spef": head + net.format("a", "FFa:CK") + net.format("b", "b") + net.format("c", "FFc:CK")}
+            one = run_files(work, "spef", {"spef": "x.spef"}, mixed)
+            m = one["measurements"]
+            self.assertEqual((one["status"], m["res_segments"]["value"], m["res_self_loops"]["value"], m["nets_unconnected"]["value"]), ("failed", 2, 1, 1))
+            self.assertIn("1 of 3 nets have two or more terminals and no resistance between two different nodes (first: b, line 14 "
+                          "(2 terminals, 1 resistor from a node to the same node)", m["spef_check"]["reason"])
+            # The limit is an input: the caller can state that the file can have such a net.
+            allowed = run_files(work, "spef", {"spef": "x.spef", "max_unconnected_nets": 1}, mixed)
+            self.assertEqual((allowed["status"], allowed["measurements"]["nets_unconnected"]["value"]), ("completed", 1))
+            # A net with two terminals and no *RES section at all is such a net too.
+            bare = {"x.spef": head + net.format("a", "FFa:CK") + net.format("b", "FFb:CK").replace("*RES\n1 b FFb:CK 10\n", "")}
+            self.assertIn("(2 terminals, no resistor)", run_files(work, "spef", {"spef": "x.spef"}, bare)["measurements"]["spef_check"]["reason"])
+            # Control: a net with one terminal and no resistor has nothing to connect.
+            single = {"x.spef": head + net.format("a", "FFa:CK") + "*D_NET d 0.1\n*CONN\n*I FFd:Q O\n*CAP\n1 d 0.1\n*END\n"}
+            alone = run_files(work, "spef", {"spef": "x.spef"}, single)
+            self.assertEqual((alone["status"], alone["measurements"]["nets_unconnected"]["value"]), ("completed", 0))
+        # Control: the nets of a routed block (the first 12 nets of an extraction).
+        counts = orspef.read_spef(os.path.join(FIX, "acc_lef_res.spef"))
+        self.assertEqual((counts["nets"], counts["res_self_loops"], counts["nets_unconnected"]), (12, 0, 0))
+
     def test_spef_cut_inside_a_net(self):
         text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))
         with tempfile.TemporaryDirectory() as work:
