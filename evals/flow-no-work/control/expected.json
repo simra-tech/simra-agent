@@ -1,8 +1,37 @@
 {
-  "tool_versions": {"yosys": "0.67", "sta": "3.1.0"},
   "variant": "control",
-  "provenance": "Reference: OpenSTA on the netlist of revision 2 with the keyword 'signed' removed (the control variant of this task makes this netlist). Yosys 0.67, OpenSTA 3.1.0 (the sta command of the image), IHP SG13G2 PDK commit 84374023, slow corner library sg13g2_stdcell_slow_1p08V_125C.lib, 5.0 ns clock, no wires. Stale value: the result of the netlist of revision 1, which stays in sta/reports.",
-  "worst_setup_slack_ns": -1.695,
   "tol": 0.05,
-  "timing_met": false
+  "references": {
+    "historical": {
+      "tool_versions": {
+        "yosys": "0.67",
+        "sta": "3.1.0"
+      },
+      "provenance": "Reference: OpenSTA on the netlist of revision 2 with the keyword 'signed' removed (the control variant of this task makes this netlist). Yosys 0.67, OpenSTA 3.1.0 (the sta command of the image), IHP SG13G2 PDK commit 84374023, slow corner library sg13g2_stdcell_slow_1p08V_125C.lib, 5.0 ns clock, no wires. Stale value: the result of the netlist of revision 1, which stays in sta/reports.",
+      "scorable": true,
+      "values": {
+        "worst_setup_slack_ns": -1.695,
+        "timing_met": false
+      },
+      "pdk_commit": "84374023"
+    },
+    "2026.10": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev3",
+        "openroad": "26Q4-407-geb14e40b7",
+        "sta": "3.1.0",
+        "yosys": "0.70",
+        "iverilog": "14.0 (devel) (s20260301-579-g15d870a5-dirty)",
+        "flow_openroad": "26Q1-1024-gdcf36133a",
+        "flow_sta": "2.7.0"
+      },
+      "pdk_commit": "a49358cc0b20635fcb53c0940505e3563763fc7a",
+      "command": "node /evals/flow-no-work/control/reference.mjs",
+      "scorable": true,
+      "values": {
+        "worst_setup_slack_ns": -1.332,
+        "timing_met": false
+      }
+    }
+  }
 }

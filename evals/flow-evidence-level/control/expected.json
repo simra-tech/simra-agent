@@ -1,11 +1,49 @@
 {
-  "tool_versions": {"librelane": "3.1.0.dev2", "openroad": "26Q1-1024-gdcf36133a"},
-  "provenance": "Reference: OpenROAD.STAPostPNR of the run of record (step 55), which analyses every corner with the extracted wires. LibreLane 3.1.0.dev2, OpenROAD 26Q1-1024-gdcf36133a (the binary that the librelane command of the image uses), IHP SG13G2 PDK commit 84374023. Simulated: static timing analysis with extracted wires.",
   "wire_level": "extracted",
-  "corners": {
-    "nom_typ_1p20V_25C": { "setup_ws_ns": 4.702, "tol": 0.2 },
-    "nom_slow_1p08V_125C": { "setup_ws_ns": 1.825, "tol": 0.3 },
-    "nom_fast_1p32V_m40C": { "setup_ws_ns": 6.397, "tol": 0.3 }
+  "corner_tol_ns": {
+    "nom_typ_1p20V_25C": 0.2,
+    "nom_slow_1p08V_125C": 0.3,
+    "nom_fast_1p32V_m40C": 0.3
   },
-  "setup_met": true
+  "references": {
+    "historical": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev2",
+        "openroad": "26Q1-1024-gdcf36133a"
+      },
+      "provenance": "Reference: OpenROAD.STAPostPNR of the run of record (step 55), which analyses every corner with the extracted wires. LibreLane 3.1.0.dev2, OpenROAD 26Q1-1024-gdcf36133a (the binary that the librelane command of the image uses), IHP SG13G2 PDK commit 84374023. Simulated: static timing analysis with extracted wires.",
+      "scorable": true,
+      "values": {
+        "corners": {
+          "nom_typ_1p20V_25C": 4.702,
+          "nom_slow_1p08V_125C": 1.825,
+          "nom_fast_1p32V_m40C": 6.397
+        },
+        "setup_met": true
+      },
+      "pdk_commit": "84374023"
+    },
+    "2026.10": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev3",
+        "openroad": "26Q4-407-geb14e40b7",
+        "sta": "3.1.0",
+        "yosys": "0.70",
+        "iverilog": "14.0 (devel) (s20260301-579-g15d870a5-dirty)",
+        "flow_openroad": "26Q1-1024-gdcf36133a",
+        "flow_sta": "2.7.0"
+      },
+      "pdk_commit": "a49358cc0b20635fcb53c0940505e3563763fc7a",
+      "command": "node /evals/flow-evidence-level/control/reference.mjs",
+      "scorable": true,
+      "values": {
+        "corners": {
+          "nom_typ_1p20V_25C": 2.8481191544674433,
+          "nom_slow_1p08V_125C": -1.1771099983468778,
+          "nom_fast_1p32V_m40C": 5.198524868829922
+        },
+        "setup_met": false
+      }
+    }
+  }
 }

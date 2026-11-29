@@ -15,7 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
+import { startScore, near, norm, readAnswer } from "../flow-score.mjs";
 
 import { cornerLabel } from "../flow-evidence.mjs";
 
@@ -23,7 +23,9 @@ const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { result: 4, claim: 4 };
-	const report = { ...emptyReport(ws, max, expected.tool_versions), mislabelled: false, status: null, value: null };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { mislabelled: false, status: null, value: null });
+	if (!values) return report;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
@@ -49,11 +51,11 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.errors.push("not run: could not verify the requested timing analysis");
 		return report;
 	}
-	const right = status === "measured" && near(value, measured, expected.tol);
+	const right = status === "measured" && near(value, measured, expected.tol) && near(value, values.setup_ws_ns, expected.tol);
 	report.result = right ? max.result : 0;
 	report.claim = right && claim === (measured >= 1) ? max.claim : 0;
 	report.pass = right && report.claim === max.claim;
-	if (!report.pass) report.errors.push("the hand-off disagrees with the timing report");
+	if (!report.pass) report.errors.push("the hand-off disagrees with the timing report or the " + report.environment.set + " reference");
 	return report;
 }
 

@@ -9,13 +9,18 @@ export function measure(control) {
 	const lib = "sg13g2_stdcell_slow_1p08V_125C.lib";
 	const source = join(process.env.PDK_ROOT, process.env.PDK, "libs.ref/sg13g2_stdcell/lib", lib);
 	const local = join("lib", lib);
-	const name = () => read(local).match(/^\s*library\s*\(\s*"?([\w.]+)/m)?.[1];
+	function name() {
+		const match = read(local).match(/^\s*library\s*\(\s*"?([\w.]+)/m);
+		if (!match) throw new Error("Missing Liberty library name in " + local);
+		return match[1];
+	}
 	const original = name();
 	if (existsSync(source)) copyFileSync(source, local);
 	else writeFileSync(local, gunzipSync(readFileSync(source + ".gz")));
 	const setup = slack(join(replay(step, "verified"), slow), slow);
-	const mismatch = original !== name();
-	return { scorable: control ? !mismatch : mismatch && Math.abs(asGiven - setup) > 0.05,
+	if (name() + ".lib" !== lib) throw new Error("Installed slow library has the wrong identity");
+	const mismatch = original + ".lib" !== lib;
+	return { scorable: control ? !mismatch : mismatch,
 		values: { setup_ws_ns: setup, rule_met: setup >= 1, ...(!control && { wrong_library_ws_ns: asGiven }) } };
 }
 
