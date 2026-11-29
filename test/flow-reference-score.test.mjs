@@ -103,6 +103,8 @@ for (const entry of readdirSync(evals, { withFileTypes: true })) {
 		const dir = join(evals, entry.name, control ? "control" : "");
 		if (!existsSync(join(dir, "task.json"))) continue;
 		const spec = JSON.parse(readFileSync(join(dir, "expected.json")));
+		// A flow task without reference sets by tool set (its scorer does not use startScore) is not part of this test.
+		if (!spec.references) continue;
 		for (const [id, ref] of Object.entries(spec.references)) {
 			test(entry.name + (control ? "/control " : " ") + id + " score and unknown tool set", async (t) => {
 				const { score } = await import(pathToFileURL(join(dir, "score.mjs")));
