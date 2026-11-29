@@ -169,7 +169,7 @@ export const CATALOG_HEAD = {
 		"Available adapters (one line per operation). The inputs, the measurements and the limits of an operation are not in this list: read them with adapter_help before the first call of the operation.",
 };
 
-/** The example in the check_requirements description: two corners, one AC experiment (one deck per corner), two requirements. */
+/** The example in the check_requirements format help: two corners, one AC experiment (one deck per corner), two requirements. */
 export const REQUIREMENTS_EXAMPLE = JSON.stringify({
 	schema: "simra.requirements/0",
 	conditions: { tt: { description: "typical, 27 C" }, ss: { description: "slow, 125 C" } },
@@ -181,6 +181,66 @@ export const REQUIREMENTS_EXAMPLE = JSON.stringify({
 		{ id: "pm", experiment: "ac", measurement: "pm_deg", unit: "deg", op: "between", limit: [60, 90], conditions: ["tt", "ss"] },
 	],
 });
+
+const REQUIREMENTS_FORMAT = [
+	"Format of requirements.json:",
+	"- schema: \"simra.requirements/0\".",
+	"- conditions: {name: {description?, inputs?}}. A condition input replaces the experiment input of the same name.",
+	"  For ngspice, a condition can give params ({name: value}) and temp_c; they replace the deck's .param values and .temp.",
+	"- A sweep bench prints one line per point, 'ROW <sweep>=<v> <name>=<value> ...', and the check uses the worst point",
+	"  over the sweep and names it (@ <sweep>=<v>). A sweep point without a value is never a pass.",
+	"- experiments: {name: {adapter, operation, inputs, environment?, timeout_s?, decisions?}}, with the same inputs as",
+	"  run_experiment. In each input string, \"{condition}\" is replaced with the condition name.",
+	"  decisions lists the decisions (record_decision) that each run of the experiment rests on: a class A decision that",
+	"  waits for the owner stops the check before a run starts.",
+	"- requirements: [{id, description?, experiment, measurement, unit?, op, limit, conditions?}]. op is \"<=\", \">=\" or",
+	"  \"between\". limit is a number, [low, high] for between, or {condition: limit}. measurement is a measurement",
+	"  of the experiment (for simulate, a key of inputs.measurements). conditions lists the condition names to check. A requirement without conditions runs its",
+	"  experiment once, with the template inputs only (for example design_errors <= 0 and area_um2 <= 800 from a design",
+	"  check). Before the rows, the summary shows the errors and warnings, with file and line, of each experiment that gave a row that does not pass.",
+	"  A requirement with a unit is compared only with a value in that unit: a value in another unit or without a unit is",
+	"  not measured. Give the unit with the measurement (simulate: inputs.measurements {name: unit}); for a count or a",
+	"  ratio, give the requirement no unit.",
+	"- kind (optional, default \"measurement\"): \"s_db\" (20 log10 |S_ij|, entry [i, j]) or \"mu\" (stability factor of a",
+	"  2-port, > 1 is unconditionally stable) read a Touchstone file of the experiment (touchstone names it when there are",
+	"  several) at every data point in band_hz [f_lo, f_hi] and use the worst point (@ f_hz=<f>). They have no measurement.",
+	"  A band outside the data is not measured. A mu requirement can name its RF stage in stage.",
+	"- kind \"sweep\": a reducer over a column of the sweep table of the experiment (output role sweep; ngspice ROW lines,",
+	"  xyce hb sweeps): column, reduce {kind: min | max | crossing (level, direction) | compression (db, default 1)}. The value",
+	"  is invalid (not measured) when a point inside the bracket of the reducer has no value.",
+	"- kind \"monte_carlo\": a statistic over the seeds of a Monte Carlo table (output role monte_carlo): measurement,",
+	"  statistic (mean, sigma, min, max, abs_max, mean_abs_k_sigma = |mean| + k sigma, mean_plus_k_sigma, mean_minus_k_sigma),",
+	"  k (default 3), min_seeds (default 30). A seed without a value (no DC point) makes the row not measured.",
+	"- gates.limits (optional): {experiments (default every ngspice simulate experiment of a requirement), tran ({experiment:",
+	"  {step_s, stop_s, start_s}} for the peak), extra_limits ([{id, class, quantity, op, limit, source or assumption}])}.",
+	"  The check runs the operation device_limits of the adapter at each experiment and condition: the operating limits of each",
+	"  device from the technology pack (HBT VCE, VCB, VEB, IC per emitter; MOS VDS, VGS) with their PDK source.",
+	"  A gate without an experiment (no requirement cites an ngspice simulate or a xyce hb experiment, and experiments is not",
+	"  given) is an error of the file. A run of the gate that did not start gives a row that is not run.",
+	"- gates.stability (optional): {stages, conditions, band_hz (default [1e9, 300e9])}. Each stage needs a mu requirement",
+	"  (op >=, limit >= 1, stage set) whose band contains band_hz at each condition; else its gate row is not run and the",
+	"  check cannot pass.",
+	"- gates.corners (optional): {required: [condition names], requirements?: [ids]}: the corners that the block must pass.",
+	"  Each requirement with conditions (or each named one) gets a gate row at each required corner. Without a pass or fail",
+	"  row there (the requirement does not list the corner, the run failed, or it gave no value), the gate row is not run and",
+	"  the check cannot pass: the typical corner does not cover another corner. In measurement, \"{condition}\" is replaced",
+	"  with the condition name (librelane read: \"setup_ws_ns@{condition}\").",
+	"  Two conditions of a requirement that give the same inputs and read the same measurement are an error: put",
+	"  \"{condition}\" in the measurement name, or give each condition its inputs.",
+	"  Two conditions whose runs read the same measurement from the same file (two names of the file, a link, a copy) give",
+	"  gate rows that are not run: one report is one result. One report with a measurement per corner covers its corners.",
+	"- gates.netlist (optional): {file, subckt, pins, devices, given, wiring, couplings, fitted, em_passives_min, allow_params,",
+	"  technology}: one row with the rule errors of the design file (the instance parameters of each PDK device come from the",
+	"  technology pack; a parameter that changes the device physics, for example selft or dtemp, is an error unless",
+	"  allow_params names it).",
+	"- fit_band rows (automatic): each ac, sp or noise analysis of a bench that uses a fitted model (fit_to_spice) must be",
+	"  inside the band of use of the fit record (uses.band_hz), and a noise analysis needs a fit with uses.noise_band_hz.",
+	"- limit_source (optional, on a requirement or an extra limit): {kind: specification | pdk | reference_design | task, ref}.",
+	"- assumptions (optional): {id: {description, value?, unit?, source?}}. A requirement, experiment or condition cites them",
+	"  in assumptions [ids]; each row lists the assumptions it depends on. assumption_rows lists the rows of one assumption.",
+	"Example:",
+	REQUIREMENTS_EXAMPLE,
+].join("\n");
 
 const NETLIST = /\.(spice|cir|sp|net|inc)$/i;
 
@@ -1450,63 +1510,7 @@ export default function (pi: ExtensionAPI) {
 			"When the owner changes or reverses a decision while the check runs, the summary has the line DECISION CHANGED or",
 			"DECISION REVERSED, also when the status is pass: the check started on the earlier statement. Run it again.",
 			"",
-			"Format of requirements.json:",
-			"- schema: \"simra.requirements/0\".",
-			"- conditions: {name: {description?, inputs?}}. A condition input replaces the experiment input of the same name.",
-			"  For ngspice, a condition can give params ({name: value}) and temp_c; they replace the deck's .param values and .temp.",
-			"- A sweep bench prints one line per point, 'ROW <sweep>=<v> <name>=<value> ...', and the check uses the worst point",
-			"  over the sweep and names it (@ <sweep>=<v>). A sweep point without a value is never a pass.",
-			"- experiments: {name: {adapter, operation, inputs, environment?, timeout_s?, decisions?}}, with the same inputs as",
-			"  run_experiment. In each input string, \"{condition}\" is replaced with the condition name.",
-			"  decisions lists the decisions (record_decision) that each run of the experiment rests on: a class A decision that",
-			"  waits for the owner stops the check before a run starts.",
-			"- requirements: [{id, description?, experiment, measurement, unit?, op, limit, conditions?}]. op is \"<=\", \">=\" or",
-			"  \"between\". limit is a number, [low, high] for between, or {condition: limit}. measurement is a measurement",
-			"  of the experiment (for simulate, a key of inputs.measurements). conditions lists the condition names to check. A requirement without conditions runs its",
-			"  experiment once, with the template inputs only (for example design_errors <= 0 and area_um2 <= 800 from a design",
-			"  check). Before the rows, the summary shows the errors and warnings, with file and line, of each experiment that gave a row that does not pass.",
-			"  A requirement with a unit is compared only with a value in that unit: a value in another unit or without a unit is",
-			"  not measured. Give the unit with the measurement (simulate: inputs.measurements {name: unit}); for a count or a",
-			"  ratio, give the requirement no unit.",
-			"- kind (optional, default \"measurement\"): \"s_db\" (20 log10 |S_ij|, entry [i, j]) or \"mu\" (stability factor of a",
-			"  2-port, > 1 is unconditionally stable) read a Touchstone file of the experiment (touchstone names it when there are",
-			"  several) at every data point in band_hz [f_lo, f_hi] and use the worst point (@ f_hz=<f>). They have no measurement.",
-			"  A band outside the data is not measured. A mu requirement can name its RF stage in stage.",
-			"- kind \"sweep\": a reducer over a column of the sweep table of the experiment (output role sweep; ngspice ROW lines,",
-			"  xyce hb sweeps): column, reduce {kind: min | max | crossing (level, direction) | compression (db, default 1)}. The value",
-			"  is invalid (not measured) when a point inside the bracket of the reducer has no value.",
-			"- kind \"monte_carlo\": a statistic over the seeds of a Monte Carlo table (output role monte_carlo): measurement,",
-			"  statistic (mean, sigma, min, max, abs_max, mean_abs_k_sigma = |mean| + k sigma, mean_plus_k_sigma, mean_minus_k_sigma),",
-			"  k (default 3), min_seeds (default 30). A seed without a value (no DC point) makes the row not measured.",
-			"- gates.limits (optional): {experiments (default every ngspice simulate experiment of a requirement), tran ({experiment:",
-			"  {step_s, stop_s, start_s}} for the peak), extra_limits ([{id, class, quantity, op, limit, source or assumption}])}.",
-			"  The check runs the operation device_limits of the adapter at each experiment and condition: the operating limits of each",
-			"  device from the technology pack (HBT VCE, VCB, VEB, IC per emitter; MOS VDS, VGS) with their PDK source.",
-			"  A gate without an experiment (no requirement cites an ngspice simulate or a xyce hb experiment, and experiments is not",
-			"  given) is an error of the file. A run of the gate that did not start gives a row that is not run.",
-			"- gates.stability (optional): {stages, conditions, band_hz (default [1e9, 300e9])}. Each stage needs a mu requirement",
-			"  (op >=, limit >= 1, stage set) whose band contains band_hz at each condition; else its gate row is not run and the",
-			"  check cannot pass.",
-			"- gates.corners (optional): {required: [condition names], requirements?: [ids]}: the corners that the block must pass.",
-			"  Each requirement with conditions (or each named one) gets a gate row at each required corner. Without a pass or fail",
-			"  row there (the requirement does not list the corner, the run failed, or it gave no value), the gate row is not run and",
-			"  the check cannot pass: the typical corner does not cover another corner. In measurement, \"{condition}\" is replaced",
-			"  with the condition name (librelane read: \"setup_ws_ns@{condition}\").",
-			"  Two conditions of a requirement that give the same inputs and read the same measurement are an error: put",
-			"  \"{condition}\" in the measurement name, or give each condition its inputs.",
-			"  Two conditions whose runs read the same measurement from the same file (two names of the file, a link, a copy) give",
-			"  gate rows that are not run: one report is one result. One report with a measurement per corner covers its corners.",
-			"- gates.netlist (optional): {file, subckt, pins, devices, given, wiring, couplings, fitted, em_passives_min, allow_params,",
-			"  technology}: one row with the rule errors of the design file (the instance parameters of each PDK device come from the",
-			"  technology pack; a parameter that changes the device physics, for example selft or dtemp, is an error unless",
-			"  allow_params names it).",
-			"- fit_band rows (automatic): each ac, sp or noise analysis of a bench that uses a fitted model (fit_to_spice) must be",
-			"  inside the band of use of the fit record (uses.band_hz), and a noise analysis needs a fit with uses.noise_band_hz.",
-			"- limit_source (optional, on a requirement or an extra limit): {kind: specification | pdk | reference_design | task, ref}.",
-			"- assumptions (optional): {id: {description, value?, unit?, source?}}. A requirement, experiment or condition cites them",
-			"  in assumptions [ids]; each row lists the assumptions it depends on. assumption_rows lists the rows of one assumption.",
-			"Example:",
-			REQUIREMENTS_EXAMPLE,
+			"For the file format and an example, call check_requirements with help true before writing requirements.json.",
 		].join("\n"),
 		promptSnippet: "run the experiments in requirements.json and compare each measurement with its limit",
 		promptGuidelines: [
@@ -1515,11 +1519,13 @@ export default function (pi: ExtensionAPI) {
 			"Report rows that are not measured or not run as such. Do not replace them with your own estimate.",
 		],
 		parameters: Type.Object({
+			help: Type.Optional(Type.Boolean({ description: "Show the file format and example without running a check" })),
 			requirements: Type.Optional(Type.Array(Type.String(), { description: "Check only these requirement ids" })),
 			conditions: Type.Optional(Type.Array(Type.String(), { description: "Check only these conditions" })),
 			file: Type.Optional(Type.String({ description: "Requirements file relative to the design root (default requirements.json)" })),
 		}),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			if (params.help) return { content: [{ type: "text", text: REQUIREMENTS_FORMAT }], details: { help: true } };
 			const root = findRoot(ctx.cwd) ?? ctx.cwd;
 			const { id, verdict } = await runCheck({
 				root,
@@ -1527,6 +1533,16 @@ export default function (pi: ExtensionAPI) {
 				requirements: params.requirements,
 				conditions: params.conditions,
 				signal,
+			}).catch((error: unknown) => {
+				// The kernel also reads JSON records during a check. Only a format error of the input gets format help.
+				try {
+					loadRequirements(root, params.file);
+				} catch (inputError) {
+					if (inputError instanceof SyntaxError || inputError instanceof TypeError || (inputError instanceof Error && inputError.message.startsWith("invalid requirements file "))) {
+						throw new Error(`${(error as Error).message}\n\n${REQUIREMENTS_FORMAT}`, { cause: error });
+					}
+				}
+				throw error;
 			});
 			return {
 				content: [{ type: "text", text: formatVerdict(root, verdict) + checkHints(id, verdict.rows) }],
