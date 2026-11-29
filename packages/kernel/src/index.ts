@@ -30,3 +30,4 @@ export * from "./digest.ts";
 export * from "./ledger.ts";
 export * from "./ledgeradd.ts";
 export * from "./ledgerfind.ts";
+export * from "./ledgercheck.ts";

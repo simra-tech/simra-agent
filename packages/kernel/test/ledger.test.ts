@@ -11,7 +11,7 @@ import { formatProblems, indexPath, normalConditions, parsePage, readIndex, read
 
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
 
-export function design(t: { after: (fn: () => void) => void }, pages: Record<string, string> = {}): string {
+function design(t: { after: (fn: () => void) => void }, pages: Record<string, string> = {}): string {
 	const root = mkdtempSync(join(tmpdir(), "simra-ledger-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	writeFileSync(join(root, "simra.config.json"), "{}");
@@ -28,7 +28,7 @@ const block = (id: string, fields: Record<string, string | undefined>) =>
 		.filter(([, v]) => v !== undefined)
 		.map(([k, v]) => `- ${k}: ${v}`)
 		.join("\n")}\n`;
-export const page = (topic: string, state: string[], blocks: string[]) => `# Ledger: ${topic}\n\n<!-- one record per claim\n## not a heading: this is a comment\n-->\n\n## State today\n\n${state.map((s) => `- ${s}`).join("\n")}\n\n${blocks.join("\n")}`;
+const page = (topic: string, state: string[], blocks: string[]) => `# Ledger: ${topic}\n\n<!-- one record per claim\n## not a heading: this is a comment\n-->\n\n## State today\n\n${state.map((s) => `- ${s}`).join("\n")}\n\n${blocks.join("\n")}`;
 
 test("a topic page gives its state lines and its records; the index has one record a line", (t) => {
 	const root = design(t, {

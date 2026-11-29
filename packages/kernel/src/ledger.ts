@@ -466,3 +466,13 @@ export function evidenceState(root: string, evidence: { path: string; quote: str
 		return { file: "unreadable", sha256: null, quote: false };
 	}
 }
+
+/** true when two records give the same value and unit for the same entity and quantity. The conditions are not compared. */
+export const sameValue = (a: LedgerRecord, b: LedgerRecord): boolean =>
+	a.value !== null && a.value === b.value && (a.unit ?? "") === (b.unit ?? "") && a.entity?.toLowerCase() === b.entity?.toLowerCase() && a.quantity?.toLowerCase() === b.quantity?.toLowerCase();
+
+/** `<entity> <quantity> = <value> <unit> @ <conditions>`, or "" for a record without a value. */
+export function valueText(r: Pick<LedgerRecord, "entity" | "quantity" | "value" | "unit" | "conditions">): string {
+	if (r.value === null) return "";
+	return `${r.entity} ${r.quantity} = ${r.value}${r.unit ? ` ${r.unit}` : ""}${r.conditions ? ` @ ${r.conditions}` : ""}`;
+}

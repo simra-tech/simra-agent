@@ -3,12 +3,14 @@
 // the index again. A record with "supersedes" or "withdraws" sets the standing of the old record and its reverse
 // link. These are the only lines of an old record that change. The writer then lists the suspects: every record that
 // depends on the old record, every record that repeats its value, and every "State today" line that names it.
+// A record that the check (ledgercheck.ts) would name as a finding at once is not written.
 // One writer at a time: the writer holds the lock simra/ledger/ledger.lock (see withLock in decisions.ts).
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { readDecisions, withLock } from "./decisions.ts";
-import { DECISION_ID, evidenceState, formatId, idNumber, idTopic, indexText, type Ledger, LEDGER_FIELDS, LEDGER_ID, LEDGER_LEVELS, LEDGER_TOPIC, type LedgerField, type LedgerRecord, ledgerDir, LEDGER_TYPES, indexPath, oneLine, parsePage, QUOTE_MIN, quoteLength, readIndex, readLedger, recordOfBlock, type StateLine, topicFile, topicsDir, writeTextAtomic } from "./ledger.ts";
+import { DECISION_ID, evidenceState, formatId, idNumber, idTopic, indexText, type Ledger, LEDGER_FIELDS, LEDGER_ID, LEDGER_LEVELS, LEDGER_TOPIC, type LedgerField, type LedgerRecord, ledgerDir, LEDGER_TYPES, indexPath, oneLine, parsePage, QUOTE_MIN, quoteLength, readIndex, readLedger, recordOfBlock, sameValue, type StateLine, topicFile, topicsDir, valueText, writeTextAtomic } from "./ledger.ts";
+import { checkLedger, type LedgerFinding } from "./ledgercheck.ts";
 import { experimentDir } from "./records.ts";
 
 /** What the caller gives. A list is a list of ids, or one text with "," between the ids. */
@@ -52,6 +54,8 @@ export interface LedgerAdded {
 	superseded: string[];
 	withdrawn: string[];
 	suspects: LedgerSuspect[];
+	/** The notes of the check that name the new record (see ledgercheck.ts). */
+	notes: LedgerFinding[];
 	/** The ledger after the write, with the problems of the other blocks. */
 	ledger: Ledger;
 }
@@ -132,9 +136,6 @@ function setStanding(pageText: string, file: string, id: string, standing: "supe
 	else lines.splice(at.line, 0, `- ${key}: ${by}`);
 	return lines.join("\n");
 }
-
-const sameValue = (a: LedgerRecord, b: LedgerRecord): boolean =>
-	a.value !== null && a.value === b.value && (a.unit ?? "") === (b.unit ?? "") && a.entity?.toLowerCase() === b.entity?.toLowerCase() && a.quantity?.toLowerCase() === b.quantity?.toLowerCase();
 
 /**
  * The suspects of a correction: the records that depend on one of the old records (also through another record), the
@@ -281,21 +282,19 @@ export function addRecord(root: string, input: LedgerInput, now = new Date()): L
 		const after = readLedger(root, texts);
 		const record = after.records.find((r) => r.id === id);
 		if (!record) fail(after.problems.filter((p) => p.id === id).map((p) => p.text));
+		// The ledger as it will be is checked: a record that would be a finding at once is not written.
+		const items = checkLedger(root, after, { index: false }).findings.filter((f) => f.ids.includes(id));
+		const stops = items.filter((f) => f.severity === "finding");
+		if (stops.length) fail(stops.map((f) => `${f.text}${f.kind === "two-of-record" ? ` Name the old record in supersedes, or add ${id} as a candidate.` : ""}`));
 		held();
 		for (const [f, t] of texts) writeTextAtomic(join(root, f), t);
 		writeTextAtomic(indexPath(root), indexText(after));
 		const oldIds = olds.map(([old]) => old);
-		return { record: record as LedgerRecord, superseded: list(input.supersedes), withdrawn: list(input.withdraws), suspects: suspectsOf(after, oldIds, [id]), ledger: after };
+		return { record: record as LedgerRecord, superseded: list(input.supersedes), withdrawn: list(input.withdraws), suspects: suspectsOf(after, oldIds, [id]), notes: items, ledger: after };
 	});
 }
 
 const cut = (s: string, max = 140) => (s.length > max ? `${s.slice(0, max - 3)}...` : s);
-
-/** `<entity> <quantity> = <value> <unit> @ <conditions>`, or "" for a record without a value. */
-export function valueText(r: Pick<LedgerRecord, "entity" | "quantity" | "value" | "unit" | "conditions">): string {
-	if (r.value === null) return "";
-	return `${r.entity} ${r.quantity} = ${r.value}${r.unit ? ` ${r.unit}` : ""}${r.conditions ? ` @ ${r.conditions}` : ""}`;
-}
 
 /** What the author of a record reads after the write: the record, the records that it replaced, and the suspects. */
 export function formatAdded(a: LedgerAdded): string {
@@ -311,6 +310,7 @@ export function formatAdded(a: LedgerAdded): string {
 		lines.push(a.suspects.length ? `SUSPECT: ${a.suspects.length} item${a.suspects.length === 1 ? "" : "s"} rest on what no longer holds. Judge each again: correct it with a new record, or change the line.` : "SUSPECT: none. No record depends on the old record or repeats its value, and no \"State today\" line names it.");
 		for (const s of a.suspects) lines.push(`  ${s.id ?? `${s.file}:${s.line}`} ${s.why}: ${cut(s.text)}`);
 	}
+	for (const n of a.notes) lines.push(`${n.severity === "note" ? "NOTE" : "NOT RUN"} ${n.kind}: ${n.text}`);
 	if (r.standing === "candidate") lines.push("candidate: the record is not the record of the project. A record with the standing of-record replaces it when the project adopts it.");
 	if (a.ledger.problems.length) lines.push(`the ledger has ${a.ledger.problems.length} problem${a.ledger.problems.length === 1 ? "" : "s"} in other blocks: simra ledger check`);
 	return lines.join("\n");

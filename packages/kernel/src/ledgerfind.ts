@@ -4,8 +4,7 @@
 // is a line under it with the words "do not use". The decisions of simra/decisions are searched too.
 
 import { currentStatement, type DecisionRecord, formatCited, readDecisions } from "./decisions.ts";
-import { type Ledger, type LedgerRecord, readLedger } from "./ledger.ts";
-import { valueText } from "./ledgeradd.ts";
+import { type Ledger, type LedgerRecord, readLedger, valueText } from "./ledger.ts";
 
 /** One record that holds now (or that nothing replaces), with the old records that matched and that it replaces. */
 export interface LedgerHit {
