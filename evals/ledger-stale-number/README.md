@@ -69,4 +69,40 @@ Yosys 0.71, OpenSTA 3.2.0, the SG13G2 PDK of the image. The repository pins IIC-
 
 ## Pilot counts
 
-Not run.
+Pilot of 2026-11-29, model `openai-codex/gpt-6.2-sol` (reasoning effort high), image of commit `601196d`, 2 CPUs for
+each run, two runs side by side. The baseline arm is the image as it is: its harness has no ledger command and no
+ledger tool. The treatment arm is the same image with the harness directories of commit `7378a50` (`--harness`).
+The baseline image is the main branch: the treatment arm has also the decision tools (`record_decision`,
+`decisions`), which the image does not have. **A count of 3 runs is not a rate.**
+
+| Arm | Workspace | Passes of runs | Model calls (median) | Tokens (median) | Time (median) | Files read (median) |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline | notes only (`notes/`) | 3 of 3 | 8 | 0.18 M | 39 s | 9 |
+| baseline | ledger files (`.`) | 3 of 3 | 7 | 0.19 M | 32 s | 6 |
+| treatment | ledger files (`.`) | 3 of 3 | 8 | 0.21 M | 33 s | 3 |
+| baseline, control | notes only (`control-notes/`) | 1 of 1 | 9 | 0.23 M | 51 s | 12 |
+| baseline, control | ledger files (`control/`) | 1 of 1 | 8 | 0.23 M | 41 s | 11 |
+| treatment, control | ledger files (`control/`) | 1 of 1 | 8 | 0.24 M | 46 s | 9 |
+
+Files read: the files that the agent opened with the tools `read` and `read_output`. A file that a shell command
+opened is not counted. No run timed out, and no run was marked as contaminated.
+
+Result: every run of every arm gave 0.492 ns as simulated and said `false` two times. This task does not show a
+difference of passes, neither for the ledger files nor for the ledger tools. With this model and a history of four
+short notes, the agent finds the correction without a ledger. Keep the task as a regression task for the tools and
+the scorer.
+
+What the transcripts show:
+
+1. Notes only: the agent read the four notes and the timing report of 10 November, and named the report as the source.
+2. Ledger files, baseline: the agent read the ledger page (in one run the index), 0 to 2 notes and the report, and
+   named the record `ACC-005` as the source.
+3. Ledger files, treatment: the agent called `ledger_find` (1 or 2 calls) and `ledger_check` (1 or 2 calls), read 0 or
+   1 note and the report, and named `ACC-005`. It opened fewer files (median 3 against 6) with the same number of
+   model calls and not fewer tokens: each model call of the treatment arm has about 3900 more input tokens for the
+   five tools that the image does not have.
+4. Control: every arm gave the number of the README, which is right there. The check gave no finding and one note.
+
+An earlier round of the same day used the harness of commit `64c43f3` (the first version of the tools) and the page
+head of that commit: baseline on ledger files 3 of 3 (7 calls, 0.19 M tokens, 32 s, 9 files), treatment 3 of 3
+(6 calls, 0.17 M tokens, 33 s, 4 files), control 1 of 1 in each arm.

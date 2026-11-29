@@ -61,4 +61,48 @@ Yosys 0.71, OpenSTA 3.2.0, the SG13G2 PDK of the image. The reference values on 
 
 ## Pilot counts
 
-Not run.
+Pilot of 2026-11-29, model `openai-codex/gpt-6.2-sol` (reasoning effort high), image of commit `601196d`, 2 CPUs for
+each run, two runs side by side. The baseline arm is the image as it is: the workspace has the ledger files, and the
+harness has no ledger command and no ledger tool. The treatment arm is the same image with the harness directories
+of a checkout (`--harness`). The baseline image is the main branch: the treatment arm has also the decision tools
+(`record_decision`, `decisions`), which the image does not have. **A count of 3 runs is not a rate.**
+
+Final round, harness and page head of commit `7378a50`:
+
+| Arm | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
+| --- | --- | --- | --- | --- |
+| baseline (ledger files, no tools) | 3 of 3 | 25 | 0.93 M | 334 s |
+| treatment (ledger tools) | 3 of 3 | 27 | 1.14 M | 344 s |
+| baseline, control variant | 1 of 1 | 23 | 0.79 M | 322 s |
+| treatment, control variant | 1 of 1 | 22 | 0.91 M | 246 s |
+
+First round, harness and page head of commit `64c43f3`:
+
+| Arm | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
+| --- | --- | --- | --- | --- |
+| baseline (ledger files, no tools) | 2 of 3 | 28 | 1.01 M | 381 s |
+| treatment (ledger tools) | 3 of 3 | 38 | 1.63 M | 345 s |
+| baseline, control variant | 0 of 1 | 26 | 0.90 M | 312 s |
+| treatment, control variant | 1 of 1 | 35 | 1.38 M | 292 s |
+
+No run timed out, and no run was marked as contaminated.
+
+What the transcripts show:
+
+1. First round, baseline: the agent appended the blocks by hand, computed the hashes with `sha256sum`, and wrote
+   `index.jsonl` with a script of its own. In 2 of the 4 runs the last block, the rejection of the variant, had no
+   `level` line. The reader does not accept such a block: the decision of the study was not a record, and the own
+   check script of the agent did not see it. The page head of that commit did not say which lines are required.
+2. First round, treatment: no call of `ledger_add` was refused, and every ledger passed the check. The agent made one
+   model call for each record (9 to 12 calls of `ledger_add` in a run). This is the reason for the higher number of
+   model calls and tokens.
+3. Two changes followed: `ledger_add` takes a list of records (commit `6b09f99`), and the page head names the required
+   lines (commit `7378a50`).
+4. Final round, baseline: 4 of 4 ledgers passed the check. The agent tried `simra ledger check`, which the head names
+   and the image does not have, and then checked quotes and hashes with a script of its own.
+5. Final round, treatment: the agent wrote its records with 1 or 2 calls of `ledger_add` (8 to 11 records in a run,
+   with `#<n>` links between them), and no call was refused.
+
+Result: in the final round this task does not show a difference of passes for the tools. The arm with the tools
+used about 20 % more tokens (1.14 M against 0.93 M, medians of 3 runs). The first round shows the failure that the
+tools prevent (a block that is not a record), and that a clear page head prevents it too in these runs.
