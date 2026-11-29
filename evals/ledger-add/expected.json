@@ -1,0 +1,8 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: timing.sh of the task (Yosys synthesis with the typical library, OpenSTA without wires, 9.0 ns clock) on the pipelined variant src/acc_pipe.v with the slow library of the PDK. Tool image simra-agent-env of commit 601196d (base IIC-OSIC-TOOLS 2026.11): Yosys 0.71, OpenSTA 3.2.0. Simulated. base_records: the records of the ledger before the study.",
+  "pipe_setup_ws_slow_ns": 1.031,
+  "tol": 0.005,
+  "pipe_cell_area_um2": 22388.5,
+  "base_records": 11
+}

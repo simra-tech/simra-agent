@@ -1,0 +1,21 @@
+{
+  "name": "ledger-add",
+  "prompt": "task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "src/acc.v": "../../examples/acc-sg13g2/src/acc.v",
+    "task.md": "task.md",
+    "simra.config.json": "../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "../ledger-stale-number/prepare.sh",
+    "files": {
+      "history.py": "../ledger-stale-number/files/history.py",
+      "timing.sh": "../ledger-stale-number/files/timing.sh",
+      "acc_pipe.v": "../ledger-stale-number/files/acc_pipe.v",
+      "variant": "../ledger-stale-number/files/variant.seeded-ledger-open"
+    }
+  }
+}
