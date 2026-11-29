@@ -39,11 +39,11 @@
           "timing"
         ]
       },
-      "gap": "link_design <name> with a name that the netlist does not have gives one error line. With 'sta -exit <script>', or a script that ends with exit, the commands after it run without a design and the exit code is 0.",
+      "gap": "link_design <name> fails if the netlist has no module with that name. On OpenSTA 3.1.0 and 3.2.0, 'sta -exit <script>' returns exit code 1. 'sta <script> < /dev/null' returns exit code 0 despite the link error.",
       "symptom": "The log has 'Error: 1390 <name> is not a verilog module.' and no slack line. A wrapper script prints its last message and ends with exit code 0. Timing reports in the tree are from an earlier run.",
       "workaround": "Read the module names of the netlist that the timing tool reads (grep '^module'), and link the name that is there. Synthesis can change the name of a module with parameter values (see the yosys entry yosys-paramod-module-name). Check that the log has slack lines (openroad adapter, operation timing). A timing step without slack lines is not run, not passed.",
       "status": "worked_around",
-      "evidence": "examples/acc-sg13g2 used through a wrapper with a parameter value, synthesized with Yosys 0.71 for IHP SG13G2: 'link_design acc' with OpenSTA 3.2.0 gives error 1390 and exit code 0 (adapters/openroad/fixtures/sta_not_a_module.log)"
+      "evidence": "examples/acc-sg13g2 used through a wrapper with a parameter value, synthesized with Yosys 0.71 for IHP SG13G2: 'link_design acc' with OpenSTA 3.2.0 gives error 1390 (adapters/openroad/fixtures/sta_not_a_module.log)"
     },
     {
       "id": "openroad-timing-before-placement-not-a-result",
