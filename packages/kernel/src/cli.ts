@@ -30,6 +30,8 @@
 //   simra vectors <block dir> [--clauses <file or ids>] [--json]
 //                             the vector records of a block (<block>/vectors) with their status, and the count of
 //                             vectors for each clause of the clause list (<block>/clauses.json, a file, or ids C1,C2)
+//   simra vector adopt|claim|rule|repaired|protocol ...
+//                             the red-team step on the reference model of a block (see vectorcli.ts)
 //   simra digest [--since <time>] [--json]
 //                             the owner digest since a time (default 24h; an ISO time, or 90m, 24h, 3d, 2w): the class A
 //                             and B decisions, the results whose pass rule failed or changed, the checks that did not run
@@ -98,7 +100,7 @@ class CliUsageError extends Error {}
 
 function usage(): never {
 	console.error(
-		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra vectors <block dir> [--clauses <file or ids>] [--json] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra workarounds [--simulator <name>] [--pdk <name>] | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
+		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra vectors <block dir> [--clauses <file or ids>] [--json] | simra vector adopt <block dir> --by <name> | simra vector claim <claim.json> [--by <name>] | simra vector rule <block dir> <id> proven|not-proven|unclear --by <name> | simra vector repaired <block dir> --experiment <id> | simra vector protocol [<block dir>] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra workarounds [--simulator <name>] [--pdk <name>] | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
 	);
 	throw new CliUsageError();
 }
@@ -231,7 +233,8 @@ async function main(argv: string[]): Promise<number> {
 		console.log(formatDecision(root, decision));
 		return 0;
 	}
-	if (command === "vectors" || command === "vector") return vectorsCommand({ root, args, options, json });
+	if (command === "vectors") return vectorsCommand({ root, args, options, json });
+	if (command === "vector") return vectorsCommand({ root, args, options, json });
 	if (command === "digest") {
 		const digest = buildDigest(root, parseSince(options.since ?? "24h"));
 		console.log(json ? JSON.stringify(digest, null, 2) : formatDigest(digest));
