@@ -17,8 +17,10 @@ Operation "drc". Inputs:
                 whose "pdks" has $PDK)
   max_examples  optional; the number of marker boxes in each diagnostic (default 8)
 Measurements: markers, rules_violated, runtime_s. The counts are measured only when the deck wrote a complete
-marker database and its exit code agrees with the marker count. Else they are failed and the response is failed,
-with one error diagnostic that starts with "not run". work/drc.json has the full table of the rules.
+marker database with at least one rule (a category) and its exit code agrees with the marker count. Else they are
+failed and the response is failed, with one error diagnostic that starts with "not run". A database with no rule is
+not run: the deck evaluated no rule, so no marker does not mean a clean layout. work/drc.json has the full table of
+the rules and rules_checked, the number of rules in the database.
 
 Operation "lvs". Inputs:
   gds, cell, technology   as for drc
@@ -56,6 +58,7 @@ images, runtime_s. The report has one line per image: the box, the view box, the
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -79,6 +82,8 @@ POINT = re.compile(r"(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?),(-?\d+(?:\.\d+)?(?:[eE][
 LOG_TAIL = 5
 MAX_ITEMS = 10
 LVS_ORDER = ("match", "unmatched_devices", "unmatched_nets", "unmatched_pins", "runtime_s")
+DRC_UNITS = (("markers", None), ("rules_violated", None), ("runtime_s", "s"))
+LVS_UNITS = tuple((name, "s" if name == "runtime_s" else None) for name in LVS_ORDER)
 
 
 # ---------------------------------------------------------------- helpers
@@ -184,9 +189,47 @@ def expand(template, values, allowed):
     return PLACEHOLDER.sub(one, template)
 
 
-def failure(tool, message, measurements=None):
-    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": None, "outputs": [],
+JSON_TYPES = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,), "list": (list,), "object": (dict,)}
+JSON_NAMES = {str: "a string", int: "a number", float: "a number", bool: "a boolean", list: "a list", dict: "an object"}
+
+
+def input_error(inputs, types):
+    """The message for the first input of the wrong JSON type, or None. types: {input name: "string" | "number" |
+    "integer" | "boolean" | "list" | "object", or a tuple of these}. An input that is null or not in the table is
+    not checked here. A request with such an input gets a failed response that names the input; it is the caller's
+    error, not a fault of the adapter."""
+    if not isinstance(inputs, dict):
+        return "the request field 'inputs' must be an object, not {}".format(JSON_NAMES.get(type(inputs), "null"))
+    for name in sorted(types):
+        value = inputs.get(name)
+        if value is None:
+            continue
+        kinds = (types[name],) if isinstance(types[name], str) else types[name]
+        ok = any(isinstance(value, JSON_TYPES[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
+        if ok and isinstance(value, float) and not math.isfinite(value):
+            ok = False
+        if not ok:
+            return "input '{}' must be {}, not {}".format(name, " or ".join(JSON_NAMES[JSON_TYPES[k][0]] if k != "integer" else "an integer" for k in kinds),
+                                                         JSON_NAMES.get(type(value), "this value"))
+    return None
+
+
+# The JSON types of the inputs that the operations use as a name or a path. The operations check the other inputs.
+INPUT_TYPES = {"gds": "string", "cell": "string", "netlist": "string", "rule_set": "string", "technology": "string",
+               "against": "string"}
+
+
+def failure(tool, message, measurements=None, input_files=None):
+    """A failed response before or without a tool run. main() adds the measurements of the operation, each failed
+    (see add_not_run)."""
+    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": input_files, "outputs": [],
             "measurements": measurements or {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
+
+
+def not_found(found, root):
+    """The input_files of a run that stops because a named file is not there: the files that exist (path: role), with
+    their hashes, and complete false. The file that is not there has no hash; the error diagnostic names it."""
+    return {"complete": False, "files": [file_entry(path, root, role) for path, role in found]}
 
 
 def log_tail(path, n=LOG_TAIL):
@@ -225,10 +268,11 @@ def setup(request, operation):
         if not isinstance(inputs.get(key), str) or not inputs.get(key):
             return None, failure(tool, "input '{}' is required (a string)".format(key))
     files = {}
-    for key in ("gds",) + (("netlist",) if operation == "lvs" else ()):
-        path = os.path.join(root, inputs[key])
+    named = [(key, os.path.join(root, inputs[key])) for key in ("gds",) + (("netlist",) if operation == "lvs" else ())]
+    for key, path in named:
         if not os.path.isfile(path):
-            return None, failure(tool, "input '{}': file not found: {}".format(key, inputs[key]))
+            return None, failure(tool, "input '{}': file not found: {}".format(key, inputs[key]), input_files=not_found(
+                [(p, "layout" if k == "gds" else k) for k, p in named if os.path.isfile(p)], root))
         files[key] = os.path.realpath(path)
     pack_path, facts, error = find_facts(inputs.get("technology"), os.environ.get("PDK"))
     if error:
@@ -322,9 +366,8 @@ def value_box(text):
     return [round(min(xs), 4), round(min(ys), 4), round(max(xs), 4), round(max(ys), 4)]
 
 
-def parse_lyrdb(path):
-    """The rules of a marker database: (table, None) or (None, reason). The table is a list of
-    {rule, description, count, cells: {cell: count}, boxes: [{cell, box}]}, ordered by count (largest first)."""
+def read_lyrdb(path):
+    """The root element of a complete marker database: (root, None) or (None, reason)."""
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -338,6 +381,37 @@ def parse_lyrdb(path):
         return None, "the report does not parse: {}".format(e)
     if root.tag != "report-database":
         return None, "the report is not a KLayout marker database (root element {})".format(root.tag)
+    return root, None
+
+
+def rules_checked(path):
+    """The number of rules in a marker database, or None when it does not read. A deck writes one category for each
+    rule that it evaluates, also for a rule with no marker. A category with sub-categories is a group, not a rule. A
+    rule with a marker counts also when its category is not in the list."""
+    root, reason = read_lyrdb(path)
+    if reason:
+        return None
+    names = set()
+
+    def walk(categories, prefix):
+        for category in (categories.findall("category") if categories is not None else []):
+            name = prefix + unquote(category.findtext("name"))
+            before = len(names)
+            walk(category.find("categories"), name + ".")
+            if len(names) == before:
+                names.add(name)
+    walk(root.find("categories"), "")
+    items = root.find("items")
+    names.update(unquote(item.findtext("category")) for item in (items if items is not None else []))
+    return len(names)
+
+
+def parse_lyrdb(path):
+    """The rules of a marker database: (table, None) or (None, reason). The table is a list of
+    {rule, description, count, cells: {cell: count}, boxes: [{cell, box}]}, ordered by count (largest first)."""
+    root, reason = read_lyrdb(path)
+    if reason:
+        return None, reason
     descriptions = {}
     for category in root.iter("category"):
         name = category.findtext("name")
@@ -408,6 +482,11 @@ def drc_verdict(code, report_path, log_text, rule_set):
     if reason:
         return None, "{} (exit code {})".format(reason, code)
     markers = sum(r["count"] for r in table)
+    if not rules_checked(report_path):
+        # A complete database with no category: the deck ran, but it evaluated no rule. "No marker" of no rule is not
+        # a clean result.
+        return None, ("the report {} has no rule (no category and no marker): the deck evaluated no rule, so the layout "
+                      "is not checked (exit code {})").format(os.path.basename(report_path), code)
     violations = rule_set.get("exit_code_violations")
     if code == 0 and (violations is None or markers == 0):
         return table, None
@@ -453,8 +532,10 @@ def drc(request):
     report_src = rel(ctx, values["report"])
     response = {"contract": CONTRACT, "tool": ctx["tool"], "commands": [command_record(argv, code, runtime)],
                 "input_files": deck_inputs(ctx, rule_set["command"], values, "drc"), "diagnostics": []}
-    response["diagnostics"].append({"severity": "info", "source": "adapter", "message": "rule set {}: {}".format(
-        name, rule_set.get("description", ""))})
+    checked = rules_checked(values["report"]) if table is not None else None
+    response["diagnostics"].append({"severity": "info", "source": "adapter", "message": "rule set {}: {}{}".format(
+        name, rule_set.get("description", ""), "" if checked is None else ". The report has {} rule{}".format(
+            checked, "" if checked == 1 else "s"))})
     if table is None:
         response["status"] = "failed"
         response["measurements"] = {"markers": failed(None, report_src), "rules_violated": failed(None, report_src),
@@ -473,7 +554,8 @@ def drc(request):
             response["diagnostics"].append({"severity": "warning", "source": "adapter",
                                             "message": table_message(table_path, values["report"], ctx["root"])})
         write_json(table_path, {
-            "rule_set": name, "report": report_src, "exit_code": code, "markers": sum(r["count"] for r in table),
+            "rule_set": name, "report": report_src, "exit_code": code, "rules_checked": checked,
+            "markers": sum(r["count"] for r in table),
             "rules": [{"rule": r["rule"], "description": r["description"], "count": r["count"], "cells": r["cells"],
                        "boxes": r["boxes"]} for r in table]})
     response["outputs"] = outputs_of(ctx["work_dir"], ctx["root"])
@@ -737,7 +819,8 @@ def query(request):
             ", ".join(layout_read.KINDS)))
     gds = os.path.join(ctx["root"], inputs["gds"])
     if not os.path.isfile(gds):
-        return fail("input 'gds': file not found: {}".format(inputs["gds"]))
+        return dict(fail("input 'gds': file not found: {}".format(inputs["gds"])),
+                    input_files={"complete": False, "files": ctx["files"]})
     start = time.monotonic()
     try:
         report, full, diagnostics, answered, rows = layout_read.run_queries(ctx["db"], gds, inputs["cell"], queries, ctx["names"])
@@ -832,7 +915,8 @@ def diff(request):
 
     gds = os.path.join(ctx["root"], inputs["gds"])
     if not os.path.isfile(gds):
-        return fail("input 'gds': file not found: {}".format(inputs["gds"]))
+        return dict(fail("input 'gds': file not found: {}".format(inputs["gds"])),
+                    input_files={"complete": False, "files": ctx["files"]})
     spec = inputs["against"]
     if spec.startswith("git:"):
         against, record, message = materialise_git(ctx, spec, inputs["gds"])
@@ -843,7 +927,8 @@ def diff(request):
     else:
         against = os.path.join(ctx["root"], spec)
         if not os.path.isfile(against):
-            return fail("input 'against': file not found: {}".format(spec))
+            return dict(fail("input 'against': file not found: {}".format(spec)), input_files={
+                "complete": False, "files": [file_entry(gds, ctx["root"], "layout")] + ctx["files"]})
     unknown = sorted(set(inputs) - {"gds", "against", "cell", "technology", "layers", "box", "max", "drc", "drc_against"})
     if unknown:
         return fail("unknown input{} {} (the inputs of diff: gds, against, cell, technology, layers, box, max, drc, "
@@ -913,7 +998,8 @@ def render(request):
     tool["module"] = "klayout.lay"
     gds = os.path.join(ctx["root"], inputs["gds"])
     if not os.path.isfile(gds):
-        return fail("input 'gds': file not found: {}".format(inputs["gds"]))
+        return dict(fail("input 'gds': file not found: {}".format(inputs["gds"])),
+                    input_files={"complete": False, "files": ctx["files"]})
     table = None
     try:
         kind = layout_render.view_kind(inputs)
@@ -940,6 +1026,22 @@ def render(request):
 
 # ---------------------------------------------------------------- main
 
+OPERATION_UNITS = {"drc": DRC_UNITS, "lvs": LVS_UNITS, "query": QUERY_UNITS, "diff": DIFF_UNITS, "render": RENDER_UNITS}
+
+
+def add_not_run(response, operation):
+    """A failed response without measurements gets the measurements of the operation: value null, the unit, failed,
+    and the reason. A check that did not run is recorded as not run, never left out."""
+    if response.get("status") != "failed" or response.get("measurements"):
+        return response
+    errors = [d["message"] for d in response.get("diagnostics") or [] if d.get("severity") == "error"]
+    reason = errors[0] if errors else "the run failed before the tool gave a value"
+    response["measurements"] = none_measured(OPERATION_UNITS[operation])
+    for m in response["measurements"].values():
+        m["reason"] = reason if reason.startswith("not run") else "not run: " + reason
+    return response
+
+
 def main(argv):
     if len(argv) != 2:
         sys.stderr.write("usage: klayout_adapter.py <request.json>\n")
@@ -950,10 +1052,13 @@ def main(argv):
         sys.stderr.write("unsupported contract: {}\n".format(request.get("contract")))
         return 2
     operation = {"drc": drc, "lvs": lvs, "query": query, "diff": diff, "render": render}.get(request.get("operation"))
+    error = input_error(request.get("inputs") or {}, INPUT_TYPES)
     if operation is None:
         response = failure(None, "unknown operation: {}".format(request.get("operation")))
+    elif error:
+        response = add_not_run(failure({"name": "klayout", "version": None}, error), request.get("operation"))
     else:
-        response = operation(request)
+        response = add_not_run(operation(request), request.get("operation"))
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         json.dump(response, f, indent=2)

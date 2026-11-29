@@ -307,6 +307,14 @@ test("design_record gives the checks of each file of record, and the guideline a
 	assert.match(text, /^layout block\.gds sha256:[0-9a-f]{12}\n {2}no check on the current file\n/);
 	assert.match(text, new RegExp(`^  ${id} klayout drc completed markers=3 \\(stale: ran on sha256:aaaaaaaaaaaa\\)$`, "m"));
 	assert.deepEqual(result.details.files, [{ path: "block.gds", sha256: result.details.files[0].sha256, current: [], stale: [id] }]);
+	// A result hash without its recorded rule must warn through both record tools.
+	const path = join(dir, "result.json");
+	const stored = JSON.parse(readFileSync(path, "utf8"));
+	writeFileSync(path, JSON.stringify({ ...stored, pass_rule_sha256: "b".repeat(64) }));
+	for (const name of ["design_record", "query_results"]) {
+		const view = await tools.get(name).execute("call-2", {}, undefined, undefined, { cwd: root });
+		assert.match(view.content[0].text, /PASS RULE CHANGED: experiment\.json has no pass rule/);
+	}
 });
 
 test("run_jobs runs N jobs and gives one line per job; assumption_rows lists the rows of an assumption", async (t) => {
@@ -484,7 +492,9 @@ test("end guard: one re-entry with the missing items, recorded; none when the de
 	delete process.env.SIMRA_DELIVERABLES;
 	const off = new Map<string, any>();
 	extension({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, h: any) => off.set(name, h) } as any);
-	assert.equal(off.has("agent_before_settle"), false);
+	// The handler that is left is the inbox handler: with an empty inbox it adds nothing.
+	assert.equal(off.has("agent_settled"), false);
+	assert.equal(await off.get("agent_before_settle")({ type: "agent_before_settle", entries: [], continue: false }, { cwd: root }), undefined);
 });
 
 test("end guard: the answer must belong to the final design and its check, else the session ends as inconsistent answer", async (t) => {

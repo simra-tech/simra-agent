@@ -1,0 +1,7 @@
+{
+  "DESIGN_NAME": "acc",
+  "VERILOG_FILES": ["dir::src/acc.v"],
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 6.5,
+  "SYNTH_STRATEGY": "DELAY 4"
+}

@@ -1,0 +1,17 @@
+{
+  "schema": "simra.vector_bench/0",
+  "top": "satacc",
+  "clock": "clk",
+  "reset": { "name": "rst", "active": 1, "cycles": 2 },
+  "inputs": [
+    { "name": "clr", "width": 1, "signed": false, "domain": [0, 1] },
+    { "name": "en", "width": 1, "signed": false, "domain": [0, 1] },
+    { "name": "x", "width": 8, "signed": true, "domain": [-127, 127] }
+  ],
+  "outputs": [
+    { "name": "acc", "width": 12, "signed": true },
+    { "name": "ovf", "width": 1, "signed": false }
+  ],
+  "sources": ["satacc/reference/satacc.v"],
+  "max_cycles": 4096
+}

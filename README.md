@@ -53,8 +53,9 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   layout cell as a Touchstone file: one openEMS job per port, then the merge (see [EM S-parameters](#em-s-parameters)).
 - The tool `em_sparameters` (pi) runs `simra em` and lists S at given frequencies. `simra snp-diff` compares two
   Touchstone files per entry in dB, degrees and |dS|.
-- The openroad adapter has one operation, `parse`: the typed record of an OpenROAD log (repair tables with the pattern
-  that a table shows, the congestion report, messages). The librelane adapter has three operations: `read` (the typed
+- The openroad adapter has three operations: `parse` (the typed record of an OpenROAD log: repair tables with the
+  pattern that a table shows, the congestion report, messages), `timing` (is the log of a timing step a timing
+  result: not run, invalid check or valid) and `spef` (does an extracted SPEF file have wire resistance). The librelane adapter has three operations: `read` (the typed
   record of a LibreLane run: the slack of each corner with its evidence level, and warnings for carried-over numbers,
   a corner name that does not agree with its library, and a step that did not end), `compare` (two runs: did a changed
   setting change a result) and `replay` (one step again on its saved state, with changed variables). After a shell
@@ -80,11 +81,27 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
 - Requirements can reduce a sweep table with the bracket rule (kind `sweep`), gate an RF block on mu over a band at
   each corner for each active stage (`gates.stability`), and cite assumption ids (`assumptions`); `simra assumptions`
   lists the rows of an assumption.
+- A block declares the corners that it must pass (`gates.corners`). A requirement without a result at a required
+  corner gives a gate row `not_run`; the typical corner does not cover it (see
+  [Required-corner gate](#required-corner-gate)).
 - The commands `simra pack init` and `simra pack check` add a PDK to a site: an adapter proposes a technology pack
   from the kit, the user confirms it, and the adapter checks it (see "Add a PDK").
-- The openroad adapter has one operation, `parse`. The librelane adapter has four operations: `read`, `compare`,
+- The openroad adapter has three operations: `parse`, `timing` and `spef`. The librelane adapter has four operations: `read`, `compare`,
   `replay` and `preflight`. The pi extension adds the findings of `read` to the result of a shell command that runs
   LibreLane or reads a run directory (see [Digital flow](#digital-flow)).
+- A decision record (`simra decide`, the pi tool `record_decision`) holds a decision of an agent with its class: class
+  A waits for the owner, class B is listed, class C is logged. The summary of a result that rests on a class A decision
+  without an answer has the line `UNCONFIRMED DECISION`. `simra digest` prints the decisions, the pass rules that failed
+  or changed, and the checks that did not run since a time (see [Decisions](#decisions)).
+- A block has vectors of record (`<block>/vectors/<id>.json`): each one is a stimulus with the expected output and
+  the clause of the specification that gives it. An attacker session tests the reference model of the block with
+  claims (`simra vector claim`, the pi tool `claim_vector`); a proven fault stays as a regression vector and reverses
+  the adoption of the reference. The iverilog adapter runs a Verilog model on the vectors (operation `vectors`), and
+  `gates.vectors` puts the regression into the check (see [Red-team a reference model](#red-team-a-reference-model)).
+- The knowledge ledger (`simra ledger`, the pi tools `ledger_add`, `ledger_find` and `ledger_check`) holds one record
+  for each claim that a later reader may rely on, with its evidence, its level and its standing, as Markdown in
+  `simra/ledger/topics/`. A correction is a new record that replaces the old one (see
+  [Knowledge ledger](#knowledge-ledger)).
 - Three example designs exist for the open IHP SG13G2 PDK: a two-stage OTA, and two digital blocks
   (`examples/acc-sg13g2` and `examples/shreg-sg13g2`).
 
@@ -105,7 +122,7 @@ What the harness has now, and what a task needs that it does not have yet.
 | Antenna | `em_sparameters` (S11) | far-field gain and pattern |
 | Baseband amplifier, filter, regulator | ngspice ac, noise, transient, `monte_carlo` | loop gain at an internal node (a loop-probe operation) |
 | Bias reference with trim | ngspice, `monte_carlo` | a trim search per Monte Carlo seed |
-| Digital control | `librelane` (`read`, `compare`, `replay`, `preflight`), `openroad` (`parse`), flow check (see [Digital flow](#digital-flow)) | an operation that starts a complete flow; adapters for synthesis (Yosys) and for RTL simulation (Verilator, Icarus Verilog) |
+| Digital control | `librelane` (`read`, `compare`, `replay`, `preflight`), `openroad` (`parse`, `timing`, `spef`), flow check (see [Digital flow](#digital-flow)) | an operation that starts a complete flow; adapters for synthesis (Yosys) and for RTL simulation (Verilator, Icarus Verilog) |
 | Whole chip | `assemble_dc` | a whole-chip transient or harmonic-balance check |
 
 ## Install
@@ -255,6 +272,42 @@ In pi:
 1. Run `npx pi -e ./packages/pi-extension` in the design root.
 2. Ask for a simulation. The agent calls `run_experiment` and cites the experiment id.
 
+### Measurements of an ngspice run
+
+The operation `simulate` of the ngspice adapter reads the `name = value` lines of the ngspice output (from `meas`,
+`print` or `echo`). With the input `measurements` (`{name: unit}`) it reports these names; a name that the output
+does not have is `missing`.
+
+1. The last result of a name counts. A name with several values gives the last value and a warning. When the last
+   result is a failed `meas` (for example in a second analysis), the measurement is `failed` with the value `null`,
+   and the reason names the earlier value, which is not used. Give each analysis its own measurement names to keep
+   each result.
+2. The value is a plain number in the declared unit. A line with a text after the number, for example
+   `vout = 2 mV`, is `failed` with the value `null`: the adapter does not read a unit or a scale from the text (it
+   read this line as 2 V before). Print the plain number, for example `echo vout = $&vout` or `print vout`. The
+   adapter accepts what `meas` prints after its value (`at=`, `targ=`, `trig=`, `from=`, `to=`) and the declared
+   unit itself (`vout = 0.002 V` with the unit `V`).
+3. A run in which ngspice aborts an analysis is `failed`, also when the `.control` block goes on and ngspice exits
+   with code 0 (for example with `quit`). ngspice prints `<analysis> simulation(s) aborted` for it, for example
+   when it finds no DC point. The first diagnostic names the log line. A value of such a run can be of an earlier
+   analysis, so no requirement uses it. A convergence fallback that finds the point (gmin stepping, source
+   stepping) is not a failure: the run is `completed` with its warnings.
+4. Without the input `measurements`, the adapter reports each name of the output: the values, and each `meas`
+   that failed, as `failed` with the value `null`. The memory report at the end of an ngspice batch run
+   (`Stack = 0 bytes.`) is not a result.
+5. When the run does not start (the deck or a library is not found, a wrong `params` or `temp_c`, no ngspice), each
+   name of `measurements` is still in the response: value `null`, its unit, the status `failed` and the reason
+   (`the run did not start: deck not found: ...`). `input_files` has the files that were found, with
+   `complete: false`. The operation `monte_carlo` does the same for its statistics (`<name>.mean`, `.sigma`, ...).
+6. An input of the wrong type is a `failed` run with a response, and the message names the input, for example
+   `input 'measurements' must be an object {name: unit}, each unit a string or null` for a list of names (the names
+   of the list are in the response, `failed` with the value `null`). The adapter checks the inputs object for each
+   operation, `libs` (a list of `{path, section}`) for each operation that reads a deck, and each input of
+   `simulate`, `operating_point`, `lint`, `monte_carlo` and `device_limits`. Before, such a request ended the
+   adapter with a Python error and no response, and the run was `error`. An error in the adapter itself still ends
+   it with a code that is not 0. Not checked yet: the own inputs of `assemble_dc`, `oscillator` and
+   `probe_devices`, and the inputs of `device_budget`; a wrong type there still gives `error`.
+
 ## Run a long job
 
 A run that takes minutes (for example a DRC or LVS deck of a large layout) can run detached. The run continues in
@@ -281,9 +334,122 @@ The prompt rules tell the agent to use these tools for long or independent runs,
 
 The runner writes `status.json` in the experiment directory: the status (`running`, then the result status), the
 start time, and the pid and host of the process that runs the experiment. When the process is gone and there is
-no `result.json`, the next wait writes `result.json` with the status `error`. The supervisor stops the adapter
+no `result.json`, the next wait writes `result.json` with the status `error`. `simra inbox`, `simra list`,
+`simra show <id>` and the inbox of the pi extension do the same for each such run of the design root, so a session
+that does not know the id finds the run: a detached run is then in the inbox, with the status `error`. The error
+line names the process and says that the run has no result. For a run that waited for the heavy-job lock, it also
+says that the adapter did not start. Start the run again as a new experiment. The supervisor stops the adapter
 at the timeout of the run (`timeout_s`, default 3600 s). On `SIGTERM`, it stops the adapter and records the run
 as `cancelled`.
+
+How a run is stopped (the timeout, an abort, `SIGTERM` to the supervisor):
+
+- A local job. The adapter is the leader of a process group of its own. `status.json` has its pid in `adapter_pid`
+  while it runs. The runner sends `SIGTERM` to the group, and `SIGKILL` after 10 s. So the tool that the adapter
+  started stops with the adapter. The runner writes `result.json` when no process of the group is left. When a
+  process is still there 5 s after `SIGKILL`, `result.json` has an error line that says so. A process that leaves the
+  group (its own `setsid`) is not seen. A process that ended and that nobody reaped counts as there: run the kernel
+  under an init process that reaps (in a container, `--init`).
+- A container job. The process group has only the client of the engine (`podman run` or `docker run`). The tool runs
+  in the container, under the engine. After the client ends, the runner asks the engine for the containers with the
+  label `simra.experiment=<id>` and removes them (`rm -f`). When the engine does not answer, `result.json` has an
+  error line that says that this check did not run.
+- A wait that finds the process of a run gone sends `SIGTERM` to the process group of the adapter. It does not
+  remove a container.
+- The adapter is not in the process group of the terminal. While an adapter runs, the runner passes `SIGINT`,
+  `SIGTERM` and `SIGHUP` that it gets on to the group of the adapter. So Ctrl-C on `simra run` still stops the tool.
+
+An experiment runs one time. `simra run --detached-worker <dir>` is the internal command of the supervisor. A second
+call for a run that ended starts no adapter and writes no record: it exits with 0 when the stored result is
+`completed`, else with 1. A second call for a run that did not end fails with `experiment <id> has a supervisor
+already`, and changes nothing. To run again, start a new experiment.
+
+A blocking run is `cancelled` when its caller aborts it (the abort signal of `runExperiment`, a stopped tool call in
+pi). When the caller aborted before the adapter started, the adapter does not start. The run still gets its records:
+`result.json` has the status `cancelled` and the line `the run was cancelled before the adapter started: the adapter
+did not start`.
+
+### Heavy jobs: one at a time
+
+A heavy job is a run that uses most of a machine: a place and route step, a full flow, a large DRC or extraction
+deck. Two heavy jobs at the same time make both slow, or one stops for lack of memory. The kernel has one heavy-job
+lock for each machine. A heavy job runs only while it holds the lock.
+
+1. Mark the run as heavy: `"heavy": true` in the run specification (`simra run`, `simra jobs`), or `heavy: true` in
+   `run_experiment` or in a job of `run_jobs`. To make an operation heavy for all runs of a design root, add it to
+   `heavy_operations` in `simra.config.json` or `simra.local.json`, for example
+   `"heavy_operations": ["librelane.replay", "klayout.*"]`.
+2. Start the run detached. When the lock is not free, the run has the status `queued` in `status.json`, with the
+   holder of the lock in `waiting_for`. The adapter starts when the lock is free. The waiting runs start in the order
+   of their arrival.
+3. Do other work. Do not wait in a loop. When the run ends, it is in the inbox (see below).
+
+The lock is the path `~/.simra/heavy.lock`, or the path in the variable `SIMRA_HEAVY_LOCK`. Set the variable to the
+lock directory that the other tools of the machine use, so that all of them use one lock. The path is that of the
+process that starts the run: a variable in the `env` of an environment does not give a run another lock. A tool
+that takes the lock with `mkdir` and this code exclude each other: each fails when the path exists. This code
+takes the lock with a
+symbolic link to its owner directory (in `<lock>.owners`), so the lock and its `owner.json` appear in one step. The
+record has the process id, the host, the experiment, the design root and the processes of the job. The queue is the
+directory `<lock>.queue`, with one file for each waiting run. The lock needs symbolic links (Linux, macOS).
+
+- A lock that is not a link of this code (a directory without `owner.json`) is the lock of another tool. The queue
+  waits for it and never removes it.
+- A lock whose owner is a process of this host that is gone is removed by the first run of the queue, when no
+  process of the job runs: not the adapter, not a process of the process group of the adapter, not a container with
+  the label of the experiment. A supervisor that is killed leaves its adapter running; the lock stays until the
+  adapter and the processes that it started end.
+- A container engine that does not answer leaves the state of the container not known: the lock stays, and the next
+  try asks again. When the lock stays for this reason and no container can run, remove the lock by hand.
+- A process that is killed while it takes or gives back the lock leaves no lock without an owner record.
+- A run that is stopped or that times out keeps the lock until no process of the process group of its adapter is
+  left, and until its container is removed. The tool of a stopped local job does not run at the same time as the
+  next heavy job. When a process of the group is still there after `SIGKILL`, or the removal of the container fails,
+  the lock stays (marked in `owner.json`) until the group is empty and the engine reports no container of the
+  experiment, and `result.json` has an error line that says so.
+- A lock directory of the earlier format of this code (a directory with an `owner.json` of this code) of a process
+  that is gone is taken over in the same way.
+- The watchdog of a run (`timeout_s`) starts when the adapter starts. The time in the queue has no limit.
+- `experiment.json` has the hash of each file of the adapter, from the time of the submit. When the adapter is about
+  to start, the runner hashes the files again. An adapter that changed while the run waited does not start: the run
+  ends with the status `error` and the line `the adapter did not start: an adapter file changed after the experiment
+  was recorded (<file>: recorded sha256:..., now sha256:...)`. Start the run again. This check runs for every run,
+  also without a queue.
+- `SIGTERM` to the supervisor of a queued run records the run as `cancelled`. The adapter does not start.
+- The summary of the run gives the time in the queue (`heavy job: waited 412.0 s for the heavy-job lock`), and
+  `result.json` has it in `queued_s`.
+
+`npx simra inbox` prints the state of the lock and its queue.
+
+### Inbox
+
+A detached run that ends writes a marker file, `simra/inbox/<id>.json`, in the design root. (A decision that waits
+for the owner has a marker there too; see [Decisions](#decisions).) The marker stays until
+the result is read: by a wait (`simra wait`, `wait_experiments`, `simra jobs`, `run_jobs`) or by `simra show <id>`.
+So a session that did other work, or a new session, finds the runs that ended. A detached run whose supervisor is
+gone (killed, or lost in a restart of the machine) has no marker from its supervisor: the read of the inbox writes
+its `error` result and its marker.
+
+From a plain command line, run `npx simra inbox`. The command prints one line for each ended run whose result was
+not read, and the state of the heavy-job lock:
+
+```
+inbox: 1 detached run ended and its result was not read
+  20261127-101530-4be2c1 librelane.replay: completed, ended 2026-11-27T10:22:41.512Z, heavy job (hold repair, second pass)
+read: simra wait <id> [<id>...]
+heavy-job lock /home/user/.simra/heavy.lock: free
+```
+
+In pi, the extension reads the inbox:
+
+1. After each tool call, the result gets a note for each run that ended (`Simra inbox: ...`), one time for each run.
+2. When the agent ends its work and a run is in the inbox, the session gets one more turn with the note.
+3. When the session is idle, the extension looks at the inbox every 10 s (`SIMRA_INBOX_POLL_S`) and starts a turn
+   with the note. `SIMRA_INBOX_WAKE=off` stops this.
+
+The note names the ids for `wait_experiments`, which gives the summaries and takes the runs out of the inbox. The
+idle wake needs a session that stays open (the terminal UI or the RPC mode). A session that ended finds the runs in
+the inbox at its next start.
 
 ### Run N jobs and wait
 
@@ -442,9 +608,9 @@ simulator fails in the stored device-class probe has an entry.
 | Xyce 7.10 | any | no autonomous HB or HB noise, .step with HB, YLIN outside HB, .temp ignored |
 | ngspice 46 | IHP SG13G2 | KLU on a large mixed deck, Monte Carlo DC with reltol 1e-4, HBT self-heating, antenna diode step |
 | ngspice 46 | any | pulse with PW = 0, trnoise with a round step, trnoise current source, threads in a container, .pss |
-| LibreLane 3.1.0.dev2 | any | timing steps in the layout analyse one corner, integer clock tree derate (open), empty step log, two OpenROAD builds |
-| OpenROAD 26Q1-1024, OpenSTA 2.7.0 and 3.1.0 | any | hold repair stops after one pass, `signed` in a netlist |
-| Yosys 0.67 | any | `abc -D` without `-constr` has no effect (open) |
+| LibreLane 3.1.0.dev2 and 3.1.0.dev6 | any | timing steps in the layout analyse one corner, integer clock tree derate (open), empty step log, two OpenROAD builds, extraction with layer resistance from the technology LEF, a corner that the run did not analyse has no number |
+| OpenROAD 26Q1-1024 and 26Q4, OpenSTA 2.7.0, 3.1.0 and 3.2.0 | any | hold repair stops after one pass, `signed` in a netlist, `link_design` with a name that the netlist does not have, timing before the placement is not a result, `extract_parasitics -lef_res` |
+| Yosys 0.67 and 0.71 | any | `abc -D` without `-constr` has no effect (open), `signed` in the written netlist, `$paramod` module names |
 | Verilator 5.050 | any | no trace of names that start with an underscore |
 | openEMS 0.37 | any | MUR energy plateau, thin dielectric time step, headless runs |
 
@@ -567,12 +733,469 @@ the check, and to rerun a stale check. When a file of record changed under the a
 process), the agent reads the new version and applies its change to it. It does not overwrite the file with its own
 earlier copy.
 
+## Pass rule
+
+A pass rule is the rule that decides if a run passes: a limit, a list of corners, a file with acceptance criteria.
+A rule that is written after the result can be fitted to the result. The kernel records the rule before the run
+starts.
+
+1. Give the rule with the run: `"pass_rule": {"text": "setup slack >= 0 ns at every corner, with extracted wires"}`
+   or `"pass_rule": {"file": "signoff/pass.md"}` in the run specification (`simra run`, `simra jobs`), or the
+   parameter `pass_rule` of `run_experiment` and of a job of `run_jobs`. A file must be in the design root.
+2. Optional: give the rule an `id`, for example `"id": "timing"`. The id joins the runs that answer the same
+   question. A file rule without id is joined by its path.
+3. Read the summary. It has one line with the rule and its hash, for example
+   `pass rule: file signoff/pass.md sha256:3f2a9c01b7d4, recorded 2026-11-27T10:15:30.120Z (before the run)`.
+
+The runner writes the rule and its sha256 to `pass_rule` in `experiment.json`, before the adapter starts: the text,
+or the path, the size and (for a text file of at most 64 kB) the content of the file. It copies the sha256 to
+`pass_rule_sha256` in `result.json`. A rule file that is not there or cannot be read stops the run before it starts.
+The hash is the hash of the bytes that the runner read. A run without a pass rule gets `"pass_rule_sha256": null` in
+`result.json`: the result says that the run started without a rule.
+
+The words in brackets at the end of the summary line say what the records show:
+
+- `(before the run)`: `result.json` has the hash of this rule, or the run has no result yet.
+- `(the record changed after the run started)`: a `PASS RULE CHANGED:` line follows and gives the reason.
+- `(not verified: result.json has no copy of the hash)`: `result.json` has no field `pass_rule_sha256`. A kernel
+  before this field was written for every run wrote none for a run without a rule, and a result that a wait writes
+  for a run whose process is gone has none. Then nothing shows that the run started with this rule.
+
+The summary gives a line `PASS RULE CHANGED:` in these cases:
+
+- An earlier run with a result used another rule under the same id or file path. The record of the new run lists
+  these runs in `pass_rule.changed_after_results`.
+- The rule file changed after the run started, or it cannot be read now (then the check did not run, and the line
+  says so).
+- The rule in `experiment.json` does not agree with its recorded hash, or with the hash in `result.json`.
+- `experiment.json` has no pass rule, and `result.json` has the hash of one: the rule was removed from the record.
+- `experiment.json` has a pass rule, and `result.json` says that the run started without one (`null`): the rule was
+  added to the record after the run started.
+- The pass rule has a time (`recorded_at`) after the time of `experiment.json` (`created_at`): the rule was added to
+  the record later. The runner records the rule first.
+
+The flag is a statement, not a stop: a rule can change for a good reason. Then the report must say so, and the
+earlier results must be judged again with the new rule or run again. The kernel does not apply the rule. For limits
+that the kernel applies, use [requirements](#check-requirements); a check records the hash of its requirements
+file.
+
+## Decisions
+
+In a long automatic session, an agent takes decisions: which variant stays, which rule decides a pass, an estimate in
+the place of a tool result, the start of a long run, what a result means for a claim. A result table does not show
+which lines were decisions. A decision record does. The agent writes it at the moment it decides.
+
+A decision has a class:
+
+| Class | The decision | What happens |
+| --- | --- | --- |
+| A | changes the scope, the cost, the schedule, an external claim or a number that a third party will see | It waits for the owner (status `waiting for owner`). A run that cites it does not start. |
+| B | is a technical direction that is costly to reverse | The work continues. The owner sees the decision in the digest. |
+| C | is routine | It is in the log only. |
+
+Record a decision from a plain command line:
+
+1. Write the decision as JSON:
+   ```json
+   {
+     "class": "A",
+     "statement": "Start the full flow of the block for about 6 hours",
+     "alternative": "run the flow to the global route only (10 minutes)",
+     "why": "the timing with extracted wires needs the detailed route",
+     "reverse": "stop the run; the hours that it used are lost",
+     "evidence": ["reports/grt_timing.txt"],
+     "affects": ["file:runs/full", "claim:the block meets its clock period"]
+   }
+   ```
+2. Run `npx simra decide decision.json`. The command writes `simra/decisions/<id>.json` and prints the record. For
+   class A it prints `STOP` and exits with 3. For class B and C it exits with 0.
+3. For class A: do not act on the decision. Do work that does not depend on it, and name the decision in the report.
+
+The fields:
+
+- `statement`, `why`: required. `alternative` (the alternative that was not taken) and `reverse` (how to reverse the
+  decision, and what that costs): required for class A and B.
+- `evidence`: files of the design root, or ids of experiments or checks. The record has the sha256 of each file. A path
+  to no file stops the record, and so does a link to a file outside the design root.
+- `affects`: required for class A and B. Each entry is `kind:ref` or `{"kind": ..., "ref": ...}`. The kinds are
+  `experiment` and `check` (a record id), `pass_rule` (its id or file), `file` (a file or a directory of the design
+  root; `.` is the root), `requirement` and `assumption` (an id of `requirements.json`), and `claim` (a statement for a
+  reader outside the project, as text). An experiment or a check that is named must be there, with its full id.
+- The class has a floor. A decision with a `claim` is class A. A decision with a `pass_rule`, a `requirement` or an
+  `assumption` is class B or A.
+
+A result rests on a decision in two ways:
+
+- The run cites it: `"decisions": ["<id>"]` in the run specification (`simra run`, `simra jobs`), or the parameter
+  `decisions` of `run_experiment` and of a job of `run_jobs`. For `simra check`, an experiment of `requirements.json`
+  has the field: `"experiments": {"ac": {..., "decisions": ["<id>"]}}`. The runner writes the ids to
+  `experiment.json`. The run does not start when a cited class A decision waits for the owner, when the owner reversed
+  a cited decision, or when the record of a cited decision cannot be read. The runner checks this two times: when the
+  run is recorded, and again when the adapter is about to start (a run can wait in the queue of the
+  [heavy-job lock](#heavy-jobs-one-at-a-time) while the owner answers). A check does not start a run when one of its
+  experiments cites such a decision.
+- The decision names it in `affects`: an experiment, a check, the runs with a pass rule (by its id or its file), the
+  runs that read a file, the checks with a requirement or an assumption (a scored row or a reported row). A check
+  rests on a decision when one of its experiments does.
+
+A check reads `affects` before it starts a run. A class A decision that waits for the owner holds what it names:
+
+- A `requirement` or an `assumption`: the rows that have it are `not_run`, and the reason names the decision. A run
+  that only such rows read does not start, and neither does the run of the [operating-limit gate](#operating-limit-gate)
+  of its experiment. The other rows run. The check is `incomplete`, and `simra check` exits with 1.
+- A `file` that the check reads (the requirements file, the design file of the netlist gate, a path in the inputs of an
+  experiment of the check): the check does not start, as for a cited decision. A selection (`--only`) that does not
+  read the file runs.
+
+The check knows a requirement, an assumption and these files before a run. It does not know the files that an adapter
+reads and reports only in its result (`input_files`): for these, the line `UNCONFIRMED DECISION` of the summary is the
+only sign. A decision record that cannot be read holds no row.
+
+The summary of such a result (`simra show`, `simra wait`, `run_experiment`, `wait_experiments`, and the summary of a
+check) has one of these lines:
+
+```
+UNCONFIRMED DECISION: this result rests on decision 20261128-101530-3fa2c1 (class A, waiting for owner since 2026-11-28T10:15:30.120Z): "Start the full flow of the block for about 6 hours". The owner did not confirm it.
+DECISION REVERSED: the owner (owner) reversed decision 20261128-101530-3fa2c1 on 2026-11-28T11:02:00.000Z: "...". This result depended on it. Do not use it for a claim.
+DECISION CHANGED: the owner (owner) changed decision 20261128-101530-3fa2c1 on 2026-11-28T11:02:00.000Z: now "...". This result depended on the earlier statement. Judge it again, or run again.
+```
+
+An answer that comes while a check runs marks the check too. The verdict is not there at that time, so the list of
+the answer (`marked`) cannot have the check. The summary decides from the records: a check that started before a
+`changed` or `reversed` answer (`started_at`) and that depends on the decision has the line, through a run that it
+used, a requirement, an assumption or a file. A check that starts after the answer has no line. `npx simra check`
+exits with 1 when the summary of its check has a decision line, also when the status is `pass`.
+
+A line is a statement, as `PASS RULE CHANGED` is. It does not change the status of a run or of a check. A later
+answer does not take a line away: a result that a `changed` answer marked keeps `DECISION CHANGED` after the owner
+confirms the new statement, and the line then ends with the last answer. A run that
+cites a decision also has a line `decision: <id> class B, adopted by policy (no answer of the owner): "..."`, so
+"adopted by policy" is never read as "confirmed by the owner".
+
+The owner answers a decision:
+
+1. Run `npx simra decision answer <id> confirmed --by <name>`. The other answers are `changed` (with
+   `--statement "<the statement of the owner>"`) and `reversed`. `--note <text>` adds a note. The id can be the 6
+   characters at its end.
+2. In a pi session, type `/decision <id> confirmed|changed|reversed [text]`. `/decision` alone shows the decisions that
+   wait, and the record files that cannot be read.
+
+The answer is added to the record (`answers`: the answer, the time, the name, a note, and how it arrived). The status
+of the decision is its last answer. The statement of a `changed` answer holds until the owner changes it again. A
+`changed` or `reversed` answer lists the results that depended on the decision at that time (`marked`), and their
+summaries get the line. A run without a result at that time is in the list with `no_result`: it is not counted as a
+result, and its later result has the line. A result of a run that starts after the answer is not marked. The agent
+has no tool that answers. An answer from the command line records if it came from a terminal. When a shell command
+of the agent records an answer that did not come from a terminal, the pi extension adds a note to the result of the
+command. The note follows the record, not the text of the command.
+
+Two answers at the same time are recorded one after the other. A writer holds the lock `<record>.lock` (a symbolic
+link that names its process). A lock is taken over only when its process is gone, never for its age. When the lock
+cannot be had in 5 seconds, the command stops with an error and writes nothing.
+
+A record that is not complete is not read: for example a record without its status, or with a status that does not
+follow from its class and its answers. `simra digest`, `simra decision list`, `/decision` and the tool `decisions`
+name the file with the line `DECISION RECORD NOT READ`, and a run that cites the decision does not start. Such a
+record can be a class A decision that waits for the owner. So a list with this line does not say that no decision is
+recorded, and `/decision` says "no class A decision waits for the owner among the records that can be read". A
+command with the id of such a record says that the record cannot be read; it does not say that the decision is not in
+`simra/decisions`. Repair the record, or record the decision again.
+
+Other commands: `npx simra decision list [--class A,B] [--status waiting] [--since 24h]` and `npx simra decision show
+<id>` (the record, the evidence that changed after the decision, the results that rest on it now). In pi, the tools
+are `record_decision` and `decisions`.
+
+A class A decision that waits has a marker in the [inbox](#inbox), `simra/inbox/decision-<id>.json`. The answer of the
+owner removes it and writes `simra/inbox/answer-<id>.json`, which stays until the decision is read (`simra decision
+show`, tool `decisions`). `npx simra inbox` prints both. What the inbox says comes from the records: a decision that
+waits is named also when its marker is lost, and an answer is named with the last answer of the record. A read takes
+out the answer that it showed; a newer answer stays. In pi, the inbox note names a decision that waits and an
+answer one time for each session, and an idle session starts a turn with the note. So a session that coordinates
+other agents learns that a decision waits, and a session that waits learns of the answer.
+
+Limits: the class is the statement of the agent. The kernel checks the fields and the floor, not the meaning. A
+decision that an agent does not record is not seen. The records are files: they are not a security boundary. The lock
+of a record knows the processes of one host: on a file system that two hosts share, a lock of the other host is never
+taken over.
+
+### Owner digest
+
+`npx simra digest --since <time>` prints what the owner must see since a time: an ISO time (`2026-11-27`,
+`2026-11-27T18:00:00Z`) or a duration (`90m`, `24h`, `3d`, `2w`; default `24h`). In pi, type `/digest [time]`.
+
+```
+digest of acc since 2026-11-27 00:00 UTC (to 2026-11-28 07:30): 5 runs ended, 1 check
+
+WAITING FOR OWNER: 1 class A decision
+  A a1b2c3 since 2026-11-20 14:10: State 140 MHz as the clock rate of acc in the project table, from the timing of the global route
+    not taken: state no clock rate until the timing with extracted wires exists
+    reverse: replace the number in the table when the extracted timing exists
+    evidence: none; results that rest on it: 4
+  answer: simra decision answer <id> confirmed|changed|reversed --by <name>
+
+CLASS A ANSWERED: 2
+  A 3c4d5e confirmed by owner 2026-11-27 09:40: Start the detailed route of acc with 12 threads for about 5 hours
+  A 0a1b2c reversed by owner 2026-11-27 11:02; marked 1 result: Use the typical corner alone as the pass rule of the hold check
+
+CLASS B: 1 (the work continued)
+  B 7f8e9d not confirmed: Give the multiplier of acc one pipeline register
+    reverse: remove the register and the valid delay in src/acc.v, then run the flow again (about 1 ...; results: 0
+CLASS C: 1 logged
+
+PASS RULE: 2 changed, 2 failed
+  ...
+NOT RUN: 4 items in 2 records
+  ...
+```
+
+- A class A decision that waits is in every digest, also when it is older than the time.
+- A class A or B decision is in the digest when it was taken or answered since the time. Class C gives a count, and
+  one line for each class C decision that the owner answered.
+- `PASS RULE`: the runs whose summary has `PASS RULE CHANGED`; the runs with a pass rule that did not complete; the
+  checks with the status `fail`. A run that ended before the time is named when its rule file or its record changed
+  in the time of the digest (by the change time of the files). The kernel does not apply a pass rule, so the completed
+  runs with a pass rule are a count with the words "not judged".
+- `NOT RUN`: the rows of a check with the status `not_run`, and the runs whose record says "not run" (a measurement,
+  an item of a pack check, a report line or a diagnostic). Two lines with the same check name are one item; two
+  checks are two items. The rows of a check with the status `not_measured` are named with the words "not measured",
+  and the heading has their count (`NOT MEASURED`). A [reported row](#reported-rows) that is `not_run` or
+  `not_measured` is named with the words "reported, not scored" and the reason of the report; the heading has the
+  count (`REPORTED WITHOUT A VALUE`). Such a row does not change the status of its check, and it is not in the two
+  other counts. In the record of `--json`, the fields are `reported` and `reported_not_selected`.
+- Each list shows 5 entries and the number of the others. A count is never cut. A decision file that cannot be read is
+  named.
+
+The digest reads the records. It runs no tool and writes nothing. `--json` gives the digest as a record.
+
+## Red-team a reference model
+
+A netlist is checked against a reference model bit for bit. That check measures agreement. It does not show that the
+reference model does what the specification says: a netlist made from a wrong reference agrees with it. The red-team
+step tests the reference itself. A second agent attacks it with vectors, and each proven fault becomes a regression
+vector for the life of the block.
+
+Three roles. One party never has two of them for the same block:
+
+| Role | Does | Does not |
+| --- | --- | --- |
+| author | writes and repairs the reference, and adopts a version of it | attack or judge |
+| attacker | reads the specification and the reference, writes claims | change the reference, the specification or a vector of record |
+| judge | rules on a recorded difference: the owner of the specification, or a rule | write vectors |
+
+The files of a block:
+
+```
+<block>/reference/            the reference model (files of record)
+<block>/reference/bench.json  how a model is driven: top, clock, reset, inputs with their domain, outputs, sources
+<block>/reference/adopted.json  the adoption: the decision id, and the hashes of the files at that time
+<block>/clauses.json          optional: the clauses of the specification (schema simra.clauses/0)
+<block>/vectors/<id>.json     the vectors of record (schema simra.vector/0); the kernel writes them
+<block>/vectors/rejected/     claims that the judge ruled "not proven"; they are not in the regression
+```
+
+A fault of the reference is proven when all of this is on record:
+
+1. A vector inside the input domain, as a file.
+2. The expected output and the clause that gives it, written before the run. The claim file is the
+   [pass rule](#pass-rule) of the run: the kernel records it and its hash before the reference runs.
+3. A run of the reference on the vector: an experiment record with the hashes of the reference and of the claim.
+4. A difference between the output and the expected output.
+5. A ruling that the clause gives the expected output: a known answer of the clause list, or the word of the judge.
+
+Not a proof: an argument without a vector; a vector on which only the netlist and the reference differ (that is the
+equivalence check); a vector outside the input domain; a property that no clause states.
+
+The procedure:
+
+1. The author adopts the reference: `npx simra vector adopt <block dir> --by <name>`. This is a class B
+   [decision](#decisions) with the files of the reference in `affects`. Every result that reads the reference rests
+   on it.
+2. The attacker writes a claim file outside `<block>/vectors` and `<block>/reference`, for example
+   `<block>/claims/low.json`:
+   ```json
+   {
+     "id": "low", "block": "sat", "clause": "C2",
+     "stimulus": {"cycles": [{"a": -90, "b": -90}]},
+     "expected": {"cycles": [{"y": -128}]},
+     "reading": "the sum -180 is below the range, so y is the lower bound"
+   }
+   ```
+   The form of `stimulus` and `expected` belongs to the adapter that runs the model (see `adapters/iverilog/README.md`).
+3. The attacker runs the claim: `npx simra vector claim <block>/claims/low.json --by <name>` (in pi: the tool
+   `claim_vector`). The kernel runs the reference on the vector and writes `<block>/vectors/low.json` with a status:
+
+   | Status | Meaning |
+   | --- | --- |
+   | `not proven` | The reference gave the expected output. The vector joins the regression. |
+   | `difference open` | The reference gave another output. No ruling yet. |
+   | `proven` | Another output, and the claim is a known answer of its clause (`known_answers` of the clause list). |
+   | `waiting for owner` | Another output, and the claim says that the clause has two readings (field `unclear`). A class A decision is recorded, and the vector waits. |
+
+   A claim without a result (a vector outside the input domain, a reference that does not compile, a clause that the
+   clause list does not have) writes no record: the command prints `NOT RUN` with the reason and ends with 1.
+4. The judge rules on a difference: `npx simra vector rule <block dir> <id> proven|not-proven|unclear --by <name>`.
+   `proven` reverses the adoption decision; the decision record then lists every result that used the reference, and
+   their summaries have the line `DECISION REVERSED`. `not-proven` moves the record to `vectors/rejected`. `unclear`
+   (with `--statement`, the two readings) records a class A decision; the vector is ruled again after the answer of
+   the owner.
+5. The author repairs the reference, adopts the new version, runs the vectors on it, and records the repair:
+   `npx simra vector repaired <block dir> --experiment <id>`. A proven vector is never deleted.
+
+`npx simra vectors <block dir>` lists the vectors with their status and, with a clause list, the count of vectors
+for each normative clause. A clause without a vector that ran is `not run`, and it stays in the table. An attack that
+found nothing does not show that the reference is right: the table says what it covered.
+
+In pi, the tools are `vectors` and `claim_vector`. The user gives the role to a session with `/attack <block dir>`;
+`npx simra vector protocol <block dir>` prints the same workflow text. A session has no tool that rules or adopts.
+
+The regression is part of the check (`gates.vectors` of `requirements.json`, see [Vector gate](#vector-gate)).
+
+Limits: the names of the roles are what the callers give; the kernel compares them, it does not know who types. The
+ruling of the judge is a statement about the specification that no tool checks. A known answer is compared as data
+(the same stimulus and the same expected output). There is no rule that computes the expected output from a formula.
+The iverilog adapter runs Verilog models; a reference model in another language needs its own adapter operation.
+
+## Knowledge ledger
+
+In a long project, agents and people write studies, reviews and corrections. A later session finds an old number in a
+note and uses it, although a later study corrected it. A text search gives the old number as easily as the new one: a
+note has no field for "this was replaced". The ledger has one record for each claim that a later reader may rely on,
+with its evidence, its evidence level and its standing.
+
+| File | Contents |
+| --- | --- |
+| `simra/ledger/topics/<topic>.md` | the source: a `State today` block, then one block for each record |
+| `simra/ledger/index.jsonl` | generated: one record a line (schema `simra.ledger/1`) |
+| `simra/ledger/OWNER.md` | generated: the page for the owner |
+
+The topic pages are Markdown: a person and any other tool read them without this code. A record block:
+
+```
+## ACC-003
+
+- type: correction
+- statement: The worst setup slack of acc at the slow corner without wires is 0.954 ns.
+- entity: acc
+- quantity: setup_ws
+- value: 0.954
+- unit: ns
+- conditions: corner=nom_slow_1p08V_125C; wires=none
+- level: simulated
+- evidence: notes/2026-11-12-timing.md
+- evidence-hash: sha256:<64 hex characters>
+- quote: "slow corner: 0.954 ns"
+- standing: of-record
+- supersedes: ACC-001
+- depends-on: ACC-002
+- by: agent <model id>
+- date: 2026-11-12
+```
+
+- `type`: `result`, `rejection` (an option that was tried and not taken), `assumption`, `open-question` or
+  `correction`. A decision is not a block of a topic page: the decision records of [Decisions](#decisions) are the
+  decisions of the ledger. `depends-on` can name the id of a decision.
+- `statement`: one or two sentences that can be read alone. For a number, add `entity`, `quantity`, `value`, `unit`
+  and `conditions`.
+- `level`: `measured`, `simulated`, `arithmetic`, `literature` or `not run`. A record with `not run` has no value.
+- `evidence`, `quote`: a file of the design root and a short text that is in the file word for word. They are
+  required, except for an open question. A result record of the kernel is evidence: give the id of an experiment or of
+  a check, and the record points to its `result.json` or `verdict.json`. The ledger does not copy its numbers.
+- `standing`: `of-record` (the record of the project), `candidate` (a result of a study that the project did not
+  adopt yet), `open` (an open question), `superseded` or `withdrawn`.
+- `by`: `owner`, or `agent <model id>`.
+
+An id is the topic in capital letters and a number (`ACC-003` is in `topics/acc.md`). An id is never used again.
+
+The rules:
+
+- A record is not edited after it is written. To correct a record, add a record that names it in `supersedes`. To
+  take a claim back without a successor, add a `correction` that names it in `withdraws`. The command sets the standing
+  of the old record and its line `superseded-by` or `withdrawn-by`. Only these lines of an old record change.
+- `candidate` is not `of-record`. A better number from a study is a candidate. When the project adopts it, add a
+  record `of-record` that names the candidate (and the old record) in `supersedes`.
+- The reader is strict. A line that is not a field, an unknown field, a missing field or a wrong value is a problem
+  with its file and line. A block with a problem is not a record, and the check fails.
+- Each line of `State today` names the ids of its records, for example `- The slow-corner slack is 0.954 ns (ACC-003).`
+  Keep the block at 5 to 10 lines. A person or an agent writes it; the check reads it.
+
+Add a record:
+
+1. Run `npx simra ledger add --topic acc --type result --statement "..." --entity acc --quantity setup_ws --value 0.954
+   --unit ns --conditions "corner=slow; wires=none" --level simulated --evidence notes/timing.md --quote "slow corner:
+   0.954 ns" --by agent:<model id>`. Or write the fields as JSON and run `npx simra ledger add record.json --by owner`.
+   The JSON file can hold a list of records. They are written in the order of the list. In `supersedes`, `withdraws`
+   and `depends_on`, `#<n>` is the record of entry n of the same list. The list stops at the first entry that is
+   refused: the entries before it are written, and the exit code is 1.
+2. The command assigns the id, fills the date and the sha256 of the evidence file, checks the quote against the file,
+   appends the block, and writes the index and the owner page. The first record of a topic makes the page, with the
+   format as a comment for a person who writes a block by hand.
+3. With `--supersedes <id,...>` or `--withdraws <id,...>`, read the lines after `SUSPECT:`. They name each record that
+   depends on the old record (also through another record), each record that repeats its value, and each `State today`
+   line that names it. Judge each of them again.
+
+The command writes nothing when the input is not supported: evidence that is not a file of the design root, a quote
+that is not in the file, a link to a record that is not there or no longer holds, a second record `of-record` for
+the same entity, quantity and conditions, a stronger level than the predecessor with the same evidence file, or a
+record that rests on a class A decision that waits for the owner.
+
+Find a record: `npx simra ledger find <word>...` gives the records that have every word, with standing and level. For
+a superseded record that matches, the record that holds now comes first:
+
+```
+ledger find "3.057": 1 of 7 records matches
+ACC-003 of-record, simulated, correction: The worst setup slack of acc at the slow corner without wires is 0.954 ns.
+  value: acc setup_ws = 0.954 ns @ corner=slow; wires=none; evidence: notes/2026-11-12-timing.md; agent <model id>, 2026-11-12
+  replaces ACC-001 (superseded, do not use): acc setup_ws = 3.057 ns @ corner=slow; wires=none
+```
+
+Check the ledger: `npx simra ledger check` prints one line with the status, then one line for each item.
+
+| Item | Kind | Meaning |
+| --- | --- | --- |
+| `FINDING` | `malformed` | a block or a line that the reader does not accept |
+| `FINDING` | `evidence`, `quote` | a record that holds has no evidence file, or its quote is not in the file |
+| `FINDING` | `depends-on` | a record that holds depends on a superseded or withdrawn record, or on a reversed decision |
+| `FINDING` | `repeats-value` | a record that holds repeats the value of such a record under the same conditions |
+| `FINDING` | `link` | a link to no record, a link without its reverse link, or a cycle |
+| `FINDING` | `two-of-record` | two records `of-record` for one entity and quantity under the same conditions |
+| `FINDING` | `level` | a successor with a stronger level than its predecessor and the same evidence file |
+| `FINDING` | `class-a` | a class A decision waits for the owner, and a record or a result rests on it |
+| `FINDING` | `state` | a `State today` line names no record, or a record that does not hold |
+| `FINDING` | `removed`, `edited` | a record of `index.jsonl` is not in the pages, or its fields changed |
+| `NOTE` | `evidence-changed` | the evidence file changed after the record; the quote is still in it |
+| `NOTE` | `quote-value`, `repeats-value`, `class-a-answer`, `index` | a quote without the value; an old value under other conditions; an answer to a class A decision that did not come from a terminal; records that are not in the index |
+| `NOT RUN` | `evidence-hash`, `evidence`, `decisions`, `index` | a check that could not run: a record without a hash, a file or a decision record that cannot be read, no index |
+
+The status is `FAIL` with a finding, `INCOMPLETE` without a finding when a check did not run, `PASS` else, and `NOT
+RUN` for a design root without a ledger. The exit code is 0 only for `PASS`. A record that holds has the standing
+`of-record`, `candidate` or `open`; the evidence of a superseded or withdrawn record is not checked.
+
+The owner page: `npx simra ledger owner` writes `simra/ledger/OWNER.md` and prints it. It has four parts: what needs
+the owner (the class A decisions that wait, the open questions), what was decided without the owner (the class B and
+C decisions without an answer, the records that an agent set `of-record`), what changed (each superseded or withdrawn
+record with the old value and the new value), and the open findings of the check. The decision lists come from the
+[owner digest](#owner-digest), over the whole time of the design. `npx simra ledger index` writes the index and the
+owner page from the topic pages, for example after a person wrote a block by hand.
+
+In pi, the tools are `ledger_find`, `ledger_add` and `ledger_check`. `ledger_add` takes a list of records, so that the
+records of one piece of work need one call. It writes `by: agent <model id>` with the model of the session: the agent
+cannot write a record as the owner.
+
+Limits: the check compares texts and links. It does not judge if a quote supports a statement, and it does not see a
+claim that nobody recorded. `conditions` are compared as texts (`corner=slow` and `corner=nom_slow_1p08V_125C` are
+two conditions). The index is the memory of the check for removed and edited records: `simra ledger index` after an
+edit takes the finding away, and the history of the repository is then the only record of the edit. The records are
+files: `by: owner` is a statement, not a proof. One evidence file for each record.
+
 ## System prompt
 
 In pi, the extension replaces the first paragraph of pi's system prompt. pi's paragraph describes a coding
 assistant. The extension's paragraph (`SIMRA_PREAMBLE` in `packages/pi-extension/index.ts`) describes a chip
 design assistant that reports only simulated numbers. The extension keeps pi's list of tools and the rules of the
 tools. It adds one rule for PDFs (see [PDF reader](#pdf-reader)). It removes pi's section about the pi documentation.
+pi's rule for file operations names `rg`. The extension names `rg` only when it is on `PATH`; in an environment
+without it (the environment image has no `rg`) the rule names `grep`, so a session does not lose a call on a
+command that is not there.
 
 A system prompt that you give to pi (`--system-prompt` or `.pi/SYSTEM.md`) stays as it is.
 
@@ -584,6 +1207,16 @@ for `rshunt`, `cshunt` and a `gmin` above 1e-12:
 
 - in the response of each `simulate` run;
 - from the operation `lint` (input `files`), which runs no simulation.
+
+The operation `lint` reads each named file and the files that it includes from the design root. It looks for an
+include as ngspice does: in the directory of the including file, then in the design root. It does not read a file
+outside the design root, for example a PDK library.
+
+1. `input_files` lists the files that `lint` read, with their hashes.
+2. When a named file or an include is not found, the status is `failed`, `input_files.complete` is `false`, and an
+   error names the file and the line of the include. A `lint` that did not read each file cannot say that the
+   netlists have no warning. Before, such a run was `completed`.
+3. A library that ngspice finds through the `sourcepath` of `.spiceinit` is not a missing include.
 
 In pi, the extension adds these warnings to the result of a `read`, `write`, `edit` or `bash` call that names a
 netlist. It adds each warning one time per session.
@@ -638,6 +1271,38 @@ By default (`SIMRA_CONTEXT=lean`) the pi extension changes the messages before e
 
 `SIMRA_CONTEXT=full` keeps every message as pi sends it (the earlier mode). `evals/run-arm.mjs --context lean|full`
 sets the variable in the sandbox and writes the mode to `score.json`.
+
+## Adapter list
+
+A model call carries the description of every tool. The description of `run_experiment` lists the adapters. By
+default (`SIMRA_ADAPTER_CATALOG` not set) the list is short: one line per operation, with the first sentence of
+its description in `adapter.json`. The inputs, the measurements and the limits of an operation are not in the list.
+
+1. The tool `adapter_help` (pi extension) and the command `npx simra adapters <adapter> [<operation>]` (plain CLI)
+   give the full description of one operation, or of every operation of an adapter. `npx simra adapters` prints
+   the short list. Both include the adapters of `adapter_dirs` in `simra.config.json`.
+2. The prompt rules tell the agent to read the description with `adapter_help` before the first call of an
+   operation.
+3. When the agent calls an operation that it did not read, the run is done as asked, and the full description
+   comes after the summary of the result, once per operation in a session (`run_experiment`, `run_jobs`). The agent
+   can then compare the inputs of its call with the description.
+
+`SIMRA_ADAPTER_CATALOG=full` puts the full description of every operation in the description of `run_experiment`
+(the earlier form). The tool `adapter_help` is then not registered.
+
+Size with the adapters of this repository: the tool definitions of the extension have 74 183 characters in the full
+form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
+8 472).
+
+Measured (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
+and a layout DRC task, 3 runs for each form; 3 runs are not a rate): the points are the same in both forms (152 of
+159). In each of the 12 sessions with the short list the agent called `adapter_help` before the first run of each
+built-in operation, so the description with the first result (item 3) was not needed. The first model call has
+about 8 100 input tokens in place of 20 500. Over all sessions the input tokens fall from 9.62 million to
+7.58 million (21 %), with 270 and 275 model calls. The input tokens that the provider did not take from its cache
+do not fall (1.44 million and 1.57 million): the tool definitions are the cached start of each call. The cost
+effect is therefore the price of cached input for a provider with a cache, and the full 12 400 tokens for each call
+without one.
 
 ## Read an output
 
@@ -719,9 +1384,11 @@ workspace after the session, so that a session that the time limit stops (no las
 The operation `operating_point` of the ngspice adapter shows the DC operating point of each MOS device of a
 testbench, and whether the device is in saturation. Use it to find why a design fails.
 
-1. Give the inputs `deck` and `libs`, as for `simulate`. Set the DC values of the sources for the condition to
-   check, for example one input common-mode voltage.
-2. The adapter removes the `.control` blocks, the analyses and the `.meas` lines of the deck, and runs `op`.
+1. Give the inputs `deck` and `libs`, as for `simulate`. Give the condition to check with `params` and `temp_c`, as
+   for `simulate`: for example one input common-mode voltage (`"params": {"vcm": 0.4}`) or one temperature
+   (`"temp_c": 125`). A wrong `params` or `temp_c` fails the run before ngspice starts.
+2. The adapter removes the `.control` blocks, the analyses and the `.meas` lines of the deck. It adds the `.param`
+   and `.temp` lines of the request after the circuit, so they replace the deck's values, and runs `op`.
 3. The response has the measurements `<device>.vgs`, `.vth`, `.vds`, `.vdsat`, `.id`, `.gm`, `.gds`, `.vov`
    (|vgs| − |vth|) and `.sat_margin` (|vds| − |vdsat|) for each MOS device. It has a warning for each device
    in triode or in subthreshold.
@@ -908,7 +1575,17 @@ Example:
 
 1. Write `requirements.json` in the design root.
 2. Run `npx simra check`. To check a part, add `--only <id,...>` or `--conditions <name,...>`.
-3. Read the verdict. The command exits with 0 only when the status is `pass`.
+3. Read the verdict. The command exits with 0 only when the status is `pass` and the summary has no line
+   `REQUIREMENTS CHANGED`, `UNCONFIRMED DECISION`, `DECISION CHANGED` or `DECISION REVERSED`.
+
+The check reads `requirements.json` one time, when it starts. `requirements_file.sha256` of `verdict.json` is the hash
+of the bytes that the check parsed. When the file changes after the start of the check, the summary of the check has
+the line `REQUIREMENTS CHANGED:` with both hashes. The rows then use the limits of the start, and the check is not a
+check of the file as it is now: `npx simra check` exits with 1, also when the status is `pass`. Run the check again.
+
+`verdict.json` has two times: `started_at` (the start of the check, before it read the requirements file) and
+`created_at` (the end, when the verdict was written). A verdict of an earlier version has no `started_at`; the second
+in its id is then its start.
 
 The check runs 4 experiments at the same time. To change this number, add `--parallel <n>`. With
 `--parallel 1`, the experiments run one at a time.
@@ -918,9 +1595,17 @@ of the condition (see [Run a simulation](#run-a-simulation)). The bench then com
 from a testbench that the agent writes.
 
 The check runs each experiment once per condition, also when more than one requirement reads it. Each row is
-`pass`, `fail`, `not_measured` (no value, or a different unit) or `not_run` (the experiment did not complete,
-or the row was not selected). The status is `pass` only when every row passes. A check of a part is never
+`pass`, `fail`, `not_measured` (no value, a different unit, or no unit) or `not_run` (the experiment did not
+complete, or the row was not selected). The status is `pass` only when every row passes. A check of a part is never
 `pass`.
+
+A requirement with a `unit` is compared only with a value in that unit. A value in another unit is `not_measured`. A
+value without a unit is `not_measured` too: the check does not take the unit of the requirement for the value, because
+a number in mV would then pass a limit in V. The row shows the value and the reason. Give the unit with the
+measurement (for ngspice and Xyce `simulate`: `"measurements": { "<name>": "<unit>" }` in the inputs of the
+experiment). For a count or a ratio, leave `unit` out of the requirement. The unit of a verdict row is the unit of the
+measurement. This rule is for a measurement and for a Monte Carlo statistic (the unit of the table). A sweep table has
+no units: the `unit` of a requirement of the kind `sweep` is shown and not checked.
 
 The verdict has the diagnostics (errors and warnings, with file and line) of each experiment. When a row of an
 experiment does not pass, the summary shows the diagnostics of that experiment before the rows.
@@ -942,7 +1627,8 @@ a number means that the point has no value.
 2. For each column `<name>`, it reports `<name>.min` and `<name>.max`. Each has `at`, the sweep point where the
    value occurs, for example `{"vcm": 0.4}`.
 3. `<name>.min` and `<name>.max` are `measured` only when every sweep point has a value. Otherwise they are
-   `failed`, with a warning. A missing point is never a pass.
+   `failed`, with a warning. A missing point is never a pass. When ngspice aborts the analysis of a point (for
+   example no DC point), the whole run is `failed`.
 4. A requirement on `<name>` uses the worst point: `.min` for `>=`, `.max` for `<=`, and both for `between`.
    The verdict row gives `at`, and the summary shows it, for example `@ vcm=0.4`.
 
@@ -1068,13 +1754,66 @@ condition:
 3. Run the check. A gate row takes the worst of the mu rows that cover it. Without such a row, the gate row is
    `not_run` with the stage, band and condition in the reason, so the block cannot pass without the record.
 
+### Required-corner gate
+
+A block that passes at the typical corner can fail at another corner, for example cold at low voltage. A block
+declares the corners that it must pass in `gates.corners`:
+
+```json
+"gates": { "corners": { "required": ["tt_25c", "ss_m40c_lowv", "ff_125c_highv"] } }
+```
+
+1. Define each required corner in `conditions`.
+2. Give each requirement its `conditions`. The gate covers every requirement that has conditions. To cover other
+   requirements, name them: `"requirements": ["gain", "setup"]`.
+3. Run the check. The check adds one gate row per requirement of the gate and required corner,
+   `gate corners <requirement> @ <corner>`.
+
+A gate row takes the value and the status of the row of its requirement at that corner, when that row is `pass` or
+`fail`. In every other case the gate row is `not_run`, and the reason says why:
+
+- the requirement has no row at the corner (its `conditions` do not list it);
+- the corner is only in `reported` (a reported row is not scored);
+- the check did not select the row (`--only`, `--conditions`);
+- the experiment did not complete, or it gave no value at the corner;
+- the row reads the same measurement with the same inputs as another condition of the requirement. Such a row is not a
+  result at its corner: nothing in the file ties it to the corner. The check of the file reports this as an error
+  before a run starts.
+- the run of the row read the same measurement from the same input files as the run of another condition of the
+  requirement. The gate compares what the runs read (`input_files` of `result.json`), not the text of the inputs: two
+  names of one file (`typ.rpt` and `./typ.rpt`), a link to the file and a copy of the file are one input. The reason
+  names the other corner, its experiment and the file with its hash. Two files with the same content are one result.
+
+So a required corner is never left out of the verdict, and the pass at the typical corner never covers it: the check
+is `incomplete`, not `pass`.
+
+An experiment can give one measurement per corner in one result. The `read` operation of the librelane adapter gives
+`setup_ws_ns@<corner>` and `hold_ws_ns@<corner>`. Write `"measurement": "setup_ws_ns@{condition}"`: `{condition}` is
+replaced with the condition name. So one report that has several corners covers its corners: the rows read the same
+file and different measurements. Without `{condition}` in the name (and without inputs of their own), all corners
+would read one value, and the file is refused. A corner that the flow did not analyse has no measurement, so its gate
+row is `not_run`. The gate row shows the limit of its corner; when the file gives no limit for the corner, it shows
+"not given for this corner". `examples/acc-sg13g2/requirements.json` is such a file for a public block, with its result in the README
+of the example.
+
+Why the list is in `requirements.json`, not in the configuration of the flow:
+
+- The configuration of the flow says what a tool analysed. The list says what the block must pass. When both are one
+  field, a flow that leaves a corner out also removes the requirement, and nothing shows it.
+- An analog block has no flow configuration. `requirements.json` holds the corners of an analog and of a digital
+  block in the same form (`conditions`).
+- Each verdict records the sha256 of the requirements file, so a change of the list is in the record. A
+  [decision](#decisions) can name the file or a requirement in `affects`.
+
 ### Monte Carlo rows
 
 The ngspice operation `monte_carlo` runs one ngspice batch run per seed with the mismatch models of the PDK. It
 replaces each lib section by its mismatch section (IHP: `<corner>_mismatch`) and adds the instance parameter of the
 technology pack (IHP: `mm_ok=1`; without it the IHP models give no mismatch) to each PDK device of the deck and of the
 files that it includes from the design root. The default options are `reltol=1e-3` and `itl1=1000` (registry entry
-`ngspice-sg13g2-mc-reltol`). Each seed is `ok`, `no_dc` or `failed`; work/mc.json keeps every seed. A row of kind
+`ngspice-sg13g2-mc-reltol`). Each seed is `ok`, `no_dc` or `failed`; work/mc.json keeps every seed. A seed in which
+ngspice aborts an analysis (`<analysis> simulation(s) aborted` in its log) has no value and is `no_dc`, also when its
+`.control` block goes on and prints numbers: they can be of an earlier analysis. A row of kind
 `monte_carlo` reads that table:
 
 ```json
@@ -1088,6 +1827,13 @@ files that it includes from the design root. The default options are `reltol=1e-
    seed is never dropped.
 3. Fewer seeds than `min_seeds` (default 30), or the same value in every seed (mismatch not active), are also
    `not_measured`. The operation itself fails when no measurement varies.
+
+Files of the seeds. The first seed runs in `work/`. Each other seed runs in its own directory `work/seeds/<seed>/`,
+so a file that the deck writes (for example `wrdata ac.txt v(out)`) is there once per seed: `work/ac.txt` for the
+first seed, `work/seeds/2/ac.txt` for seed 2. The outputs of the experiment list each kept file with its hash. Kept
+are the files that the deck wrote, and `ngspice.log` and `top.cir` of each seed that is not `ok`. The log and the top
+level of an `ok` seed are removed; its values are in `work/mc.json`. A deck that writes large files does so once per
+seed.
 
 On the detector cell of the R2 design (tt, 60 seeds, simulated) the operation gives an offset σ of 3.88 mV; the R2
 record has σ 4.07 mV from 198 seeds.
@@ -1105,6 +1851,9 @@ condition of its rows, with the same deck, libs, params and temperature:
 1. The experiments are every ngspice `simulate` experiment that a requirement cites, unless `experiments` lists them.
    An experiment of the list that no selected row cites (for example a DC bench for the gate only) runs at every
    condition of the check. A row without a condition (for example an EM row) adds no condition to the gate.
+   A gate without an experiment is an error of the file: `gates.limits` without `experiments` in a file where no
+   requirement cites an ngspice `simulate` or a xyce `hb` experiment, or an empty `experiments` list. Such a gate would
+   give no row. Name the experiments of the gate in `experiments`, or remove the gate.
 2. The limits come from the technology pack (`ngspice.limits.<pdk>`), each with its PDK source. For IHP SG13G2:
    V<sub>CE</sub> ≤ 1.6 V (npn13G2, npn13G2l) and ≤ 2.2 V (npn13G2v), V<sub>CB</sub> ≤ 3.8 V, V<sub>EB</sub> ≤ 1.0 V,
    V<sub>BE</sub> ≤ 1.6 V, I<sub>C</sub> per emitter ≤ 3.5 mA / 3.0 mA / 0.5 mA, MOS |V<sub>DS</sub>| and
@@ -1132,7 +1881,14 @@ condition of its rows, with the same deck, libs, params and temperature:
    currents include the junction charging currents (registry `xyce-sg13g2-hb-terminal-currents`); their cycle means
    are exact.
 6. One row per limit and per experiment and condition takes the worst device and names it. A run without its limits
-   table gives a row that is `not_run`, so the check cannot pass.
+   table gives a row that is `not_run`, so the check cannot pass. The check plans the runs of the gate before it
+   starts. A planned run that did not start, because the check was cancelled, gives a `not_run` row too.
+7. A device without a value makes the worst value unknown, for example I<sub>C</sub> per emitter of an HBT whose `Nx`
+   is an expression (`Nx={n}`; the adapter reads `Nx` as a number from the X line and does not evaluate expressions).
+   The row is then `not_measured` without a value, and its reason names the devices. The measurement
+   `limit.<id>.dc` (or `.peak`) of the ngspice experiment is `failed` with the same reason, so a requirement on it
+   cannot pass. When a device that has a value is outside the limit, the row is `fail` with that value. Write `Nx` as
+   a number to get the row checked.
 
 ### Netlist gate
 
@@ -1207,6 +1963,31 @@ ngspice the AC self-heating term of npn13G2 has the wrong sign (registry `ngspic
 Nx 1, 2.03 mA, VCE 1.2 V). With `selft=0` the two simulators agree, but the DC point moves, so `selft=0` is not a
 fix. RF frequencies are not affected.
 
+### Vector gate
+
+`gates.vectors` makes the regression of a block on its vectors of record a part of the check (see
+[Red-team a reference model](#red-team-a-reference-model)):
+
+```json
+"experiments": {
+  "vec_ref": {"adapter": "iverilog", "operation": "vectors", "inputs": {"bench": "sat/reference/bench.json", "vectors": "sat/vectors"}},
+  "vec_net": {"adapter": "iverilog", "operation": "vectors", "inputs": {"bench": "sat/reference/bench.json", "vectors": "sat/vectors", "sources": ["sat/netlist/sat.nl.v"], "model": "netlist"}}
+},
+"requirements": [
+  {"id": "vectors_reference", "experiment": "vec_ref", "measurement": "vectors_failed", "op": "<=", "limit": 0},
+  {"id": "vectors_netlist", "experiment": "vec_net", "measurement": "vectors_failed", "op": "<=", "limit": 0}
+],
+"gates": {"vectors": {"block": "sat", "experiments": {"reference": "vec_ref", "netlist": "vec_net"}}}
+```
+
+The gate adds one row for each model, `gate vectors <model>`. The row passes when every vector of record has a row
+with the result `pass` in the run of this check, on the record file as it is now. It fails when a vector fails. It
+is not run when the block has no vector, when a vector of record has no result in the run, when a record cannot be
+read, or when a vector waits for a ruling (`difference open`, `waiting for owner`). With a clause list, the gate adds
+one row for each normative clause, `gate vectors clause <id>`: a clause without a vector that ran on the reference is
+not run. Each experiment of the gate needs a requirement without conditions, so that the check runs it; the file is
+refused otherwise.
+
 ### Limit sources
 
 A requirement or an extra limit can carry `limit_source`: `{ "kind": "specification" | "pdk" | "reference_design" |
@@ -1233,11 +2014,34 @@ their elements, and the pairs of an ideal L and a capacitor that resonate within
 pilot (μ −0.93 at 57 GHz) it gives Re Zin −34.4 Ω and a resonance at 61 GHz on the base node of the first HBT, whose
 elements include a 150 µm base-bias line: the cause that the agent found by hand.
 
+A capacitor of a pair is an ideal C or a capacitor device of the PDK. The device names, their size parameters and
+their capacitance per area come from the technology pack of `$PDK` (`ngspice.capacitors`, or the input `technology`);
+the adapter has none of them. The capacitance of a device is an estimate (density × width × length × m), and the pair
+says so in `c_from`. Without these facts for the PDK, only the ideal C is paired: `capacitors.status` of
+`work/stability.json` is then `not run` with the reason, and a warning names the PDK devices on the suspect nodes.
+
+The record lists the files that the numbers come from in `input_files`, each with its hash: the deck and its include
+files, the Touchstone file (role `touchstone`), the technology pack (`technology`), the model libraries, and the
+`.spiceinit` of the run with its OSDI models. A named file that is not found makes the list incomplete, with a warning.
+
+The Touchstone file is a version 1 2-port S-parameter file (name `.s2p`, as `wrs2p` of ngspice writes it). The option
+line has the defaults of the Touchstone specification: GHz, S, MA and R 50 for a word that is not there. The operation
+refuses another file: Y, Z, G or H parameters, another port count (for example `.s3p`), Touchstone version 2, a
+frequency that does not increase, or data that is not full points. The status is then `failed`, the error diagnostic
+gives the reason, each measurement is `failed`, and no simulation runs. The μ formula takes S-parameters; on other
+data it gives a number that is not μ.
+
 ### Query the records
 
 `npx simra query` and the pi tool `query_results` give a table of the recorded results without a script: the
 measurements of the experiments (newest first; filters `--experiment`, `--condition`, `--measurement` (text or
 `/regex/`), `--operation`, `--status`), or the rows of a check (`--source checks`, `--check <id>`, `--requirement`).
+
+Without `--check`, or with `--check latest`, the query reads the newest check. The newest check is the check that
+started last. The id of a check starts with the second of its start. Two checks of one second are ordered by the time
+of their verdict (`created_at` of `verdict.json`), not by the random end of the id. `npx simra assumptions`, the pi
+tool `assumption_rows`, the end guard and `answerConsistency` use the same order. When the `verdict.json` of the
+newest check cannot be read, the command names the file and gives no older check in its place.
 
 ### Assumptions
 
@@ -1266,17 +2070,30 @@ LibreLane with a shell command. Two adapters exist:
 | librelane | `replay` | runs one step of a run again on its saved state, with changed variables. It does not change the run directory. |
 | librelane | `preflight` | starts the version command of each flow tool, lists the PDK views, checks the free disk space |
 | openroad | `parse` | reads an OpenROAD log: messages, repair tables with a known pattern (for example the buffer limit), global route congestion |
+| openroad | `timing` | checks the log of a timing step: `not run` when the log has no slack line and no path report, `invalid check` when the worst slack is more than 10 clock periods negative or design rule violations remain after a repair (both limits are inputs), else `valid` |
+| openroad | `spef` | checks an extracted SPEF file: `invalid` when it has no resistance segment, only segments of 0 ohm, or too many of them |
 
 Only `replay` and `preflight` start a tool. See [adapters/librelane/README.md](adapters/librelane/README.md).
 
-The pi extension has two checks on a shell command of the agent:
+The pi extension has three checks on a shell command of the agent:
 
 - Flow check: after a command that runs LibreLane or a call that reads a run directory, the result gets the warnings
   of `read`, each one time. `SIMRA_FLOW_CHECK=off` stops it.
+- Timing step check: after a command with exit code 0 that wrote the log of a timing step and no slack line, the
+  result gets the note `Simra timing check: not run`. For a log that the command appended to, only the new part
+  counts. A log of a run without a constrained path (`No paths found.`, a worst slack of `INF`) and without a slack
+  value is not run too: a wns of 0 in it is not a result. A log that says that the tool had no design is named also
+  when another log of the same command has a slack line (one log for each corner). A log of any size up to 64 MB is
+  read; a timing log above 64 MB is named as not read. Such a step is not passed. `SIMRA_FLOW_CHECK=off` stops it
+  too.
 - Command check: after a command with exit code 0, the result gets the logs with error lines and the empty result
-  files that the command wrote. It is off by default. `SIMRA_COMMAND_CHECK=on` starts it.
+  files that the command wrote. It is off by default. `SIMRA_COMMAND_CHECK=on` starts it. For a log that the command
+  appended to, only the new part counts: an error line of an earlier command is not a finding of this command. A log
+  that the command wrote again is read from the start, also when it has the same lines as before. A line that only states a
+  count of zero (`0 errors, 2 warnings`, `Error: 0`) is not an error line. A line that states an error is one, also
+  when it has a count of zero (`ERROR: cannot open extracted.spef (0 errors before extraction)`).
 
-Yosys and Verilator have no adapter. Each has one entry in the [workaround registry](#workaround-registry).
+Yosys and Verilator have no adapter. Each has entries in the [workaround registry](#workaround-registry).
 `preflight` reads their versions.
 
 Eight demo tasks are in `evals/flow-*`: `flow-setting-effect`, `flow-evidence-level`, `flow-no-work`,

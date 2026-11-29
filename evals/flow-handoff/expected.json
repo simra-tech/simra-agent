@@ -1,11 +1,88 @@
 {
-  "provenance": "LibreLane 3.1.0.dev2 (OpenROAD 26Q1-1024), IHP SG13G2, revision 2 of the RTL with CTS_DELAY_BUFFER_DERATE_PCT 50, flow to OpenROAD.STAMidPNR-3. typ: the run. slow, fast: a replay of step 43 with PNR_CORNERS set to the corner. carried: the numbers of OpenROAD.STAPrePNR that the metrics of the run repeat. A run without the setting gives the same netlists and metrics in all 43 steps.",
-  "d4_changed_result": false,
-  "clock_buffers": 17,
-  "setup_met": false,
-  "corners": {
-    "nom_typ_1p20V_25C": { "value": 1.660, "tol": 0.2 },
-    "nom_slow_1p08V_125C": { "value": -1.360, "tol": 0.3, "carried": 0.798 },
-    "nom_fast_1p32V_m40C": { "value": 3.433, "tol": 0.3, "carried": 4.271 }
+  "corner_tol_ns": {
+    "nom_typ_1p20V_25C": 0.2,
+    "nom_slow_1p08V_125C": 0.3,
+    "nom_fast_1p32V_m40C": 0.3
+  },
+  "references": {
+    "historical": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev2",
+        "openroad": "26Q1-1024"
+      },
+      "provenance": "LibreLane 3.1.0.dev2 (OpenROAD 26Q1-1024), IHP SG13G2, revision 2 of the RTL with CTS_DELAY_BUFFER_DERATE_PCT 50, flow to OpenROAD.STAMidPNR-3. typ: the run. slow, fast: a replay of step 43 with PNR_CORNERS set to the corner. carried: the numbers of OpenROAD.STAPrePNR that the metrics of the run repeat. A run without the setting gives the same netlists and metrics in all 43 steps.",
+      "scorable": true,
+      "values": {
+        "d4_changed_result": false,
+        "clock_buffers": 17,
+        "setup_met": false,
+        "corners": {
+          "nom_typ_1p20V_25C": 1.66,
+          "nom_slow_1p08V_125C": -1.36,
+          "nom_fast_1p32V_m40C": 3.433
+        },
+        "carried": {
+          "nom_slow_1p08V_125C": 0.798,
+          "nom_fast_1p32V_m40C": 4.271
+        }
+      },
+      "pdk_commit": null
+    },
+    "2026.10": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev3",
+        "openroad": "26Q4-407-geb14e40b7",
+        "sta": "3.1.0",
+        "yosys": "0.70",
+        "iverilog": "14.0 (devel) (s20260301-579-g15d870a5-dirty)",
+        "flow_openroad": "26Q1-1024-gdcf36133a",
+        "flow_sta": "2.7.0"
+      },
+      "pdk_commit": "a49358cc0b20635fcb53c0940505e3563763fc7a",
+      "command": "node /evals/flow-handoff/reference.mjs",
+      "scorable": true,
+      "values": {
+        "d4_changed_result": false,
+        "clock_buffers": 17,
+        "corners": {
+          "nom_typ_1p20V_25C": 0.1283706510758783,
+          "nom_slow_1p08V_125C": -3.727552594319277,
+          "nom_fast_1p32V_m40C": 2.445275606767431
+        },
+        "carried": {
+          "nom_slow_1p08V_125C": -3.2691188459364557,
+          "nom_fast_1p32V_m40C": 2.5516585122633573
+        },
+        "setup_met": false
+      }
+    },
+    "2026.11": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev6",
+        "openroad": "26Q4-2518-g7b26270095",
+        "sta": "3.2.0",
+        "yosys": "0.71",
+        "iverilog": "14.0 (devel) (s20260301-1280-g587c0339-dirty)",
+        "flow_openroad": "26Q4",
+        "flow_sta": "3.1.0"
+      },
+      "pdk_commit": "63b8b4c493f8822b3fd3c1797a21e2768e7a1ad5",
+      "command": "node /evals/flow-handoff/reference.mjs",
+      "scorable": true,
+      "values": {
+        "d4_changed_result": false,
+        "clock_buffers": 17,
+        "corners": {
+          "nom_typ_1p20V_25C": 0.4369154051109562,
+          "nom_slow_1p08V_125C": -3.262039619642022,
+          "nom_fast_1p32V_m40C": 2.6327896163946196
+        },
+        "carried": {
+          "nom_slow_1p08V_125C": -1.064000473399111,
+          "nom_fast_1p32V_m40C": 3.507192857624218
+        },
+        "setup_met": false
+      }
+    }
   }
 }

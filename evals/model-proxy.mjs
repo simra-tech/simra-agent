@@ -6,12 +6,31 @@
 // If MODEL_API_KEY is set for the proxy, the proxy puts it in the Authorization header of each request.
 // Then the agent needs only a dummy key and never sees the real one.
 // MODEL_API_HEADERS (a JSON object) adds more headers to each request, for example the account of a subscription.
+// A request body with Content-Encoding zstd, gzip, deflate or br (pi compresses the calls to the Codex backend) is
+// decoded for logging and model policy checks. The upstream receives the original bytes on a match.
+// MODEL_POLICY selects the POST path, model and effort for an arm. Rejected requests get a logged HTTP 400.
 //
 // Usage: node evals/model-proxy.mjs <port | socket path> <log.jsonl> [upstream]   (default upstream: https://api.deepseek.com)
 
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { requestCompliance } from "./model-policy.mjs";
+import { scanResponse } from "./model-usage.mjs";
+import * as zlib from "node:zlib";
 
+/** The text of a request body, decoded for the log. null when the encoding is unknown or the bytes do not decode. */
+function requestText(body, encoding) {
+	const decoders = { zstd: zlib.zstdDecompressSync, gzip: zlib.gunzipSync, deflate: zlib.inflateSync, br: zlib.brotliDecompressSync };
+	const name = String(encoding ?? "").trim().toLowerCase();
+	if (!name || name === "identity") return body.toString("utf8");
+	try {
+		return decoders[name] ? decoders[name](body).toString("utf8") : null;
+	} catch {
+		return null;
+	}
+}
+
+const policy = process.env.MODEL_POLICY ? JSON.parse(process.env.MODEL_POLICY) : null;
 const [port, logPath, upstream = "https://api.deepseek.com"] = process.argv.slice(2);
 const key = process.env.MODEL_API_KEY;
 const extraHeaders = JSON.parse(process.env.MODEL_API_HEADERS || "{}");
@@ -20,30 +39,15 @@ if (!port || !logPath) {
 	process.exit(2);
 }
 
-/** Model name and usage from a JSON body or from the "data:" lines of a server-sent event stream. */
-function scanResponse(text) {
-	let response_model = null;
-	let usage = null;
-	const bodies = text.trimStart().startsWith("{") ? [text] : text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => l.slice(6));
-	for (const body of bodies) {
-		try {
-			const j = JSON.parse(body);
-			// Responses API stream: the model and the usage are in the "response.completed" event.
-			const r = j.type === "response.completed" ? j.response : j;
-			response_model ??= r.model ?? null;
-			if (r.usage) usage = r.usage;
-		} catch {}
-	}
-	return { response_model, usage };
-}
-
 const server = createServer(async (req, res) => {
 	const chunks = [];
 	for await (const c of req) chunks.push(c);
 	const body = Buffer.concat(chunks);
 	const entry = { time: new Date().toISOString(), method: req.method, path: req.url };
+	const text = requestText(body, req.headers["content-encoding"]);
+	if (text === null) entry.request_body = `not read (content-encoding ${req.headers["content-encoding"]})`;
 	try {
-		const j = JSON.parse(body.toString("utf8"));
+		const j = JSON.parse(text ?? "");
 		// Responses API: pi can send a fixed reasoning.effort and the thinking level in "configuration_update"
 		// input items. The last such item is the effort that applies.
 		// pi also sends its tools in "additional_tools" input items, not in the tools field.
@@ -60,6 +64,18 @@ const server = createServer(async (req, res) => {
 			tools: Array.isArray(j.tools) || tools.length ? tools.map((t) => t.function?.name ?? t.name) : null,
 		});
 	} catch {}
+
+	if (policy) {
+		const verdict = requestCompliance(policy, entry);
+		if (verdict !== "matched") {
+			entry.status = 400;
+			entry.error = `request model policy: ${verdict}`;
+			appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
+			res.writeHead(400);
+			res.end(entry.error);
+			return;
+		}
+	}
 
 	const headers = { ...req.headers };
 	delete headers.host;
@@ -78,7 +94,6 @@ const server = createServer(async (req, res) => {
 				res.write(c);
 			}
 		}
-		res.end();
 		const text = Buffer.concat(out).toString("utf8");
 		Object.assign(entry, { response_model: null, usage: null }, scanResponse(text));
 		if (up.status >= 400) entry.error = text.slice(0, 300);
@@ -86,9 +101,9 @@ const server = createServer(async (req, res) => {
 		entry.status = 502;
 		entry.error = String(err);
 		if (!res.headersSent) res.writeHead(502);
-		res.end();
 	}
 	appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
+	res.end();
 });
 const where = /^\d+$/.test(port) ? [Number(port), "127.0.0.1"] : [port];
 server.listen(...where, () => console.error(`model proxy on ${where.join(":")} -> ${upstream}, log ${logPath}`));

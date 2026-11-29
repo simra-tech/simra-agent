@@ -17,14 +17,18 @@
 // PDK facts.
 
 import { type ConnectionRow, connectionGate } from "./connections.ts";
+import { answerHint, citeDecisions, formatWaiting, listDecisions, plannedFileDependsOn, plannedRowDependsOn, waitsForOwner } from "./decisions.ts";
 import { type Analysis, checkNetlist, fitBandFindings, fittedModels, type InstanceParamClass, type NetlistRules } from "./netlist.ts";
 import { designTechnologyDirs, findPack } from "./packs.ts";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
 import {
+	compareRecordTime,
 	type Diagnostic,
 	type ExecutionStatus,
 	type ExperimentRecord,
+	type FileHash,
 	type Measurement,
 	newExperimentId,
 	readJson,
@@ -34,6 +38,7 @@ import {
 import { type ReducerSpec, reduceSweep, reducerError, type SweepPoint } from "./reducers.ts";
 import { gitState, KERNEL_VERSION, runExperiment, sha256File } from "./runner.ts";
 import { isTouchstoneEntry, readTouchstone, sDb, stabilityMu } from "./touchstone.ts";
+import { type VectorsGate, validateVectorsGate, vectorsGateRows } from "./vectorgate.ts";
 
 export const REQUIREMENTS_SCHEMA = "simra.requirements/0";
 export const VERDICT_SCHEMA = "simra.verdict/0";
@@ -80,6 +85,7 @@ export interface ConnectionsGate {
  * params and temperature, or for an hb experiment the xyce operation hb_limits with all its inputs (cycle means and
  * peak voltages under the drive). The limits come from the technology pack (each with its PDK source, or an assumption) and extra_limits.
  * tran gives a transient per experiment for the peak values. A run without a result makes its gate row not run.
+ * A gate without an experiment is an error of the file (validateRequirements): it would give no row.
  */
 export interface LimitsGate {
 	experiments?: string[];
@@ -112,6 +118,18 @@ export interface DeviceCheckGate {
 	environment?: string;
 }
 
+/**
+ * The required-corner gate: the corners (conditions) that the block must pass. Each requirement of the gate needs a
+ * result at each required corner. Without one, its gate row is not run: a pass at another corner (for example the
+ * typical corner) does not cover a required corner, and a required corner is never left out of the verdict.
+ */
+export interface CornersGate {
+	/** The required corners: names of conditions of the file. */
+	required: string[];
+	/** The requirements of the gate (default: every requirement that has conditions). */
+	requirements?: string[];
+}
+
 export interface StabilityGate {
 	/** The active RF stages of the block. A mu requirement names its stage in "stage". */
 	stages: string[];
@@ -137,7 +155,10 @@ export interface Requirement {
 	experiment: string;
 	/** Default "measurement". */
 	kind?: RequirementKind;
-	/** Measurement name in the result of that experiment (kind "measurement" only). */
+	/**
+	 * Measurement name in the result of that experiment (kind "measurement" only). "{condition}" is replaced with the
+	 * condition name, for an experiment that gives one measurement per corner (for example "setup_ws_ns@{condition}").
+	 */
 	measurement?: string;
 	/** s_db and mu: the Touchstone file, by its path or the end of its path; optional when the experiment has one. */
 	touchstone?: string;
@@ -159,7 +180,7 @@ export interface Requirement {
 	min_seeds?: number;
 	/** The ids of the assumptions that the row depends on (see "assumptions" of the file). */
 	assumptions?: string[];
-	/** Expected unit. A measurement with a different unit is not compared. */
+	/** Expected unit. A measurement with a different unit, or without a unit, is not compared (kinds measurement and monte_carlo). */
 	unit?: string;
 	op: "<=" | ">=" | "between";
 	/** One limit for all conditions, or one limit per condition name. */
@@ -201,6 +222,8 @@ export interface ExperimentTemplate {
 	timeout_s?: number;
 	/** Assumptions that every row of this experiment depends on. */
 	assumptions?: string[];
+	/** The decisions that each run of this experiment rests on (ids of simra/decisions). See RunOptions.decisions. */
+	decisions?: string[];
 }
 
 export interface RequirementsFile {
@@ -214,12 +237,13 @@ export interface RequirementsFile {
 	experiments: Record<string, ExperimentTemplate>;
 	requirements: Requirement[];
 	assumptions?: Record<string, Assumption>;
-	gates?: { stability?: StabilityGate; connections?: ConnectionsGate; limits?: LimitsGate; netlist?: NetlistRules; device_check?: DeviceCheckGate };
+	gates?: { stability?: StabilityGate; connections?: ConnectionsGate; limits?: LimitsGate; netlist?: NetlistRules; device_check?: DeviceCheckGate; corners?: CornersGate; vectors?: VectorsGate };
 }
 
 /**
  * Row status. "not_run": no usable experiment (not selected, or the experiment did not complete).
- * "not_measured": the experiment completed, but the value is missing or has a different unit.
+ * "not_measured": the experiment completed, but the value is missing, has a different unit, or has no unit where
+ * the requirement gives one.
  */
 export type RowStatus = "pass" | "fail" | "not_measured" | "not_run";
 
@@ -229,7 +253,8 @@ export interface VerdictRow {
 	condition: string | null;
 	measurement: string;
 	op: Requirement["op"];
-	limit: Limit;
+	/** null: a gate row of a corner for which the file gives no limit. */
+	limit: Limit | null;
 	value: number | null;
 	unit: string | null;
 	/** Distance to the limit in the measurement unit; positive means inside the limit. */
@@ -250,10 +275,18 @@ export interface VerdictRow {
 export interface VerdictRecord {
 	schema: typeof VERDICT_SCHEMA;
 	id: string;
+	/** The time when the verdict was written, at the end of the check. */
 	created_at: string;
+	/**
+	 * The time when the check started, before it read the requirements file. An answer of the owner after this time is
+	 * an answer during the check (decisions.ts verdictDecisionFlags). Absent in a verdict of an earlier version: the
+	 * second of the id is then the start.
+	 */
+	started_at?: string;
 	/** "pass" only when every row of every requirement passes. A partial check is never "pass". */
 	status: "pass" | "fail" | "incomplete";
 	counts: Record<RowStatus, number>;
+	/** The requirements file, with the hash of the bytes that the check parsed at its start (see requirementsFlags). */
 	requirements_file: { path: string; sha256: string };
 	selection: { requirements: string[] | null; conditions: string[] | null };
 	design: ExperimentRecord["design"];
@@ -298,6 +331,16 @@ const DESIGN_MIGRATION =
 	"with the inputs of the design section, and without limits.area_um2 and limits.gate_area_um2), and add requirements " +
 	"without conditions on its measurements design_errors (<= 0) and area_um2";
 
+/**
+ * The experiments of the operating-limit gate when gates.limits.experiments does not list them: every ngspice simulate
+ * and xyce hb experiment that a requirement cites.
+ */
+function defaultLimitExperiments(file: RequirementsFile): string[] {
+	const experiments = file.experiments ?? {};
+	const names = (Array.isArray(file.requirements) ? file.requirements : []).map((r) => r?.experiment).filter((e) => typeof e === "string");
+	return [...new Set(names)].filter((e) => (experiments[e]?.adapter === "ngspice" && experiments[e]?.operation === "simulate") || (experiments[e]?.adapter === "xyce" && experiments[e]?.operation === "hb"));
+}
+
 /** Every problem in the file, so that the author can fix them all at once. An empty list means valid. */
 export function validateRequirements(file: RequirementsFile): string[] {
 	const errors: string[] = [];
@@ -320,13 +363,51 @@ export function validateRequirements(file: RequirementsFile): string[] {
 	for (const [name, e] of Object.entries(experiments)) {
 		if (!e.adapter || !e.operation) errors.push(`experiment "${name}": adapter and operation are required`);
 		cites(`experiment "${name}"`, e.assumptions);
+		if (e.decisions !== undefined && !(Array.isArray(e.decisions) && e.decisions.every((x) => typeof x === "string" && x))) errors.push(`experiment "${name}": decisions must be a list of decision ids (simra/decisions)`);
 	}
 	for (const [name, c] of Object.entries(conditions)) {
 		cites(`condition "${name}"`, c?.assumptions);
 		for (const e of Object.keys(c?.experiment_inputs ?? {})) if (!experiments[e]) errors.push(`condition "${name}": experiment_inputs.${e}: experiment "${e}" is not defined`);
 	}
 	const gate = file.gates?.stability;
-	for (const k of Object.keys(file.gates ?? {})) if (!["stability", "connections", "limits", "netlist", "device_check"].includes(k)) errors.push(`gates.${k}: unknown gate; the gates are stability, connections, limits, netlist and device_check`);
+	for (const k of Object.keys(file.gates ?? {})) if (!["stability", "connections", "limits", "netlist", "device_check", "corners", "vectors"].includes(k)) errors.push(`gates.${k}: unknown gate; the gates are stability, connections, limits, netlist, device_check, corners and vectors`);
+	errors.push(...validateVectorsGate(file));
+	if (file.gates && "corners" in file.gates) {
+		const cg = file.gates.corners;
+		if (!cg || typeof cg !== "object" || Array.isArray(cg)) errors.push("gates.corners: must be an object with required (the corners that the block must pass)");
+		else {
+			for (const k of Object.keys(cg)) if (!["required", "requirements"].includes(k)) errors.push(`gates.corners.${k}: unknown field; the fields are required and requirements`);
+			if (!Array.isArray(cg.required) || !cg.required.length || !cg.required.every((x) => typeof x === "string" && x)) errors.push("gates.corners: required must list the corners that the block must pass (names of conditions)");
+			else {
+				for (const c of cg.required) if (!conditions[c]) errors.push(`gates.corners: required corner "${c}" is not defined in conditions`);
+				if (new Set(cg.required).size !== cg.required.length) errors.push("gates.corners: a required corner is listed more than once");
+			}
+			if (cg.requirements !== undefined) {
+				if (!Array.isArray(cg.requirements) || !cg.requirements.length || !cg.requirements.every((x) => typeof x === "string" && x)) errors.push("gates.corners: requirements must list requirement ids (or leave the field out: every requirement that has conditions)");
+				else for (const id of cg.requirements) if (!(Array.isArray(file.requirements) ? file.requirements : []).some((r) => r?.id === id)) errors.push(`gates.corners: requirement "${id}" is not defined`);
+			} else if (Array.isArray(file.requirements) && !file.requirements.some((r) => r?.conditions !== undefined)) {
+				errors.push("gates.corners: no requirement has conditions, so the gate has no requirement. Give the requirements their conditions, or name them in gates.corners.requirements");
+			}
+			// A row at a required corner must be a result at that corner: its inputs or its measurement name differ
+			// from those of the other conditions of the requirement.
+			if (Array.isArray(cg.required) && Array.isArray(file.requirements)) {
+				for (const r of file.requirements) {
+					if (!r || !Array.isArray(r.conditions) || (Array.isArray(cg.requirements) && !cg.requirements.includes(r.id))) continue;
+					const told = new Set<string>();
+					for (const c of r.conditions) {
+						if (!cg.required.includes(c) || told.has(c)) continue;
+						let other: string | null = null;
+						try {
+							other = sameAsOtherCondition(file, r, c);
+						} catch {}
+						if (other === null) continue;
+						told.add(other);
+						errors.push(`requirement "${r.id}": the conditions ${c} and ${other} give the same inputs to experiment "${r.experiment}" and read the same measurement ${atCondition(rowMeasurement(r), c)}. A row at the required corner ${c} would not be a result at that corner. Put {condition} in the measurement name, or give the conditions their inputs.`);
+					}
+				}
+			}
+		}
+	}
 	const dg = file.gates?.device_check;
 	if (file.gates && "device_check" in file.gates) {
 		if (!dg || typeof dg !== "object") errors.push("gates.device_check: must be an object");
@@ -361,7 +442,13 @@ export function validateRequirements(file: RequirementsFile): string[] {
 	if (lg !== undefined) {
 		if (!lg || typeof lg !== "object") errors.push("gates.limits: must be an object");
 		else {
-			for (const e of lg.experiments ?? []) if (!experiments[e]) errors.push(`gates.limits: experiment "${e}" is not defined`);
+			// A gate without an experiment would give no row, and the check could pass without it.
+			if (lg.experiments !== undefined && !(Array.isArray(lg.experiments) && lg.experiments.length && lg.experiments.every((x) => typeof x === "string" && x))) {
+				errors.push("gates.limits: experiments must list the experiments of the gate (or leave the field out: every ngspice simulate and xyce hb experiment that a requirement cites)");
+			} else if (lg.experiments === undefined && !defaultLimitExperiments(file).length) {
+				errors.push("gates.limits: no requirement cites an ngspice simulate or a xyce hb experiment, so the gate has no experiment and would give no row. Name the experiments of the gate in gates.limits.experiments, or remove the gate.");
+			}
+			for (const e of Array.isArray(lg.experiments) ? lg.experiments : []) if (typeof e === "string" && e && !experiments[e]) errors.push(`gates.limits: experiment "${e}" is not defined`);
 			for (const [e, t] of Object.entries(lg.tran ?? {})) {
 				if (!experiments[e]) errors.push(`gates.limits.tran: experiment "${e}" is not defined`);
 				if (!(t && isNumber(t.step_s) && isNumber(t.stop_s) && t.step_s > 0 && t.step_s < t.stop_s && (t.start_s === undefined || (isNumber(t.start_s) && t.start_s >= 0 && t.start_s < t.stop_s)))) {
@@ -442,6 +529,7 @@ export function validateRequirements(file: RequirementsFile): string[] {
 		}
 		if (!["<=", ">=", "between"].includes(r.op)) errors.push(`${where}: op is ${String(r.op)}, expected <=, >= or between`);
 		if (r.conditions === undefined) {
+			if (typeof r.measurement === "string" && r.measurement.includes("{condition}")) errors.push(`${where}: measurement uses {condition}, so the requirement needs conditions`);
 			if (!validLimit(r.op, r.limit)) errors.push(`${where}: no valid limit for op ${r.op}`);
 			if (experiments[r.experiment] && JSON.stringify(experiments[r.experiment].inputs ?? {}).includes("{condition}")) {
 				errors.push(`${where}: experiment "${r.experiment}" uses {condition}, so the requirement needs conditions`);
@@ -473,13 +561,100 @@ export function validateRequirements(file: RequirementsFile): string[] {
 	return errors;
 }
 
+/** A measurement name at a condition: "{condition}" becomes the name (as it is: a "$" in a name is not a pattern). */
+const atCondition = (name: string, condition: string): string => name.replaceAll("{condition}", () => condition);
+
+/** A value as text with its object keys in order, to compare two sets of inputs. */
+function stable(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+	if (value && typeof value === "object") return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stable((value as Record<string, unknown>)[k])}`).join(",")}}`;
+	return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * Another condition of the requirement that gives the same inputs to its experiment and reads the same measurement
+ * as the condition c, or null. A row at c is then not a result at c: nothing in the file ties it to the corner.
+ */
+export function sameAsOtherCondition(file: RequirementsFile, r: Requirement, c: string): string | null {
+	if (!file.experiments?.[r.experiment] || !file.conditions?.[c]) return null;
+	const signature = (x: string) => stable([experimentInputs(file, r.experiment, x), atCondition(rowMeasurement(r), x)]);
+	const mine = signature(c);
+	for (const other of [...(r.conditions ?? []), ...(r.reported?.conditions ?? [])]) {
+		if (other !== c && typeof other === "string" && file.conditions[other] && signature(other) === mine) return other;
+	}
+	return null;
+}
+
+/** The run of an experiment of a check at a condition, or null when the check has none. */
+export type CornerRunOf = (experiment: string, condition: string) => { id: string; result: ResultRecord } | null;
+
+/** A path as the file system names it (links followed), or the path itself when it is not there. */
+function realPath(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+}
+
+/**
+ * The inputs of a run with each file name replaced by what the run read there, and the files that were found. A text
+ * that names an input file of the run (result.json input_files) becomes the sha256 of that file; a text that names a
+ * directory becomes the hashes of the input files under it. So "typ.rpt", "./typ.rpt", a link to it and a copy of it
+ * are the same input. A text that names a file that the run did not record becomes its path with the links followed.
+ */
+function inputsAsRead(value: unknown, read: Map<string, FileHash>, root: string, found: Map<string, FileHash>): unknown {
+	if (Array.isArray(value)) return value.map((v) => inputsAsRead(v, read, root, found));
+	if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, inputsAsRead(v, read, root, found)]));
+	if (typeof value !== "string" || !value) return value;
+	const path = realPath(resolve(root, value));
+	const file = read.get(path);
+	if (file) {
+		found.set(path, file);
+		return `sha256:${file.sha256}`;
+	}
+	const under = [...read].filter(([p]) => p.startsWith(`${path}${sep}`)).sort(([a], [b]) => (a < b ? -1 : 1));
+	if (under.length) {
+		for (const [p, f] of under) found.set(p, f);
+		return `files:${stable(under.map(([p, f]) => [relative(path, p), f.sha256]))}`;
+	}
+	return existsSync(path) ? `path:${path}` : value;
+}
+
+/**
+ * Another condition of the requirement whose run in this check read the same measurement from the same input as the
+ * run at the condition c, with the files that both runs read, or null. Two names of one file, or two files with the
+ * same content, are one input: a row at c is then not a result at c. One file with a measurement per corner
+ * ("{condition}" in the measurement name) is not such a case: the measurement names differ.
+ */
+export function sameEvidenceAsOtherCondition(file: RequirementsFile, r: Requirement, c: string, runOf: CornerRunOf, root: string): { condition: string; run: string; files: FileHash[] } | null {
+	if (!file.experiments?.[r.experiment] || !file.conditions?.[c]) return null;
+	const signature = (x: string): { text: string; id: string; files: FileHash[] } | null => {
+		const run = runOf(r.experiment, x);
+		if (!run || run.result.status !== "completed") return null;
+		const read = new Map((run.result.input_files?.files ?? []).map((f) => [realPath(resolve(root, f.path)), f]));
+		const found = new Map<string, FileHash>();
+		const inputs = inputsAsRead(experimentInputs(file, r.experiment, x), read, root, found);
+		return { text: stable([inputs, atCondition(rowMeasurement(r), x)]), id: run.id, files: [...found.values()] };
+	};
+	const mine = signature(c);
+	if (!mine) return null;
+	for (const other of [...(r.conditions ?? []), ...(r.reported?.conditions ?? [])]) {
+		if (other === c || typeof other !== "string" || !file.conditions[other]) continue;
+		const theirs = signature(other);
+		if (theirs && theirs.text === mine.text) return { condition: other, run: theirs.id, files: mine.files };
+	}
+	return null;
+}
+
 function limitFor(r: Requirement, condition: string | null): Limit | undefined {
 	if (isNumber(r.limit) || Array.isArray(r.limit)) return r.limit;
 	return condition === null ? undefined : (r.limit as Record<string, Limit> | undefined)?.[condition];
 }
 
 function substitute(value: unknown, condition: string): unknown {
-	if (typeof value === "string") return value.replaceAll("{condition}", condition);
+	// A function: a "$" in a condition name is not a replacement pattern.
+	if (typeof value === "string") return value.replaceAll("{condition}", () => condition);
 	if (Array.isArray(value)) return value.map((v) => substitute(v, condition));
 	if (value && typeof value === "object") {
 		return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, substitute(v, condition)]));
@@ -634,6 +809,8 @@ export function evaluateRow(
 	notRunReason: string,
 	root?: string,
 ): VerdictRow {
+	// One measurement per corner in one result: the name has the condition in it.
+	if (condition !== null && typeof r.measurement === "string" && r.measurement.includes("{condition}")) r = { ...r, measurement: atCondition(r.measurement, condition) };
 	const limit = limitFor(r, condition) as Limit;
 	const row: VerdictRow = {
 		requirement: r.id,
@@ -657,8 +834,10 @@ export function evaluateRow(
 	if (r.kind === "monte_carlo") {
 		const got = mcStatistic(r, run, root);
 		if ("reason" in got) return { ...row, status: "not_measured", reason: got.reason };
+		const why = unitProblem(r, got.unit, `the Monte Carlo table of experiment ${run.id}`, r.measurement as string);
+		if (why) return { ...row, value: got.value, unit: got.unit ?? null, status: "not_measured", reason: why };
 		const c = compare(r.op, limit, got.value);
-		return { ...row, value: got.value, unit: got.unit ?? r.unit ?? null, ...c, status: c.margin >= 0 ? "pass" : "fail", at: got.at, reason: got.note };
+		return { ...row, value: got.value, unit: got.unit ?? null, ...c, status: c.margin >= 0 ? "pass" : "fail", at: got.at, reason: got.note };
 	}
 	if (r.kind === "sweep") {
 		const got = sweepPoints(r, run, root);
@@ -698,9 +877,8 @@ export function evaluateRow(
 	for (const name of names) {
 		const m = measurements[name];
 		if (!valid(m)) return { ...row, status: "not_measured", reason: `experiment ${run.id} gave no value for ${name}` };
-		if (r.unit && m.unit && r.unit !== m.unit) {
-			return { ...row, value: m.value, unit: m.unit, status: "not_measured", reason: `unit is ${m.unit}, the requirement expects ${r.unit}` };
-		}
+		const why = unitProblem(r, m.unit, `experiment ${run.id}`, name);
+		if (why) return { ...row, value: m.value, unit: m.unit ?? null, status: "not_measured", reason: why };
 	}
 	// The entry with the smallest margin decides the row ("between": the side nearer to its limit).
 	const scored = names.map((name) => ({ m: measurements[name], ...compare(r.op, limit, measurements[name].value as number) }));
@@ -708,12 +886,24 @@ export function evaluateRow(
 	return {
 		...row,
 		value: worst.m.value,
-		unit: worst.m.unit ?? r.unit ?? null,
+		// The unit of the row is the unit of the measurement. The unit of the requirement is never put in its place.
+		unit: worst.m.unit ?? null,
 		margin: worst.margin,
 		margin_rel: worst.margin_rel,
 		status: worst.margin >= 0 ? "pass" : "fail",
 		at: sweep ? (worst.m.at ?? null) : null,
 	};
+}
+
+/**
+ * Why a value with this unit is not compared with the limit of the requirement, or null. A requirement with a unit
+ * needs a value with the same unit: a value without a unit is not taken as a value in the unit of the requirement
+ * (a number in mV would pass a limit in V). A requirement without a unit takes the value as it is.
+ */
+function unitProblem(r: Requirement, unit: string | null | undefined, where: string, name: string): string | null {
+	if (!r.unit || unit === r.unit) return null;
+	if (unit) return `unit is ${unit}, the requirement expects ${r.unit}`;
+	return `${where} gave ${name} without a unit, the requirement expects ${r.unit}. A value without a unit is not compared with a limit in ${r.unit}. Give the unit with the measurement (for a simulate bench: inputs.measurements {"${name}": "${r.unit}"}), or remove unit from the requirement when the value has no unit.`;
 }
 
 const rank: Record<RowStatus, number> = { fail: 0, not_run: 1, not_measured: 2, pass: 3 };
@@ -735,18 +925,19 @@ interface LimitRow {
 }
 
 /**
- * The rows of the operating-limit gate: for each device_limits run (one per experiment and condition), one row per
- * limit that applies (the worst device). A run without its limits table gives one row that is not run, so the check
- * cannot pass.
+ * The rows of the operating-limit gate: for each planned device_limits run (one per experiment and condition), one row
+ * per limit that applies (the worst device). A run without its limits table gives one row that is not run, so the
+ * check cannot pass. A planned run that did not start (result null: the check was cancelled before it) gives such a
+ * row too: a gate of the file is never left out of the verdict.
  */
-export function limitsGateRows(runs: { experiment: string; condition: string | null; id: string; result: ResultRecord }[], root: string): VerdictRow[] {
+export function limitsGateRows(runs: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null; why?: string }[], root: string): VerdictRow[] {
 	const out: VerdictRow[] = [];
 	const order = [...runs].sort((a, b) => (a.experiment + (a.condition ?? "")).localeCompare(b.experiment + (b.condition ?? "")));
 	for (const run of order) {
 		const base = { condition: run.condition, unit: "V", margin: null, margin_rel: null, experiment: run.id, at: null, gate: { name: "limits", stage: run.experiment, covered_by: [] as string[] } };
-		const file = run.result.outputs.find((f) => f.role === "device_limits");
+		const file = run.result?.outputs.find((f) => f.role === "device_limits");
 		let table: { limits: LimitRow[] } | null = null;
-		let why = run.result.status !== "completed" ? `experiment ${run.id} ended with status ${run.result.status}` : !file ? `experiment ${run.id} has no limits table` : null;
+		let why = !run.result ? (run.why ?? "the check was cancelled before this experiment") : run.result.status !== "completed" ? `experiment ${run.id} ended with status ${run.result.status}` : !file ? `experiment ${run.id} has no limits table` : null;
 		if (!why && file) {
 			try {
 				const path = resolve(root, file.path);
@@ -951,6 +1142,63 @@ export function stabilityGateRows(file: RequirementsFile, rows: VerdictRow[]): V
 	return out;
 }
 
+/**
+ * The rows of the required-corner gate: one per requirement of the gate and required corner. A gate row takes the
+ * value and the status of the row of its requirement at that corner when that row is a pass or a fail. In every other
+ * case the gate row is not run, with the reason: the requirement has no row at the corner, the corner is only
+ * reported, the check did not select the row, or the row has no value. So the check cannot pass on the other corners.
+ * With evidence (the runs of the check), a row whose run read the same measurement from the same input files as the
+ * run of another condition is not run either (sameEvidenceAsOtherCondition).
+ */
+export function cornersGateRows(file: RequirementsFile, rows: VerdictRow[], evidence?: { root: string; runOf: CornerRunOf }): VerdictRow[] {
+	const gate = file.gates?.corners;
+	if (!gate) return [];
+	const covered = gate.requirements ? file.requirements.filter((r) => gate.requirements?.includes(r.id)) : file.requirements.filter((r) => r.conditions !== undefined);
+	const out: VerdictRow[] = [];
+	for (const r of covered) {
+		for (const c of gate.required) {
+			const scored = r.conditions?.includes(c) === true;
+			const row = scored ? rows.find((x) => x.requirement === r.id && x.condition === c && !x.gate) : undefined;
+			// The limit of this corner. A file without a limit for the corner gives none: the limit of another corner is not shown.
+			const limit = limitFor(r, c) ?? null;
+			const same = row ? sameAsOtherCondition(file, r, c) : null;
+			const copy = row && same === null && evidence ? sameEvidenceAsOtherCondition(file, r, c, evidence.runOf, evidence.root) : null;
+			const base: VerdictRow = {
+				requirement: `gate corners ${r.id}`,
+				condition: c,
+				measurement: row?.measurement ?? atCondition(rowMeasurement(r), c),
+				op: r.op,
+				limit: row?.limit ?? limit,
+				value: null,
+				unit: row?.unit ?? r.unit ?? null,
+				margin: null,
+				margin_rel: null,
+				status: "not_run",
+				experiment: row?.experiment ?? null,
+				reason: null,
+				at: null,
+				gate: { name: "corners", stage: r.id, covered_by: scored ? [r.id] : [] },
+			};
+			if (row && same !== null) {
+				out.push({ ...base, reason: `no result at the required corner ${c}: the row reads the same measurement with the same inputs as the corner ${same}. It is not a result at ${c}.` });
+			} else if (row && copy) {
+				const files = copy.files.slice(0, 3).map((f) => `${f.path} sha256:${f.sha256.slice(0, 12)}`).join(", ");
+				out.push({ ...base, reason: `no result at the required corner ${c}: its run read the same measurement ${base.measurement} from the same input as the run of the corner ${copy.condition} (experiment ${copy.run})${files ? `: ${files}${copy.files.length > 3 ? `, and ${copy.files.length - 3} more` : ""}` : ""}. Two names of one file, or two files with the same content, are one result. It is not a result at ${c}. For a report with several corners, put {condition} in the measurement name.` });
+			} else if (row && (row.status === "pass" || row.status === "fail")) {
+				out.push({ ...base, value: row.value, margin: row.margin, margin_rel: row.margin_rel, status: row.status, at: row.at, reason: `from requirement ${r.id}${row.reason ? `: ${row.reason}` : ""}` });
+			} else if (row) {
+				out.push({ ...base, reason: `no result at the required corner ${c}: ${row.reason ?? `the row of requirement ${r.id} is ${row.status.replace("_", " ")}`}` });
+			} else if (r.reported?.conditions?.includes(c)) {
+				out.push({ ...base, reason: `requirement ${r.id} reports the required corner ${c} and does not score it (${r.reported.reason}). A reported row does not cover a required corner.` });
+			} else {
+				const has = r.conditions?.length ? `its conditions are ${r.conditions.join(", ")}` : "it has no conditions";
+				out.push({ ...base, reason: `requirement ${r.id} has no row at the required corner ${c} (${has}). A pass at another corner does not cover it.` });
+			}
+		}
+	}
+	return out;
+}
+
 export interface AssumptionUse {
 	assumption: string;
 	definition: Assumption | null;
@@ -978,27 +1226,80 @@ export function assumptionUses(file: RequirementsFile, id?: string): AssumptionU
 	});
 }
 
-/** The newest verdict of the design root (by its id, which starts with the time), or null. */
-export function latestVerdict(root: string): VerdictRecord | null {
+/**
+ * The checks of the design root, oldest first: by the second of their start (the id), then by the time of the verdict
+ * (created_at), then by the id (records.ts compareRecordTime). verdict is null for a verdict.json that cannot be read;
+ * such a check is the last of its second.
+ */
+export function listChecks(root: string): { id: string; verdict: VerdictRecord | null }[] {
 	const dir = checksDir(root);
-	if (!existsSync(dir)) return null;
-	const ids = readdirSync(dir).filter((d) => existsSync(join(dir, d, "verdict.json"))).sort();
-	return ids.length ? readJson<VerdictRecord>(join(dir, ids[ids.length - 1], "verdict.json")) : null;
+	if (!existsSync(dir)) return [];
+	const out: { id: string; verdict: VerdictRecord | null; created_at?: unknown }[] = [];
+	for (const id of readdirSync(dir)) {
+		const path = join(dir, id, "verdict.json");
+		if (!existsSync(path)) continue;
+		let verdict: VerdictRecord | null = null;
+		try {
+			const v = readJson<VerdictRecord>(path);
+			if (v && typeof v === "object" && !Array.isArray(v)) verdict = v;
+		} catch {}
+		out.push({ id, verdict, created_at: verdict?.created_at });
+	}
+	return out.sort(compareRecordTime).map(({ id, verdict }) => ({ id, verdict }));
 }
 
-export function loadRequirements(root: string, file = REQUIREMENTS_FILE): { path: string; file: RequirementsFile } {
+/**
+ * The newest verdict of the design root, or null: the check that started last (see listChecks). Two checks of one
+ * second are ordered by the time of their verdict, not by the random end of their id. It throws when the newest
+ * verdict.json cannot be read: an older check is not given in its place.
+ */
+export function latestVerdict(root: string): VerdictRecord | null {
+	const last = listChecks(root).at(-1);
+	if (!last) return null;
+	if (!last.verdict) throw new Error(`the newest check ${last.id} cannot be read (${relative(root, join(checksDir(root), last.id, "verdict.json"))}). An older check is not given in its place.`);
+	return last.verdict;
+}
+
+/**
+ * Read, hash and parse the requirements file from one read: sha256 is the hash of the bytes that were parsed. A check
+ * records this hash, so a change of the file during the check cannot give the verdict the hash of another file.
+ */
+export function loadRequirements(root: string, file = REQUIREMENTS_FILE): { path: string; file: RequirementsFile; sha256: string } {
 	const path = resolve(root, file);
 	if (!existsSync(path)) throw new Error(`requirements file not found: ${relative(root, path) || path}`);
-	const parsed = readJson<RequirementsFile>(path);
+	const data = readFileSync(path);
+	const parsed = JSON.parse(data.toString("utf8")) as RequirementsFile;
 	const errors = validateRequirements(parsed);
 	if (errors.length) throw new Error(`invalid requirements file ${relative(root, path)}:\n- ${errors.join("\n- ")}`);
-	return { path, file: parsed };
+	return { path, file: parsed, sha256: createHash("sha256").update(data).digest("hex") };
+}
+
+/**
+ * The lines of a check whose requirements file is not the file that the check read, each starting with
+ * `REQUIREMENTS CHANGED:`. An empty list: the file has the hash of the verdict. The rows of such a check use the
+ * limits of its start; it is not a check of the file as it is now. The line is computed from the record and the
+ * file, as the pass rule flags are; no verdict is rewritten.
+ */
+export function requirementsFlags(root: string, verdict: Pick<VerdictRecord, "requirements_file">): string[] {
+	const recorded = verdict.requirements_file;
+	if (!recorded || typeof recorded.path !== "string" || typeof recorded.sha256 !== "string") return [];
+	let now: string;
+	try {
+		const sha256 = sha256File(resolve(root, recorded.path));
+		if (sha256 === recorded.sha256) return [];
+		now = `now sha256:${sha256.slice(0, 12)}`;
+	} catch (e) {
+		now = (e as NodeJS.ErrnoException).code === "ENOENT" ? "now missing" : "it cannot be read now";
+	}
+	return [`REQUIREMENTS CHANGED: ${recorded.path} changed after the start of this check (${now}; the check read sha256:${recorded.sha256.slice(0, 12)}). The rows use the limits of the start. This check does not show that the design meets the file as it is now: run the check again.`];
 }
 
 /** Run the experiments that the selected rows need, a few at a time (opts.parallel), and write the verdict. */
 export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: string; verdict: VerdictRecord }> {
 	const root = resolve(opts.root);
-	const { path, file } = loadRequirements(root, opts.file);
+	const startedAt = new Date().toISOString();
+	// The hash of the bytes that were parsed: the verdict names the file that gave its limits.
+	const { path, file, sha256: requirementsSha256 } = loadRequirements(root, opts.file);
 	// The design file at the start of the check: an answer is consistent only with a check of the final file.
 	const designRel = file.gates?.netlist?.file;
 	const designFile = typeof designRel === "string" && existsSync(join(root, designRel)) ? { path: designRel, sha256: sha256File(join(root, designRel)) } : null;
@@ -1028,7 +1329,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	// The operating-limit gate: one device_limits run per (experiment, condition) pair of the gate.
 	const lg = file.gates?.limits;
 	const isHb = (e: string) => file.experiments[e]?.adapter === "xyce" && file.experiments[e]?.operation === "hb";
-	const gateExperiments = lg ? (lg.experiments ?? [...new Set(file.requirements.map((r) => r.experiment))].filter((e) => (file.experiments[e]?.adapter === "ngspice" && file.experiments[e]?.operation === "simulate") || isHb(e))) : [];
+	const gateExperiments = lg ? (lg.experiments ?? defaultLimitExperiments(file)) : [];
 	// An experiment of the gate runs at the conditions of its rows. An experiment that no selected row cites (for
 	// example a DC bench for the gate only) runs at every condition of the check; before, it gave no gate row at all.
 	// A row without a condition (for example an EM row) adds no condition: the DC point of a corner bench needs one.
@@ -1039,10 +1340,72 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		return own.length ? own : checkConditions.map((condition) => ({ experiment, condition }));
 	});
 
+	// The decisions that the experiments of this check cite are checked before a run starts: a class A decision that
+	// waits for the owner, or a decision that the owner reversed, stops the check. Each run records its decisions.
+	const dgateUsed = file.gates?.device_check && opts.requirements === undefined ? [file.gates.device_check.ngspice_experiment, file.gates.device_check.xyce_experiment] : [];
+	const cited = new Map<string, string[]>();
+	for (const name of new Set([...[...pairs.values(), ...reportedPairs.values(), ...limitPairs].map((p) => p.experiment), ...dgateUsed])) {
+		const refs = file.experiments[name]?.decisions;
+		if (!refs?.length) continue;
+		try {
+			cited.set(name, citeDecisions(root, refs));
+		} catch (e) {
+			throw new Error(`the check did not start: experiment "${name}": ${(e as Error).message.replace(/^the run did not start: /, "")}`);
+		}
+	}
+
+	// A class A decision that waits for the owner can name what this check reads (affects). The requirements file shows
+	// this before a run starts, so the check does not wait for the summary to say it.
+	// - A file: the requirements file, the design file, or an input of a planned run. The check does not start, as for
+	//   a cited decision.
+	// - A requirement or an assumption: the rows that have it do not run, and a run that only such rows read does not
+	//   start. The other rows run.
+	const waiting = listDecisions(root).filter(waitsForOwner);
+	const waits = new Map<string, string>();
+	if (waiting.length) {
+		const planned = [...pairs.values(), ...reportedPairs.values(), ...limitPairs, ...dgateUsed.flatMap((experiment) => (file.gates?.device_check?.conditions ?? []).filter((c) => !opts.conditions || opts.conditions.includes(c)).map((condition) => ({ experiment, condition })))];
+		for (const d of waiting) {
+			let via = plannedFileDependsOn(root, d, [relative(root, path)]);
+			let what = "the requirements file of the check";
+			if (via === null && designFile) [via, what] = [plannedFileDependsOn(root, d, [designFile.path]), "the design file of the check"];
+			for (const p of via === null ? planned : []) {
+				via = plannedFileDependsOn(root, d, [], experimentInputs(file, p.experiment, p.condition));
+				what = `an input of experiment "${p.experiment}"`;
+				if (via !== null) break;
+			}
+			if (via !== null) throw new Error(`the check did not start: ${formatWaiting(d)}. The decision names ${via}: ${what}. Do work that does not depend on it. ${answerHint(d)}`);
+		}
+		for (const r of file.requirements) {
+			for (const c of [...conditionsOf(r), ...reportedOf(r)]) {
+				if (!selected(r, c)) continue;
+				for (const d of waiting) {
+					const via = plannedRowDependsOn(d, { requirement: r.id, assumptions: rowAssumptions(file, r, c) });
+					if (via !== null && !waits.has(key(r.id, c))) waits.set(key(r.id, c), `${formatWaiting(d)}. The decision names ${via}. The row did not run. ${answerHint(d)}`);
+				}
+			}
+		}
+	}
+	// The pairs that a row reads that does not wait. A pair that only waiting rows read does not start.
+	const free = new Set<string>();
+	for (const r of file.requirements) {
+		for (const c of [...conditionsOf(r), ...reportedOf(r)]) if (selected(r, c) && !waits.has(key(r.id, c))) free.add(key(r.experiment, c));
+	}
+	const heldBy = (experiment: string, condition: string | null): string | null => {
+		const pair = key(experiment, condition);
+		if (free.has(pair) || !(pairs.has(pair) || reportedPairs.has(pair))) return null;
+		for (const r of file.requirements) {
+			if (r.experiment !== experiment) continue;
+			for (const c of [...conditionsOf(r), ...reportedOf(r)]) if (c === condition && waits.has(key(r.id, c))) return waits.get(key(r.id, c)) as string;
+		}
+		return null;
+	};
+
 	const id = newExperimentId();
 	const runs = new Map<string, { id: string; result: ResultRecord }>();
-	const limitRuns: { experiment: string; condition: string | null; id: string; result: ResultRecord }[] = [];
-	const list = [...pairs, ...reportedPairs];
+	// One entry per planned run of the operating-limit gate. An entry without a result (the check was cancelled before
+	// the run, or the rows of its experiment wait for the owner) still gives its gate row, as not run.
+	const limitRuns: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null; why?: string }[] = limitPairs.map((p) => ({ ...p, id: null, result: null }));
+	const list = [...pairs, ...reportedPairs].filter(([, p]) => heldBy(p.experiment, p.condition) === null);
 	const done: (VerdictRecord["experiments"][number] | null)[] = list.map(() => null);
 	const jobs = list.map(([pair, { experiment, condition }], i) => async () => {
 		const t = file.experiments[experiment];
@@ -1054,13 +1417,21 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 			environment: t.environment,
 			timeoutS: t.timeout_s,
 			purpose: `check ${id}: ${experiment}${condition === null ? "" : ` at ${condition}`}`,
+			decisions: cited.get(experiment),
 			signal: opts.signal,
 		});
 		runs.set(pair, { id: outcome.id, result: outcome.result });
 		const diagnostics = outcome.result.diagnostics.filter((d) => d.severity !== "info");
 		done[i] = { id: outcome.id, experiment, condition, status: outcome.result.status, diagnostics };
 	});
-	for (const { experiment, condition } of limitPairs) {
+	for (const planned of limitRuns) {
+		const { experiment, condition } = planned;
+		// The gate run of an experiment that does not start does not start: its row says why.
+		const held = heldBy(experiment, condition);
+		if (held !== null) {
+			planned.why = held.replace("The row did not run.", "The run of its experiment did not start.");
+			continue;
+		}
 		jobs.push(async () => {
 			const all = experimentInputs(file, experiment, condition);
 			// An xyce hb experiment: the operation hb_limits runs the same harmonic balance (all its inputs) and checks the
@@ -1081,9 +1452,11 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 				environment: t.environment,
 				timeoutS: t.timeout_s,
 				purpose: `check ${id}: gate limits ${experiment}${condition === null ? "" : ` at ${condition}`}`,
+				decisions: cited.get(experiment),
 				signal: opts.signal,
 			});
-			limitRuns.push({ experiment, condition, id: outcome.id, result: outcome.result });
+			planned.id = outcome.id;
+			planned.result = outcome.result;
 			const diagnostics = outcome.result.diagnostics.filter((d) => d.severity !== "info");
 			done.push({ id: outcome.id, experiment: `gate limits ${experiment}`, condition, status: outcome.result.status, diagnostics });
 		});
@@ -1092,6 +1465,8 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	// leaves the gate out (its rows are then not run).
 	const dgate = file.gates?.device_check;
 	const deviceRuns: { device: string; condition: string; id: string | null; result: ResultRecord | null; why?: string }[] = [];
+	const deviceCited = dgate ? [...new Set([...(cited.get(dgate.ngspice_experiment) ?? []), ...(cited.get(dgate.xyce_experiment) ?? [])])] : [];
+	const deviceDecisions = deviceCited.length ? deviceCited : undefined;
 	for (const condition of dgate?.conditions ?? []) {
 		for (const d of dgate?.devices ?? []) {
 			const run: (typeof deviceRuns)[number] = { device: d.name, condition, id: null, result: null };
@@ -1115,7 +1490,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 					...(ng.temp_c !== undefined ? { temp_c: ng.temp_c, reference_temp_c: dgate!.reference_temp_c ?? 27 } : {}),
 					...(dgate!.tolerance ? { tolerance: dgate!.tolerance } : {}),
 				};
-				const outcome = await runExperiment({ root, adapter: "xyce", operation: "device_crosscheck", inputs, environment: dgate!.environment ?? file.experiments[dgate!.xyce_experiment].environment, purpose: `check ${id}: gate device_check ${d.name} at ${condition}`, signal: opts.signal });
+				const outcome = await runExperiment({ root, adapter: "xyce", operation: "device_crosscheck", inputs, environment: dgate!.environment ?? file.experiments[dgate!.xyce_experiment].environment, purpose: `check ${id}: gate device_check ${d.name} at ${condition}`, decisions: deviceDecisions, signal: opts.signal });
 				run.id = outcome.id;
 				run.result = outcome.result;
 				done.push({ id: outcome.id, experiment: `gate device_check ${d.name}`, condition, status: outcome.result.status, diagnostics: outcome.result.diagnostics.filter((x) => x.severity === "error") });
@@ -1135,9 +1510,11 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	const rows: VerdictRow[] = [];
 	for (const r of file.requirements) {
 		for (const c of conditionsOf(r)) {
-			// A row that is not selected stays not run, also when a selected row shares its experiment.
-			const run = selected(r, c) ? (runs.get(key(r.experiment, c)) ?? null) : null;
-			const row = evaluateRow(r, c, run, selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED, root);
+			// A row that is not selected stays not run, also when a selected row shares its experiment. So does a row that
+			// waits for the owner, also when a row that does not wait shares its experiment.
+			const wait = selected(r, c) ? waits.get(key(r.id, c)) : undefined;
+			const run = selected(r, c) && wait === undefined ? (runs.get(key(r.experiment, c)) ?? null) : null;
+			const row = evaluateRow(r, c, run, wait ?? (selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED), root);
 			const cited = rowAssumptions(file, r, c);
 			rows.push(cited.length ? { ...row, assumptions: cited } : row);
 		}
@@ -1145,18 +1522,21 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	const reported: NonNullable<VerdictRecord["reported"]> = [];
 	for (const r of file.requirements) {
 		for (const c of reportedOf(r)) {
-			const run = selected(r, c) ? (runs.get(key(r.experiment, c)) ?? null) : null;
-			const row = evaluateRow(r, c, run, selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED, root);
+			const wait = selected(r, c) ? waits.get(key(r.id, c)) : undefined;
+			const run = selected(r, c) && wait === undefined ? (runs.get(key(r.experiment, c)) ?? null) : null;
+			const row = evaluateRow(r, c, run, wait ?? (selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED), root);
 			const cited = rowAssumptions(file, r, c);
 			reported.push({ ...(cited.length ? { ...row, assumptions: cited } : row), reported_reason: r.reported!.reason });
 		}
 	}
 	rows.push(...stabilityGateRows(file, rows));
+	rows.push(...cornersGateRows(file, rows, { root, runOf: (experiment, condition) => runs.get(key(experiment, condition)) ?? null }));
 	rows.push(...connectionGateRows(file, root));
 	rows.push(...limitsGateRows(limitRuns, root));
 	rows.push(...netlistGateRows(file, root));
 	rows.push(...deviceCheckGateRows(deviceRuns));
 	rows.push(...fitBandGateRows(file, root, [...new Set([...pairs.values()].map((p) => p.experiment))]));
+	rows.push(...vectorsGateRows(file, root, (experiment) => runs.get(key(experiment, null)) ?? null));
 	const counts: Record<RowStatus, number> = { pass: 0, fail: 0, not_measured: 0, not_run: 0 };
 	for (const row of rows) counts[row.status]++;
 	// A selection is never a pass, also when it happens to include every row.
@@ -1166,9 +1546,10 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		schema: VERDICT_SCHEMA,
 		id,
 		created_at: new Date().toISOString(),
+		started_at: startedAt,
 		status: counts.fail > 0 ? "fail" : counts.pass === rows.length && !partial ? "pass" : "incomplete",
 		counts,
-		requirements_file: { path: relative(root, path), sha256: sha256File(path) },
+		requirements_file: { path: relative(root, path), sha256: requirementsSha256 },
 		selection: { requirements: opts.requirements ?? null, conditions: opts.conditions ?? null },
 		design: gitState(root),
 		design_file: designFile,

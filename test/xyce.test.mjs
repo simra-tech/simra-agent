@@ -42,6 +42,22 @@ vin in 0 dc 0 ac 1
 .measure ac f3db when vdb(out)=-3.0103
 `;
 
+// v(x) is 1 V: it never reaches 2 V, so the crossing fails. vend is the control.
+const NEVER = `* a crossing that does not occur
+v1 x 0 1
+r1 x 0 1k
+.tran 0.1u 1u
+.measure tran when2 when v(x)=2
+.measure tran vend find v(x) at=0.5u
+`;
+
+// The tone is on node in. Node out has no path to it: Xyce gives exactly 0 V, which is 0 W and no number in dBm.
+const QUIET = `* a 1 GHz tone on node in; node out has no path to it
+vin in 0 sin(0 0.2 1e9)
+rs in 0 50
+rout out 0 50
+`;
+
 const LIN = `* series 50 ohm between two 50 ohm ports: S21 = S12 = 2/3, S11 = S22 = 1/3 at every frequency
 p1 a 0 port=1 z0=50
 p2 b 0 port=2 z0=50
@@ -93,6 +109,29 @@ for (const [env, { config, skip }] of Object.entries(environments)) {
 		assert.ok(Math.abs(result.measurements.f3db.value / expected - 1) < 1e-3, `f3db ${result.measurements.f3db.value}, expected ${expected}`);
 		assert.equal(result.measurements.absent.status, "missing");
 		assert.match(String(result.tool.version), /^7\./);
+	});
+
+	test(`xyce simulate: a failed measure is failed, also when measfail=0 writes a number (${env})`, { skip, timeout: 120_000 }, async (t) => {
+		const root = setup(t, { "never.cir": NEVER, "never0.cir": `${NEVER}.options measure measfail=0\n` });
+		for (const deck of ["never.cir", "never0.cir"]) {
+			const { result } = await runExperiment({ root, adapter: "xyce", operation: "simulate", environment: env,
+				inputs: { deck, measurements: { when2: "s", vend: "V" } } });
+			assert.equal(result.status, "completed", why(result));
+			assert.deepEqual([result.measurements.when2.status, result.measurements.when2.value], ["failed", null], deck);
+			assert.deepEqual([result.measurements.vend.status, result.measurements.vend.value], ["measured", 1], deck);
+		}
+	});
+
+	test(`xyce simulate: with 12 steps the measurement is the value of step 11, not of step 9 (${env})`, { skip, timeout: 120_000 }, async (t) => {
+		// 1 V into 1 kohm with tc1 = 0.01, from 27 C to 38 C: the current of the last step is -1 mA / 1.11.
+		const root = setup(t, { "steps.cir": "* 12 temperatures\nv1 x 0 1\nr1 x 0 1k tc1=0.01\n.step temp 27 38 1\n.tran 0.1u 1u\n.measure tran amps find i(v1) at=0.5u\n" });
+		const { result } = await runExperiment({ root, adapter: "xyce", operation: "simulate", environment: env,
+			inputs: { deck: "steps.cir", measurements: { amps: "A" } } });
+		assert.equal(result.status, "completed", why(result));
+		const m = result.measurements.amps;
+		assert.ok(Math.abs(m.value / (-1e-3 / 1.11) - 1) < 1e-6, `amps ${m.value}`);
+		assert.deepEqual(m.at, { TEMP: 38 });
+		assert.match(m.source, /top\.cir\.mt11:1$/);
 	});
 
 	test(`xyce simulate refuses .temp and YLIN in AC (${env})`, { skip, timeout: 120_000 }, async (t) => {
@@ -170,6 +209,21 @@ for (const [env, { config, skip }] of Object.entries(environments)) {
 		assert.deepEqual(data.columns, ["p_out_h1_dbm", "p_out_h2_dbm", "p_out_h3_dbm", "gain_out_db"]);
 		const reduced = reduceSweep(data.rows.map((r) => ({ x: r.pin_dbm, y: r.gain_out_db })), { kind: "compression", db: 1 });
 		assert.ok(Math.abs(reduced.value - m.p1db_in_out_dbm.value) < 1e-9, `${reduced.value} vs ${m.p1db_in_out_dbm.value}`);
+	});
+
+	test(`xyce hb: a port with 0 W is missing with a reason, and the response is strict JSON (${env})`, { skip, timeout: 120_000 }, async (t) => {
+		const root = setup(t, { "quiet.cir": QUIET });
+		const { result, id } = await runExperiment({ root, adapter: "xyce", operation: "hb", environment: env, inputs: {
+			deck: "quiet.cir", tones: [1e9], harmonics: 3, ports: { in: { node: "in", r_ohm: 50 }, out: { node: "out", r_ohm: 50 } } } });
+		assert.equal(result.status, "completed", why(result));
+		const m = result.measurements;
+		assert.deepEqual([m.p_out_h1_dbm.value, m.p_out_h1_dbm.unit, m.p_out_h1_dbm.status], [null, "dBm", "missing"]);
+		assert.match(m.p_out_h1_dbm.reason, /0 W/);
+		// JSON.parse refuses -Infinity: the files of the experiment must parse.
+		for (const file of ["response.json", "work/hb.json"]) JSON.parse(readFileSync(join(root, "simra/experiments", id, file), "utf8"));
+		// Control: 0.2 V of amplitude on 50 ohm is 0.4 mW.
+		assert.equal(m.p_in_h1_dbm.status, "measured");
+		assert.ok(Math.abs(m.p_in_h1_dbm.value - 10 * Math.log10(0.4)) < 1e-6, `P(in) ${m.p_in_h1_dbm.value}`);
 	});
 
 	test(`xyce hb: a point without a result in the wall time is a timeout, never a value (${env})`, { skip, timeout: 120_000 }, async (t) => {

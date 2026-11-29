@@ -22,9 +22,14 @@ Behaviour of Xyce 7.10 that the adapter guards against (each one gives a wrong n
   - The YLIN device (Touchstone data in Xyce) is an open circuit in .ac, .tran, .lin and .op. The adapter refuses a
     deck with YLIN in simulate; YLIN is accepted in hb.
   - At a global temperature of -40 C or 125 C the HB of a PDK HBT circuit often fails (DC point or HB Newton) where it
-    converges at 27 C. Input temperature_method "dtemp_tf" (hb, hb_limits) runs at a global 27 C with dtemp = T - 27
-    on every npn13G2 instance and vbic_tf of the HBT corner section scaled by ((T + 273) / 300)^0.7 (registry entry
-    xyce-sg13g2-hbt-dtemp: the card computes tf from the global temperature only).
+    converges at 27 C. Input temperature_method "dtemp_tf" (hb, hb_limits) runs at a global 27 C with vbic_tf of the
+    HBT corner section scaled by ((T + 273) / 300)^0.7 and dtemp = T - 27 on every instance of a cell whose card takes
+    tf from vbic_tf (registry entry xyce-sg13g2-hbt-dtemp: the card computes tf from the global temperature only).
+    The cells come from the section. A run in which no instance gets the shift is refused: it would be a 27 C run
+    with the transit time of T.
+  - With ".options measure measfail=0" or default_val, the measure file has a number for a failed measure (0 s for a
+    crossing that does not occur). The log says FAILED. The adapter takes FAILED from the log: the measurement is
+    failed with the value null.
   - A harmonic-balance point that does not converge can be left out of a stepped output with no error. The adapter
     runs one process per point and compares the requested points with the results.
 The adapter holds no PDK facts: model libraries come from the caller (input libs).
@@ -56,6 +61,9 @@ BLOCK_START = re.compile(r"^(Netlist (?:error|warning)|Device model|Device insta
 BLOCK = re.compile(r"^Netlist (error|warning)(?: in file\s+(\S+)\s+at or near\s+line\s+(\d+))?:?\s*(.*)$", re.IGNORECASE)
 DEVICE_COUNT = re.compile(r"^\s+(\w+)\s+level\s+(\S+)\s+\((.*)\)\s+(\d+)\s*$")
 MEASURE_LINE = re.compile(r"^\s*(\S+)\s*=\s*(\S+)")
+MEASURE_FILE = re.compile(r"\.m([a-z])(\d+)$")
+MEASURE_BLOCK = re.compile(r"^\s*\*+\s*Measure Functions\s*\*+\s*$")
+MEASURE_FAILED = re.compile(r"^(\S+)\s*=\s*FAILED\b")
 MPI_START_FAILURE = re.compile(r"orte_init|opal_init|PMIx|ORTE_ERROR|It looks like MPI_INIT failed", re.IGNORECASE)
 
 # Model findings in the Xyce log: (class, regex). The classes "model_missing" and "parameter_unrecognized" are gaps
@@ -140,8 +148,44 @@ def design_lines(closure):
     return out
 
 
-def failure(tool, message, measurements=None):
-    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": None, "outputs": [],
+JSON_TYPES = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,), "list": (list,), "object": (dict,)}
+JSON_NAMES = {str: "a string", int: "a number", float: "a number", bool: "a boolean", list: "a list", dict: "an object"}
+
+
+def input_error(inputs, types):
+    """The message for the first input of the wrong JSON type, or None. types: {input name: "string" | "number" |
+    "integer" | "boolean" | "list" | "object", or a tuple of these}. An input that is null or not in the table is
+    not checked here. A request with such an input gets a failed response that names the input; it is the caller's
+    error, not a fault of the adapter."""
+    if not isinstance(inputs, dict):
+        return "the request field 'inputs' must be an object, not {}".format(JSON_NAMES.get(type(inputs), "null"))
+    for name in sorted(types):
+        value = inputs.get(name)
+        if value is None:
+            continue
+        kinds = (types[name],) if isinstance(types[name], str) else types[name]
+        ok = any(isinstance(value, JSON_TYPES[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
+        if ok and isinstance(value, float) and not math.isfinite(value):
+            ok = False
+        if not ok:
+            return "input '{}' must be {}, not {}".format(name, " or ".join(JSON_NAMES[JSON_TYPES[k][0]] if k != "integer" else "an integer" for k in kinds),
+                                                         JSON_NAMES.get(type(value), "this value"))
+    return None
+
+
+# The JSON types of the inputs of simulate, parse, hb and hb_limits (and the inputs of the same name of the device
+# operations). The operations check the values.
+INPUT_TYPES = {"deck": "string", "libs": "list", "params": "object", "temp_c": "number", "measurements": "object",
+               "timeout_s": "number", "tones": "list", "harmonics": ("integer", "list"), "ports": "object",
+               "products": "object", "dc_currents": "list", "sweep": "object", "wall_s_per_point": "number",
+               "startup_periods": "integer", "parallel": "integer", "temperature_method": "string",
+               "technology": "string", "extra_limits": "list"}
+
+
+def failure(tool, message, measurements=None, input_files=None):
+    """A failed response before or without a tool run. main() adds the measurements that the request names, each
+    failed (see requested_measurements)."""
+    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": input_files, "outputs": [],
             "measurements": measurements or {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
 
 
@@ -168,6 +212,8 @@ def deck_and_libs(root, inputs):
         return None, None, "deck not found: {}".format(deck)
     libs = []
     for lib in inputs.get("libs") or []:
+        if not (isinstance(lib, dict) and isinstance(lib.get("path"), str) and isinstance(lib.get("section"), (str, type(None)))):
+            return None, None, "input 'libs' must be a list of {\"path\": file, \"section\": name}"
         path = os.path.expandvars(lib.get("path", ""))
         if not os.path.isabs(path):
             path = os.path.join(root, path)
@@ -175,6 +221,20 @@ def deck_and_libs(root, inputs):
             return None, None, "library not found: {} (expanded: {})".format(lib.get("path"), path)
         libs.append((path, lib.get("section")))
     return deck_path, libs, None
+
+
+def found_inputs(root, inputs):
+    """The input_files of a run that stops because the deck or a library is not there: the named files that exist,
+    with their hashes, and complete false. The file that is not there has no hash; the error diagnostic names it."""
+    closure = Closure(root)
+    named = [(inputs.get("deck"), "deck")]
+    named += [(os.path.expandvars(lib.get("path", "")), "model") for lib in inputs.get("libs") or [] if isinstance(lib, dict)]
+    for path, role in named:
+        if isinstance(path, str) and path:
+            path = path if os.path.isabs(path) else os.path.join(root, path)
+            if os.path.isfile(path):
+                closure.add(path, role)
+    return {"files": closure.files, "complete": False}
 
 
 def setting_lines(inputs, extra_params=None):
@@ -337,7 +397,7 @@ def prepare(request, operation, extra_params=None):
     tool = {"name": "Xyce", "version": xyce_version()}
     deck_path, libs, error = deck_and_libs(root, inputs)
     if error:
-        return None, failure(tool, error)
+        return None, failure(tool, error, input_files=found_inputs(root, inputs) if "not found" in error else None)
     settings, error = setting_lines(inputs, extra_params)
     if error:
         return None, failure(tool, error)
@@ -378,7 +438,8 @@ def parse(request):
     with open(log_path, errors="replace") as fh:
         lines = fh.read().splitlines()
     if state == "not started":
-        return failure(ctx["tool"], "could not start Xyce (is it on the PATH?)")
+        return respond(ctx, "failed", [], {}, ctx["diagnostics"] + [
+            {"severity": "error", "source": "adapter", "message": "could not start Xyce (is it on the PATH?)"}], commands)
     found = findings(log_blocks(lines), root, work_dir)
     devices = device_counts(lines)
     gaps = [f for f in found if f["class"] in GAPS]
@@ -394,7 +455,7 @@ def parse(request):
                     "netlist_errors": m(sum(1 for f in found if f["severity"] == "error")),
                     "devices": m(sum(d["count"] for d in devices)) if devices else {"value": None, "unit": None, "status": "missing"}}
     with open(os.path.join(work_dir, "parse.json"), "w") as fh:
-        json.dump({"exit_code": code, "devices": devices, "findings": found, "gap_devices": gap_devices}, fh, indent=2)
+        json.dump({"exit_code": code, "devices": devices, "findings": found, "gap_devices": gap_devices}, fh, indent=2, allow_nan=False)
         fh.write("\n")
     report = ["devices: " + (", ".join("{} level {} ({}) x{}".format(d["letter"], d["level"], d["model"], d["count"]) for d in devices) or
                              "no device count (the netlist did not reach the topology step)")]
@@ -403,12 +464,37 @@ def parse(request):
 
 
 # ------------------------------------------------------------------------------------------------------- simulate
-def measure_files(work_dir, stem):
-    """{NAME: [(value or None, source)]} from the .measure files of Xyce (<stem>.ma0, .mt0, .md0 ...)."""
-    out = {}
-    for name in sorted(os.listdir(work_dir)):
-        if not re.match(re.escape(stem) + r"\.m[a-z]\d+$", name):
+def log_failed_measures(lines):
+    """One set per "Measure Functions" block of a Xyce log, in log order: the names (upper case) of the measures that
+    Xyce reports as FAILED in the block. Xyce prints one block per step. The log is the reference for a failed
+    measure: with ".options measure measfail=0" (or default_val) the measure file has a number for it."""
+    blocks = []
+    for line in lines:
+        if MEASURE_BLOCK.match(line):
+            blocks.append(set())
             continue
+        m = MEASURE_FAILED.match(line)
+        if m and blocks:
+            blocks[-1].add(m.group(1).upper())
+    return blocks
+
+
+def measure_files(work_dir, stem, failed_in_log=None):
+    """{NAME: [(value or None, source, reason or None, step)]} from the .measure files of Xyce (<stem>.ma0, .mt0,
+    .ms0 ...), in step order. The step is the number at the end of the file name, read as a number: mt9 comes before
+    mt10. failed_in_log (from log_failed_measures): a measure that the log reports as FAILED has no value, whatever the
+    file says; the reason says so. A block belongs to a file when the log has as many blocks as the analysis has
+    files (one per step). Else the blocks cannot be matched, and a FAILED in any block fails every value of the name."""
+    out = {}
+    def key(name):
+        m = MEASURE_FILE.match(name[len(stem):])
+        return m.group(1), int(m.group(2))
+    names = sorted((n for n in os.listdir(work_dir) if n.startswith(stem) and MEASURE_FILE.match(n[len(stem):])), key=key)
+    blocks = failed_in_log or []
+    for name in names:
+        same = [n for n in names if n[len(stem):][:3] == name[len(stem):][:3]]
+        step = key(name)[1]
+        failed = blocks[step] if len(blocks) == len(same) and step < len(blocks) else set().union(*blocks)
         with open(os.path.join(work_dir, name), errors="replace") as fh:
             for k, line in enumerate(fh.read().splitlines(), 1):
                 m = MEASURE_LINE.match(line)
@@ -418,7 +504,33 @@ def measure_files(work_dir, stem):
                     value = float(m.group(2))
                 except ValueError:
                     value = None
-                out.setdefault(m.group(1).upper(), []).append((value, "work/{}:{}".format(name, k)))
+                reason = None
+                if value is not None and not math.isfinite(value):
+                    value, reason = None, "the measure file gives {}: not a finite number".format(m.group(2))
+                if value is not None and m.group(1).upper() in failed:
+                    value, reason = None, (
+                        "Xyce reports {} = FAILED in its log; the number {} of the measure file is not a result (with "
+                        "'.options measure measfail=0' or default_val Xyce writes a number for a failed measure)").format(
+                            m.group(1), m.group(2))
+                out.setdefault(m.group(1).upper(), []).append((value, "work/{}:{}".format(name, k), reason, step))
+    return out
+
+
+def step_values(work_dir, stem):
+    """{step: {parameter: value}} from the step table of Xyce (<stem>.res), or {} when there is none."""
+    out = {}
+    try:
+        with open(os.path.join(work_dir, stem + ".res"), errors="replace") as fh:
+            rows = [line.split() for line in fh.read().splitlines()]
+    except OSError:
+        return out
+    if not rows or not rows[0] or rows[0][0].upper() != "STEP":
+        return out
+    for row in rows[1:]:
+        try:
+            out[int(row[0])] = {name: float(v) for name, v in zip(rows[0][1:], row[1:])}
+        except (ValueError, IndexError):
+            break
     return out
 
 
@@ -430,8 +542,7 @@ def simulate(request):
     diagnostics = list(ctx["diagnostics"])
     wanted = inputs.get("measurements") or {}
     if any(d["severity"] == "error" for d in diagnostics):
-        measurements = {n: {"value": None, "unit": u, "status": "failed"} for n, u in wanted.items()}
-        return respond(ctx, "failed", [], measurements, diagnostics, [])
+        return respond(ctx, "failed", [], {}, diagnostics, [])
     top = os.path.join(work_dir, "top.cir")
     write_top(top, "simra xyce adapter: top level for experiment {}".format(request.get("experiment")), ctx["settings"],
               ctx["libs"], os.path.realpath(ctx["deck"]))
@@ -441,7 +552,8 @@ def simulate(request):
     argv = ["Xyce", "-redefined_params", "usefirst", "top.cir"]
     code, state, commands = run_xyce(argv, work_dir, log_path, timeout_s=inputs.get("timeout_s"))
     if state == "not started":
-        return failure(ctx["tool"], "could not start Xyce (is it on the PATH?)")
+        return respond(ctx, "failed", [], {}, diagnostics + [
+            {"severity": "error", "source": "adapter", "message": "could not start Xyce (is it on the PATH?)"}], commands)
     with open(log_path, errors="replace") as fh:
         lines = fh.read().splitlines()
     found = findings(log_blocks(lines), root, work_dir)
@@ -449,7 +561,8 @@ def simulate(request):
     if code != 0:
         diagnostics.insert(0, {"severity": "error", "source": "adapter", "message": "Xyce exited with code {}{}".format(
             code, " (timeout)" if state == "timeout" else "")})
-    values = measure_files(work_dir, "top.cir")
+    values = measure_files(work_dir, "top.cir", log_failed_measures(lines))
+    steps = step_values(work_dir, "top.cir")
     names = list(wanted) if wanted else sorted(values)
     measurements = {}
     for name in names:
@@ -458,16 +571,23 @@ def simulate(request):
         if not got:
             measurements[name] = {"value": None, "unit": unit, "status": "missing"}
             continue
-        value, source = got[-1]
-        if len(got) > 1:
-            diagnostics.append({"severity": "warning", "source": source, "message": "{} appears {} times (steps); the last value is used".format(name, len(got))})
+        value, source, reason, step = got[-1]
         measurements[name] = {"value": value, "unit": unit, "status": "measured" if value is not None else "failed", "source": source}
+        if len(got) > 1:
+            at = steps.get(step) or {"step": step}
+            diagnostics.append({"severity": "warning", "source": source, "message": (
+                "{} appears {} times (steps); the value of the last step is used (step {}{})").format(
+                    name, len(got), step, "" if "step" in at else ": " + ", ".join("{}={:g}".format(k, v) for k, v in at.items()))})
+            measurements[name]["at"] = at
+        if reason:
+            measurements[name]["reason"] = reason
+            diagnostics.append({"severity": "warning", "source": source, "message": "{}: {}".format(name, reason)})
     status = "completed" if code == 0 else "failed"
     return respond(ctx, status, outputs_of(work_dir, root), measurements, diagnostics, commands)
 
 
 # ------------------------------------------------------------------------------------------------------------- hb
-HBT_INSTANCE = re.compile(r"^\s*x\S*\s.*\snpn13g2(\s|$)", re.IGNORECASE)
+TF_LAW = "vbic_tf*((temper+273)/300)**0.7"
 
 
 def tf_factor(temp_c):
@@ -496,6 +616,55 @@ def hbt_section_tf(lib, section, temp_c, out_path):
     with open(out_path, "w") as fh:
         fh.write("* {} section {}: vbic_tf x {:.6f} for {:g} C at a global 27 C (simra xyce adapter, dtemp_tf)\n{}".format(lib, section, k, temp_c, body))
     return None
+
+
+def tf_cells(path, depth=0):
+    """{cell (lower case): True or False}: the subcircuits of a library file and its includes (4 levels) whose text
+    uses vbic_tf, the parameter that dtemp_tf scales. True when the card has the temperature law of the method
+    (tf = ... vbic_tf*((temper+273)/300)**0.7): the factor of tf_factor is then exact for it."""
+    cells, current, body = {}, None, []
+    try:
+        with open(os.path.expandvars(path), errors="replace") as fh:
+            text = fh.read().splitlines()
+    except OSError:
+        return cells
+    for line in text:
+        low = line.strip().lower()
+        if low.startswith(".subckt"):
+            words = low.split()
+            current, body = (words[1] if len(words) > 1 else None), []
+        elif low.startswith(".ends"):
+            joined = re.sub(r"\s+", "", "".join(body))
+            if current and "vbic_tf" in joined:
+                cells[current] = TF_LAW in joined
+            current = None
+        elif current:
+            body.append(low)
+        else:
+            m = INCLUDE_LINE.match(line)
+            words = split_args(m.group(2)) if m else []
+            if words and depth < 4:
+                name = os.path.expandvars(words[0])
+                cells.update(tf_cells(name if os.path.isabs(name) else os.path.join(os.path.dirname(path), name), depth + 1))
+    return cells
+
+
+def subckt_instances(lines):
+    """[(index of the last line, cell (lower case), text)] of the X instances; an instance can continue on "+" lines."""
+    out, k = [], 0
+    while k < len(lines):
+        if not re.match(r"^\s*x", lines[k], re.I):
+            k += 1
+            continue
+        last = k
+        while last + 1 < len(lines) and lines[last + 1].lstrip().startswith("+"):
+            last += 1
+        text = " ".join([lines[k]] + [l.lstrip()[1:] for l in lines[k + 1:last + 1]])
+        words = [w for w in text.split(";")[0].split() if "=" not in w]
+        if len(words) >= 2:
+            out.append((last, words[-1].lower(), text))
+        k = last + 1
+    return out
 
 
 def inline_includes(lines, depth=0):
@@ -533,17 +702,39 @@ def apply_dtemp_tf(inputs, libs, circuit, work_dir):
             new_libs.append((lib, section))
     if not scaled:
         return None, None, None, None, "temperature_method dtemp_tf needs the HBT corner library (cornerHBT.lib with a section) in libs"
+    # The scaled vbic_tf acts on every card of the section that uses it, so every instance of such a cell gets dtemp.
+    cells = {}
+    for path, section in new_libs:
+        if section is None:
+            cells.update(tf_cells(path))
     flat = inline_includes(circuit)
-    n = 0
-    for i, line in enumerate(flat):
-        if HBT_INSTANCE.match(line):
-            if re.search(r"\sdtemp\s*=", line, re.I):
-                return None, None, None, None, "temperature_method dtemp_tf: the instance '{}' already sets dtemp".format(line.split()[0])
-            flat[i] = line.rstrip() + " dtemp={:g}".format(dt)
-            n += 1
+    local = {l.split()[1].lower() for l in flat if re.match(r"^\s*\.subckt\s+\S", l, re.I)}
+    shifted, others = {}, {}
+    for last, cell, text in subckt_instances(flat):
+        if cell not in cells:
+            if cell not in local:
+                others[cell] = others.get(cell, 0) + 1
+            continue
+        if not cells[cell]:
+            return None, None, None, None, ("temperature_method dtemp_tf: the card of the cell {} uses vbic_tf but does not scale tf by "
+                                            "((temper+273)/300)**0.7, so the factor of the method is not valid for the instance '{}'").format(
+                                                cell, text.split()[0])
+        if re.search(r"\sdtemp\s*=", text, re.I):
+            return None, None, None, None, "temperature_method dtemp_tf: the instance '{}' already sets dtemp".format(text.split()[0])
+        code, semicolon, comment = flat[last].partition(";")
+        flat[last] = code.rstrip() + " dtemp={:g}".format(dt) + (" ;" + comment if semicolon else "")
+        shifted[cell] = shifted.get(cell, 0) + 1
+    if not shifted:
+        return None, None, None, None, (
+            "temperature_method dtemp_tf applies to no device: the deck and its includes have no instance of a cell that takes tf "
+            "from vbic_tf in the HBT corner section ({}). The run would be at 27 C with the transit time of {:g} C. Use "
+            "temperature_method global, or check the cell names").format(", ".join(sorted(cells)) or "the section has no such cell", float(temp_c))
     inputs = dict(inputs, temp_c=27)
-    msg = ("temperature method dtemp_tf: global 27 C, dtemp={:g} on {} npn13G2 instances, vbic_tf x {:.4f} in {} HBT "
-           "corner section(s) (registry xyce-sg13g2-hbt-dtemp)").format(dt, n, tf_factor(float(temp_c)), scaled)
+    count = lambda d: ", ".join("{}: {}".format(c, d[c]) for c in sorted(d))  # noqa: E731
+    msg = ("temperature method dtemp_tf: global 27 C, dtemp={:g} on {} HBT instances ({}), vbic_tf x {:.4f} in {} HBT "
+           "corner section(s) (registry xyce-sg13g2-hbt-dtemp)").format(dt, sum(shifted.values()), count(shifted), tf_factor(float(temp_c)), scaled)
+    if others:
+        msg += ". Instances of other library cells stay at 27 C: " + ", ".join("{} ({})".format(c, others[c]) for c in sorted(others))
     return inputs, new_libs, flat, msg, None
 
 
@@ -594,12 +785,17 @@ def at_frequency(rows, freq, tol):
     return None
 
 
+NO_POWER = "the power is 0 W: it has no value in dBm"
+
+
 def dbm(p_w):
-    return 10 * math.log10(p_w / 1e-3) if p_w > 0 else -math.inf
+    """The power in dBm, or None for 0 W: minus infinity is not a JSON number, and a response must be strict JSON."""
+    return 10 * math.log10(p_w / 1e-3) if p_w > 0 else None
 
 
 def hb_point(rows, ports, products, dc_currents, tones):
-    """{"p": {port: {product: dBm}}, "i": {source: A}} of one point, or (None, reason) when a product is missing.
+    """{"p": {port: {product: dBm or None for 0 W}}, "i": {source: A}} of one point, or (None, reason) when a product
+    is missing.
     hb_fd is two-sided: the amplitude at f > 0 is 2 |X(f)|, so P = (2 |X|)^2 / (2 R) = 2 |X|^2 / R."""
     tol = 1e-6 * max(tones)
     out = {"p": {}, "i": {}}
@@ -633,6 +829,8 @@ def p1db(points, port):
         if not pt["ok"]:
             return None, None, "sweep point {:g} dBm did not converge before 1 dB compression was reached".format(pt["pin"])
         g = pt["gain"][port]
+        if g is None:
+            return None, None, "sweep point {:g} dBm has no gain ({})".format(pt["pin"], NO_POWER)
         if g <= g0 - 1.0:
             if k == 0:
                 return None, None, "no point before compression"
@@ -689,6 +887,54 @@ def hb_inputs(inputs):
             "sweep": sweep, "wall": float(wall), "startup": startup, "parallel": parallel}, None
 
 
+def hb_names(spec):
+    """[(name, unit)]: the measurements of an hb run with the checked inputs spec, in the order of the response."""
+    sweep = spec["sweep"]
+    gain = bool(sweep and sweep.get("available_power_dbm"))
+    both = (lambda name, unit: [(name + ".min", unit), (name + ".max", unit)]) if sweep else (lambda name, unit: [(name, unit)])
+    names = []
+    for port, _ in spec["ports"]:
+        for prod in spec["products"]:
+            names += both("p_{}_{}_dbm".format(port, prod), "dBm")
+    for src in spec["dc"]:
+        names += both("i_{}_a".format(src), "A")
+    if gain:
+        for port, _ in spec["ports"]:
+            names += both("gain_{}_db".format(port), "dB")
+            names += [("gain_ss_{}_db".format(port), "dB"), ("p1db_in_{}_dbm".format(port), "dBm"), ("p1db_out_{}_dbm".format(port), "dBm")]
+    return names + [("points_converged", None), ("points_total", None)]
+
+
+PARSE_NAMES = ("model_gaps", "fidelity_warnings", "ignored_lines", "netlist_errors", "devices")
+
+
+def requested_measurements(operation, inputs):
+    """[(name, unit)]: the measurements that the request fixes by name. A run that fails before the tool gives them
+    reports each one as failed with the reason; none is left out. simulate: the input 'measurements'. hb and
+    hb_limits: the powers, currents, gain and compression of the ports, products and sweep. parse: its counts.
+    [] when the inputs do not fix the names (no map of measurements, or hb inputs that are not valid)."""
+    if operation == "simulate":
+        wanted = inputs.get("measurements")
+        return [(n, u if isinstance(u, str) else None) for n, u in wanted.items()] if isinstance(wanted, dict) else []
+    if operation == "parse":
+        return [(n, None) for n in PARSE_NAMES]
+    if operation in ("hb", "hb_limits"):
+        spec, error = hb_inputs({k: v for k, v in inputs.items() if k not in ("technology", "extra_limits")})
+        return [] if error else hb_names(spec)
+    return []
+
+
+def add_requested(response, operation, inputs):
+    """A failed response without measurements gets the requested ones: value null, the unit, failed, the reason."""
+    if response.get("status") != "failed" or response.get("measurements"):
+        return response
+    errors = [d["message"] for d in response.get("diagnostics") or [] if d.get("severity") == "error"]
+    reason = "not run: " + (errors[0] if errors else "the run failed before the tool gave a value")
+    response["measurements"] = {n: {"value": None, "unit": u, "status": "failed", "reason": reason}
+                                for n, u in requested_measurements(operation, inputs)}
+    return response
+
+
 def hb(request, extra_prints=None):
     """Harmonic balance. extra_prints (for hb_limits): more quantities in the hb_fd output, after the ports and the DC
     currents (the CSV columns of hb_point stay in place); each converged point gets "fd_csv", the path of its file."""
@@ -702,17 +948,11 @@ def hb(request, extra_prints=None):
         return response
     work_dir, root = request["work_dir"], ctx["root"]
     diagnostics = list(ctx["diagnostics"])
-    names = []
-    for port, _ in spec["ports"]:
-        names += [("p_{}_{}_dbm".format(port, prod), "dBm") for prod in spec["products"]]
-    names += [("i_{}_a".format(src), "A") for src in spec["dc"]]
     sweep = spec["sweep"]
     gain = bool(sweep and sweep.get("available_power_dbm"))
     first = list(spec["products"])[0]
-    if gain:
-        names += [("gain_{}_db".format(port), "dB") for port, _ in spec["ports"]]
     if any(d["severity"] == "error" for d in diagnostics):
-        return respond(ctx, "failed", [], {n: {"value": None, "unit": u, "status": "failed"} for n, u in names}, diagnostics, [])
+        return respond(ctx, "failed", [], {}, diagnostics, [])
 
     circuit, removed = circuit_lines(ctx["deck"])
     if removed:
@@ -769,7 +1009,8 @@ def hb(request, extra_prints=None):
                 if extra_prints:
                     point["fd_csv"] = os.path.basename(csv)
                 if gain:
-                    point["gain"] = {port: point["p"][port][first] - value for port, _ in spec["ports"]}
+                    point["gain"] = {port: None if point["p"][port][first] is None else point["p"][port][first] - value
+                                     for port, _ in spec["ports"]}
         return point
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=spec["parallel"]) as pool:
@@ -780,7 +1021,7 @@ def hb(request, extra_prints=None):
             diagnostics.append({"severity": "error", "source": "adapter", "message": "point {}{}: {}: {}".format(
                 p["index"], "" if not sweep else " ({} = {:g})".format(sweep["param"], p["value"]), p["status"], p["reason"])})
     ok = [p for p in points if p["status"] == "converged"]
-    if ok and all(v < -200 for p in ok for port in p["p"].values() for v in port.values()):
+    if ok and all(v is None or v < -200 for p in ok for port in p["p"].values() for v in port.values()):
         diagnostics.append({"severity": "warning", "source": "adapter", "message": (
             "no signal above -200 dBm at any port and product: a circuit without a source at the tone (for example an "
             "oscillator) converges to its DC state in Xyce HB with no error; Xyce has no autonomous HB")})
@@ -788,13 +1029,17 @@ def hb(request, extra_prints=None):
     measurements = {}
 
     def put(name, unit, getter):
-        """A scalar (no sweep) or <name>.min and <name>.max (sweep). Any point that did not converge makes them failed."""
+        """A scalar (no sweep) or <name>.min and <name>.max (sweep). Any point that did not converge makes them failed.
+        A converged point with 0 W has no value in dBm or dB: the measurement is missing, with the reason."""
         vals = [(p, getter(p)) for p in points]
         bad = [p for p in points if p["status"] != "converged"]
+        zero = [p for p, v in vals if p["status"] == "converged" and v is None]
         if not sweep:
             p, v = vals[0]
             measurements[name] = {"value": v if not bad else None, "unit": unit, "status": "measured" if not bad else "failed",
                                   "source": "work/hb.json"}
+            if zero:
+                measurements[name].update(status="missing", reason=NO_POWER)
             return
         for side, pick in (("min", min), ("max", max)):
             key = "{}.{}".format(name, side)
@@ -802,6 +1047,11 @@ def hb(request, extra_prints=None):
                 measurements[key] = {"value": None, "unit": unit, "status": "failed", "source": "work/hb.json", "at": None,
                                      "reason": "{} of {} sweep points did not converge (first: {} = {:g})".format(
                                          len(bad), len(points), sweep["param"], bad[0]["value"])}
+                continue
+            if zero:
+                measurements[key] = {"value": None, "unit": unit, "status": "missing", "source": "work/hb.json", "at": None,
+                                     "reason": "{} of {} sweep points have no value (first: {} = {:g}): {}".format(
+                                         len(zero), len(points), sweep["param"], zero[0]["value"], NO_POWER)}
                 continue
             p, v = pick(vals, key=lambda pv: pv[1])
             measurements[key] = {"value": v, "unit": unit, "status": "measured", "source": "work/hb.json", "at": {sweep["param"]: p["value"]}}
@@ -816,8 +1066,9 @@ def hb(request, extra_prints=None):
             put("gain_{}_db".format(port), "dB", lambda p, port=port: p["gain"][port] if p["status"] == "converged" else None)
             p0 = points[0]
             measurements["gain_ss_{}_db".format(port)] = (
-                {"value": p0["gain"][port], "unit": "dB", "status": "measured", "source": "work/hb.json", "at": {sweep["param"]: p0["value"]}}
-                if p0["status"] == "converged" else {"value": None, "unit": "dB", "status": "failed"})
+                {"value": None, "unit": "dB", "status": "failed"} if p0["status"] != "converged" else
+                {"value": None, "unit": "dB", "status": "missing", "source": "work/hb.json", "reason": NO_POWER} if p0["gain"][port] is None else
+                {"value": p0["gain"][port], "unit": "dB", "status": "measured", "source": "work/hb.json", "at": {sweep["param"]: p0["value"]}})
             seq = [{"pin": p["value"], "ok": p["status"] == "converged", "gain": p.get("gain", {})} for p in points]
             pin, pout, why = p1db(seq, port)
             for key, v in (("p1db_in_{}_dbm".format(port), pin), ("p1db_out_{}_dbm".format(port), pout)):
@@ -852,15 +1103,17 @@ def hb(request, extra_prints=None):
         table = {"sweep": sweep["param"], "columns": columns,
                  "rows": [dict([(sweep["param"], p["value"])] + [(c, cell(p, c)) for c in columns]) for p in points]}
         with open(os.path.join(work_dir, "sweep.json"), "w") as fh:
-            json.dump(table, fh, indent=2)
+            json.dump(table, fh, indent=2, allow_nan=False)
             fh.write("\n")
     with open(os.path.join(work_dir, "hb.json"), "w") as fh:
         json.dump({"tones_hz": spec["tones"], "harmonics": spec["harmonics"], "startup_periods": spec["startup"],
-                   "ports": dict(spec["ports"]), "products": spec["products"], "sweep": sweep, "points": points}, fh, indent=2)
+                   "ports": dict(spec["ports"]), "products": spec["products"], "sweep": sweep, "points": points}, fh, indent=2,
+                  allow_nan=False)
         fh.write("\n")
     report = ["point {}{}: {}{}".format(p["index"], "" if not sweep else " {}={:g}".format(sweep["param"], p["value"]), p["status"],
                                          "" if p["status"] != "converged" else ", " + ", ".join(
-                                             "{} {} {:.2f} dBm".format(port, first, p["p"][port][first]) for port, _ in spec["ports"]))
+                                             "{} {} {}".format(port, first, "0 W" if p["p"][port][first] is None else
+                                                               "{:.2f} dBm".format(p["p"][port][first])) for port, _ in spec["ports"]))
               for p in points][:60]
     status = "completed" if len(ok) == len(points) else "failed"
     return respond(ctx, status, outputs_of(work_dir, root), measurements, diagnostics, commands, report)
@@ -884,11 +1137,26 @@ def main(argv):
         return device_crosscheck.device_crosscheck(req)
     operation = {"parse": parse, "simulate": simulate, "hb": hb, "probe_devices": device_probe.probe_devices,
                  "hb_limits": run_hb_limits, "device_crosscheck": run_crosscheck}.get(request.get("operation"))
-    response = operation(request) if operation else failure(None, "unknown operation: {}".format(request.get("operation")))
+    inputs = request.get("inputs") or {}
+    error = input_error(inputs, INPUT_TYPES)
+    if not error and request.get("operation") == "simulate":
+        if not all(isinstance(u, (str, type(None))) for u in (inputs.get("measurements") or {}).values()):
+            error = "input 'measurements' must be an object {name: unit}, with the unit as a string or null"
+    if error:
+        response = failure(None, error)
+    else:
+        response = operation(request) if operation else failure(None, "unknown operation: {}".format(request.get("operation")))
+    response = add_requested(response, request.get("operation"), inputs if isinstance(inputs, dict) else {})
+    # Strict JSON: NaN and Infinity are not JSON, and a consumer (JSON.parse) rejects the whole response for one of them.
+    try:
+        text = json.dumps(response, indent=2, allow_nan=False)
+    except ValueError:
+        text = json.dumps(failure(response.get("tool"), (
+            "the result of operation {} holds a number that is not finite (NaN or infinity); JSON cannot carry it, so no "
+            "value of this run is reported").format(request.get("operation"))), indent=2)
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(response, f, indent=2)
-        f.write("\n")
+        f.write(text + "\n")
     os.rename(tmp, request["response_path"])
     return 0
 

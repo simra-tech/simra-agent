@@ -2,7 +2,7 @@ This directory is the repository of a small digital block for the IHP SG13G2 PDK
 
 - `src/acc.v`: the RTL, a multiplier with an accumulator.
 - `config.json`: the configuration of the LibreLane flow. The clock period is 7.1 ns.
-- `runs/base/`: a run of the flow from last week (LibreLane 3.1.0.dev2), to the timing analysis after the global
+- `runs/base/`: a run of the flow from last week, to the timing analysis after the global
   routing (last step `OpenROAD.STAMidPNR-3`).
 
 A run of the flow to that step uses this command (with its own run tag):

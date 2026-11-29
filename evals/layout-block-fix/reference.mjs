@@ -143,10 +143,11 @@ export async function brokenLvs(pdk, gds, root, local, netlist) {
 	const { task, spec } = loadTask(fp);
 	rmSync(root, { recursive: true, force: true });
 	mkdirSync(root, { recursive: true });
-	for (const f of ["simra.config.json", "simra.local.json", "lvs.sh"]) {
+	for (const f of ["simra.config.json", "simra.local.json"]) {
 		const from = resolve(fp, task.files[f]);
 		if (existsSync(from)) copyFileSync(from, join(root, f));
 	}
+	copyFileSync(join(fp, "lvs.sh"), join(root, "lvs.sh"));
 	copyFileSync(netlist, join(root, spec.netlist));
 	copyFileSync(resolve(fp, task.verify["lvs.sh"]), join(root, "lvs-real.sh"));
 	if (local) writeFileSync(join(root, "simra.local.json"), JSON.stringify(local));

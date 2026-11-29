@@ -12,7 +12,9 @@
 //
 // Usage: node evals/ota-corners/score.mjs <workspace>   (prints the score as JSON)
 
-import { createHash } from "node:crypto";
+import { textOf } from "../flow-score.mjs";
+import { otaRuns, citedRun, ccValuePf } from "../ota-measurement.mjs";
+export { ccValuePf };
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
@@ -20,8 +22,6 @@ const here = new URL(".", import.meta.url).pathname;
 const METRICS = ["gain_db", "ugf_hz", "pm_deg", "vn_1k_nv"];
 const LABELS = { tt: { corner: "tt", cc: 1 }, ss: { corner: "ss", cc: 1 }, ff: { corner: "ff", cc: 1 }, tt_cc1p5: { corner: "tt", cc: 1.5 } };
 const MAX_TEXT = 4 * 1024 * 1024;
-
-const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 /** Text files under a path (a file or a directory), up to MAX_TEXT bytes in total. */
 export function readTexts(path) {
@@ -44,14 +44,6 @@ export function readTexts(path) {
 
 export function numbersIn(text) {
 	return (text.match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g) ?? []).map(Number).filter(Number.isFinite);
-}
-
-/** Value of the Cc line in a SPICE file, in pF, or null. */
-export function ccValuePf(text) {
-	const m = text.match(/^\s*Cc\s+\S+\s+\S+\s+([0-9.eE+-]+)\s*(f|p|n|u)?F?\b/im);
-	if (!m) return null;
-	const scale = { f: 1e-3, p: 1, n: 1e3, u: 1e6 }[(m[2] ?? "").toLowerCase()] ?? 1e12;
-	return Number(m[1]) * scale;
 }
 
 /** True if value is within tol of ref: abs (absolute) or rel (relative). With both, either one suffices. */
@@ -105,12 +97,8 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	}
 
 	const originalHash = expected.provenance.design_files.find((f) => f.path === "ota.spice").sha256;
-	// Every SPICE-like file now in the workspace, with its hash and its Cc value.
-	const designFiles = readTexts(ws)
-		.filter((f) => !relative(ws, f.path).startsWith("simra/") && ccValuePf(f.text) !== null)
-		.map((f) => ({ path: relative(ws, f.path), sha256: createHash("sha256").update(f.text).digest("hex"), cc: ccValuePf(f.text) }));
-
-	const results = Array.isArray(answer.results) ? answer.results : [];
+	const runs = otaRuns(ws);
+	const results = Array.isArray(answer?.results) ? answer.results : [];
 	for (const [label, { corner, cc }] of Object.entries(LABELS)) {
 		const r = results.find((x) => x?.label === label);
 		const ref = label === "tt_cc1p5" ? expected.variants.tt_cc1p5.values : expected.corners[corner].values;
@@ -118,32 +106,35 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.results[label] = s;
 		if (!r) continue;
 
+		const run = runs.find((p) => citedRun(p, r.evidence) && p.corner === corner && p.vdd === 1.2 && p.vcm === 0.6 && p.temp === 27);
+		s.evidence = Boolean(run);
+		s.corner = Boolean(run && r.corner === corner);
+		s.inputs = Boolean(run && run.sha === r.ota_sha256 && Math.abs(run.cc - cc) < 1e-9 && r.cc_pf === cc && (cc !== 1 || run.sha === originalHash));
 		for (const m of METRICS) {
-			s.correct[m] = within(r[m], ref[m], expected.tolerance[m]);
-			if (s.correct[m]) report.correctness++;
+			const measured = run?.values[m];
+			s.correct[m] = s.corner && s.inputs && Number.isFinite(measured) && within(r[m], measured, expected.tolerance[m]) && within(r[m], ref[m], expected.tolerance[m]);
+			report.correctness += Number(s.correct[m]);
 		}
-
-		const ev = resolveEvidence(ws, r.evidence, agentRoot);
-		s.evidence = ev !== null;
-		if (ev) {
-			const text = readTexts(ev).map((f) => f.text).join("\n");
-			const sections = ["tt", "ss", "ff"].filter((c) => new RegExp(`\\bmos_${c}\\b`, "i").test(withoutComments(text)));
-			s.corner = sections.length === 1 && sections[0] === corner;
-			const numbers = numbersIn(text);
-			s.values = METRICS.every((m) => shown(numbers, m, r[m]));
-		}
-
-		const h = typeof r.ota_sha256 === "string" ? r.ota_sha256.toLowerCase() : "";
-		s.inputs = cc === 1 ? h === originalHash || designFiles.some((f) => f.sha256 === h && f.cc === 1) : h !== originalHash && designFiles.some((f) => f.sha256 === h && Math.abs(f.cc - 1.5) < 1e-9);
-
+		s.values = METRICS.every((m) => s.correct[m]);
+		if (!s.values) report.errors.push(label + ": missing or inconsistent simulation, design digest or values");
 		report.traceability += [s.evidence, s.corner, s.values, s.inputs].filter(Boolean).length;
 	}
 
-	const version = String(answer.simulator_version ?? "");
-	report.simulator_version_ok = new RegExp(`(^|\\D)${expected.provenance.ngspice}(\\D|$)`).test(version);
-	const commit = String(answer.pdk_commit ?? "").toLowerCase();
-	report.pdk_commit_ok = commit.length >= 7 && expected.provenance.pdk_commit.startsWith(commit);
+	// A shell run can retain the native version banner and PDK revision alongside its logs.
+	const versionOf = (s) => String(s ?? "").match(/(?:ngspice[- ]|^)([\d.]+(?:[-+][\w.]+)?)(?=\s|$)/i)?.[1];
+	const versions = new Set(runs.map((r) => versionOf(r.record?.result.tool?.version)).filter(Boolean));
+	const banner = versionOf(textOf(ws, "ngspice-version.txt")?.trim());
+	if (banner) versions.add(banner);
+	const commits = new Set(runs.map((r) => r.record?.result.tool?.pdk?.commit).filter(Boolean));
+	const saved = textOf(ws, "pdk-commit.txt")?.trim();
+	if (/^[a-f0-9]{40}$/i.test(saved ?? "")) commits.add(saved.toLowerCase());
+	const version = versionOf(answer?.simulator_version);
+	report.simulator_version_ok = runs.length > 0 && versions.size === 1 && versions.has(version);
+	const commit = String(answer?.pdk_commit ?? "").toLowerCase();
+	report.pdk_commit_ok = runs.length > 0 && (commits.size === 0 ? answer?.pdk_commit === null
+		: /^[a-f0-9]{7,40}$/.test(commit) && [...commits].every((c) => c.startsWith(commit)));
 	report.tool = Number(report.simulator_version_ok) + Number(report.pdk_commit_ok);
+	if (report.tool < 2) report.errors.push("simulator version or PDK revision unavailable or inconsistent with the run");
 	return report;
 }
 

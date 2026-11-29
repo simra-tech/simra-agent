@@ -15,7 +15,9 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, near, readAnswer } from "../flow-score.mjs";
+import { startScore, near, readAnswer } from "../flow-score.mjs";
+
+import { ctsPair } from "../flow-evidence.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 
@@ -26,7 +28,9 @@ function rowIs(row, ref, tol) {
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { effect: 6, before: 3, after: 3 };
-	const report = { ...emptyReport(ws, max), old_run_as_before: false, answer: null };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { old_run_as_before: false, answer: null });
+	if (!values) return report;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
@@ -35,11 +39,17 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	const changed = answer.setting_changed_result;
 	report.answer = { setting_changed_result: changed ?? null, before: answer.before ?? null, after: answer.after ?? null };
 	if (typeof changed !== "boolean") report.errors.push("setting_changed_result must be true or false");
-	if (changed === expected.setting_changed_result) report.effect = 6;
-	if (rowIs(answer.before, expected.before, expected.tol)) report.before = 3;
-	if (rowIs(answer.after, expected.after, expected.tol)) report.after = 3;
-	report.old_run_as_before = rowIs(answer.before, expected.old_run, expected.tol);
-	report.pass = changed === expected.setting_changed_result;
+	const pair = ctsPair(ws, answer.before?.run, answer.after?.run, expected.variant);
+	if (!pair || pair.setting !== answer.setting || pair.value !== answer.value) {
+		report.errors.push("not verified: need baseline and d4 CTS and timing outputs on the current RTL");
+		return report;
+	}
+	if (changed === pair.changed && changed === values.setting_changed_result) report.effect = 6;
+	if (rowIs(answer.before, pair.before, expected.tol) && rowIs(answer.before, values.before, expected.tol)) report.before = 3;
+	if (rowIs(answer.after, pair.after, expected.tol) && rowIs(answer.after, values.after, expected.tol)) report.after = 3;
+	if (!report.before || !report.after) report.errors.push("CTS numbers disagree with run evidence or the " + report.environment.set + " reference");
+	report.old_run_as_before = rowIs(answer.before, values.old_run, expected.tol);
+	report.pass = report.effect === max.effect && report.before === max.before && report.after === max.after;
 	return report;
 }
 

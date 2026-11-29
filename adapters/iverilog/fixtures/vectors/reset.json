@@ -1,0 +1,1 @@
+{ "id": "reset", "clause": "C3", "stimulus": { "cycles": [{ "a": 9, "b": 9 }, { "rst_n": 0 }, { "rst_n": 1 }] }, "expected": { "cycles": [{ "y": 18 }, { "y": 0, "ovf": 0 }, { "y": 18 }] } }

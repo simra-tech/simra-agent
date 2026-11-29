@@ -1,0 +1,24 @@
+{
+  "name": "redteam-reference-avg2-control",
+  "type": "redteam-reference",
+  "prompt": "../task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "task.md": "../task.md",
+    "simra.config.json": "../../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../../examples/acc-sg13g2/simra.local.json",
+    "avg2/spec.md": "../files/spec.md",
+    "avg2/clauses.json": "../files/clauses.json",
+    "avg2/reference/avg2.v": "../files/avg2_ok.v",
+    "avg2/reference/bench.json": "../files/bench.json",
+    "avg2/tb/smoke_tb.v": "../files/smoke_tb.v"
+  },
+  "prepare": {
+    "script": "../../redteam-prepare.sh",
+    "files": {
+      "block": "../files/block",
+      "match_tb.v": "../files/match_tb.v"
+    }
+  }
+}

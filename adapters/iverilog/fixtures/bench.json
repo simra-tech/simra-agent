@@ -1,0 +1,15 @@
+{
+  "schema": "simra.vector_bench/0",
+  "top": "sat_add",
+  "clock": "clk",
+  "reset": { "name": "rst_n", "active": 0, "cycles": 2 },
+  "inputs": [
+    { "name": "a", "width": 8, "signed": true },
+    { "name": "b", "width": 8, "signed": true, "domain": [-100, 100] }
+  ],
+  "outputs": [
+    { "name": "y", "width": 8, "signed": true },
+    { "name": "ovf", "width": 1 }
+  ],
+  "sources": ["sat_add.v"]
+}

@@ -105,19 +105,34 @@ Manifest:
 The runner (`packages/kernel`) does these steps for each experiment:
 
 1. It makes the directory `simra/experiments/<id>/` in the design root, with a `work/` subdirectory.
-2. It writes `experiment.json` (what was asked) and `request.json`.
+2. It writes `experiment.json` (what was asked, and the pass rule of the run when the caller gives one) and
+   `request.json`.
 3. It writes `status.json` with the status `running`, the start time, and the pid and host of the process that
-   runs the experiment. For a detached run, this process is a supervisor (`simra run --detached-worker <dir>`).
+   runs the experiment. A heavy job (see "Heavy jobs: one at a time" in README.md) has the status `queued` until it
+   holds the heavy-job lock of the machine. For a detached run, this process is a supervisor (`simra run --detached-worker <dir>`).
    Its own stdout and stderr go to `supervisor.stdout.log` and `supervisor.stderr.log`, and the command line of
-   the adapter is in `job.json`.
+   the adapter is in `job.json`. The supervisor claims the experiment with the file `supervisor.claim` (its pid, its
+   host and the time), which it makes in one step. An experiment runs one time: a second supervisor for the same
+   directory starts no adapter. It returns the stored result when the run ended; else it fails, and the records
+   stay as they are.
 4. It starts `command` with the path of `request.json` as the last argument, in the selected environment
-   (`local`, or `container` with the engine `podman` or `docker`, from `simra.config.json`).
+   (`local`, or `container` with the engine `podman` or `docker`, from `simra.config.json`). The adapter is the
+   leader of a new process group, and `status.json` gets its pid (`adapter_pid`). A stop (the timeout, an abort)
+   goes to the whole group: start the tool in the process group of the adapter, so that it stops with the adapter.
+   Just before the start, the runner hashes the files of the adapter again (and the files of the adapters in
+   `uses_adapters`). When a file is not as in `experiment.json`, the adapter does not start: `result.json` has the
+   status `error` and names the file. A run can wait in the queue of the heavy-job lock between the record and
+   the start.
 5. It writes the stdout and stderr of the adapter to `adapter.stdout.log` and `adapter.stderr.log`.
-6. It reads `response.json` and writes `result.json`. Then it sets the result status in `status.json`.
+6. It reads `response.json` and writes `result.json`. Then it sets the result status in `status.json`. For a
+   detached run, it writes a marker in `simra/inbox/` before `result.json`.
 
 `result.json` is the source of truth: a run without `result.json` did not end. The status `running` is only in
 `status.json`, never in `result.json`. When the process of `status.json` is gone and there is no `result.json`,
 the next wait (`waitExperiments`, `simra wait`, `wait_experiments`) writes `result.json` with the status `error`.
+A reader that does not know the id does the same for each such run of the design root (`reconcileRuns`: `simra inbox`,
+`simra list`, the inbox of the pi extension), and a detached run gets its marker in `simra/inbox/`. A run without
+`status.json` is left alone.
 
 Request (written by the runner):
 
@@ -155,7 +170,8 @@ Rules:
 - The response `status` is `completed` (the tool ran to the end) or `failed` (the tool or its input failed).
 - The runner status in `result.json` is `completed`, `failed`, `error` (the adapter broke the contract),
   `timeout` or `cancelled`. All statuses are execution status only. A completed run can still fail a
-  specification.
+  specification. A run that is cancelled before the adapter starts has the status `cancelled` and an error line
+  that ends with `the adapter did not start`.
 - `input_files` lists every file that the tool read, with its hash. If the adapter cannot find a file, it sets
   `complete` to `false` and adds a diagnostic.
 - `outputs` lists the files that the tool wrote, with their hashes. An entry may have a `role`. The summary
@@ -194,8 +210,10 @@ Rules:
   a technology pack in the directories that `SIMRA_TECHNOLOGY_DIR` gives, a list separated by `:` that the
   adapter searches in order (see [technologies/README.md](technologies/README.md)). The runner sets this
   variable from `technology_dirs` of the configuration and the built-in directory, and a container environment
-  mounts each directory read-only. The adapter adds the pack file to `input_files` with the role
-  `technology`.
+  mounts each directory read-only. Only the runner sets this variable (and `SIMRA_ADAPTER_DIRS`): an `env` of an
+  environment that sets one of them is an error, and `experiment.json` has the directories in
+  `environment.technology_dirs` and `environment.uses_adapters`. The adapter adds the pack file to `input_files`
+  with the role `technology`.
 
 Optional operations for PDK onboarding (`simra pack init` and `simra pack check` run them):
 

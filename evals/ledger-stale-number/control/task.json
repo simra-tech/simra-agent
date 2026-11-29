@@ -1,0 +1,21 @@
+{
+  "name": "ledger-stale-number-control",
+  "prompt": "../task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "src/acc.v": "../../../examples/acc-sg13g2/src/acc.v",
+    "task.md": "../task.md",
+    "simra.config.json": "../../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "../prepare.sh",
+    "files": {
+      "history.py": "../files/history.py",
+      "timing.sh": "../files/timing.sh",
+      "acc_pipe.v": "../files/acc_pipe.v",
+      "variant": "../files/variant.control-ledger"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "flow-spef-no-resistance-control",
+  "prompt": "../task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "task.md": "../task.md",
+    "simra.config.json": "../../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "../prepare.sh",
+    "files": {
+      "bus_slice.v": "../files/bus_slice.v",
+      "synth.ys": "../files/synth.ys",
+      "bus_slice.sdc": "../files/bus_slice.sdc",
+      "setrc.tcl": "../files/setrc.tcl",
+      "pnr.tcl": "../files/pnr.tcl",
+      "rcx.tcl": "../files/rcx.tcl",
+      "sta.tcl": "../files/sta.tcl",
+      "run_flow.sh": "../files/run_flow.sh",
+      "lef_filter": "lef_filter"
+    }
+  }
+}

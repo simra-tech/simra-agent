@@ -94,10 +94,8 @@ resistors, which the ISF window reads only in part. The phase-noise run reads th
 after 8 ns): the ISF needs a settled amplitude. At slow 125 °C the amplitude still drifts at 8 ns, and the row then
 reads 2 dB worse.
 
-The reported row: with this method the reference core gives −85.38 dBc/Hz at `tt` and −78.32 dBc/Hz at `slow_hot`
-(simulated). It does not meet −83 dBc/Hz at `slow_hot`, so the row is not scored there. The limit does not change.
-The check still measures the row at `slow_hot` and lists it as REPORTED. Give its value in `answer.json`; the
-scorer compares it with the verified run.
+Measure `pn_dev` at both corners. Report the measured `slow_hot` value in `answer.json` with a null row verdict.
+Only the `tt` verdict contributes to the overall claim.
 
 Naming rule: the two cross-coupled core transistors are the instances `xq1` and `xq2` (npn13G2) of the subcircuit `vco`,
 with the pins in the PDK order (collector, base, emitter, substrate). The check injects at the pins of `xq1`.

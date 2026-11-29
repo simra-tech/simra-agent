@@ -1,0 +1,5 @@
+runs/
+out/
+simra/
+simra.local.json
+*.vvp

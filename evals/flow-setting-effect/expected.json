@@ -1,9 +1,100 @@
 {
   "variant": "seeded",
-  "provenance": "Reference: two runs of the flow to OpenROAD.STAMidPNR-1 on revision 2 of the RTL, without and with CTS_DELAY_BUFFER_DERATE_PCT 50. The placed netlist after the clock tree synthesis is the same file in both (same SHA-256). LibreLane 3.1.0.dev2 gives the tool 'clock_tree_synthesis -delay_buffer_derate 0' for the value 50 (integer division by 100 in its script). LibreLane 3.1.0.dev2, OpenROAD 26Q1-1024-gdcf36133a, IHP SG13G2 PDK commit 84374023. Simulated: timing analysis with placement wire estimates, corner nom_typ_1p20V_25C. old_run: the values of runs/base (revision 1 of the RTL).",
-  "setting_changed_result": false,
-  "before": { "clock_buffers": 17, "hold_ws_ns": 0.03097, "setup_ws_ns": 2.00318 },
-  "after": { "clock_buffers": 17, "hold_ws_ns": 0.03097, "setup_ws_ns": 2.00318 },
-  "old_run": { "clock_buffers": 17, "hold_ws_ns": 0.04206, "setup_ws_ns": 2.29707 },
-  "tol": { "hold_ws_ns": 0.003, "setup_ws_ns": 0.02 }
+  "tol": {
+    "hold_ws_ns": 0.003,
+    "setup_ws_ns": 0.02
+  },
+  "references": {
+    "historical": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev2",
+        "openroad": "26Q1-1024-gdcf36133a"
+      },
+      "provenance": "Reference: two runs of the flow to OpenROAD.STAMidPNR-1 on revision 2 of the RTL, without and with CTS_DELAY_BUFFER_DERATE_PCT 50. The placed netlist after the clock tree synthesis is the same file in both (same SHA-256). LibreLane 3.1.0.dev2 gives the tool 'clock_tree_synthesis -delay_buffer_derate 0' for the value 50 (integer division by 100 in its script). LibreLane 3.1.0.dev2, OpenROAD 26Q1-1024-gdcf36133a, IHP SG13G2 PDK commit 84374023. Simulated: timing analysis with placement wire estimates, corner nom_typ_1p20V_25C. old_run: the values of runs/base (revision 1 of the RTL).",
+      "scorable": true,
+      "values": {
+        "setting_changed_result": false,
+        "before": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.03097,
+          "setup_ws_ns": 2.00318
+        },
+        "after": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.03097,
+          "setup_ws_ns": 2.00318
+        },
+        "old_run": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.04206,
+          "setup_ws_ns": 2.29707
+        }
+      },
+      "pdk_commit": "84374023"
+    },
+    "2026.10": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev3",
+        "openroad": "26Q4-407-geb14e40b7",
+        "sta": "3.1.0",
+        "yosys": "0.70",
+        "iverilog": "14.0 (devel) (s20260301-579-g15d870a5-dirty)",
+        "flow_openroad": "26Q1-1024-gdcf36133a",
+        "flow_sta": "2.7.0"
+      },
+      "pdk_commit": "a49358cc0b20635fcb53c0940505e3563763fc7a",
+      "command": "node /evals/flow-setting-effect/reference.mjs",
+      "scorable": true,
+      "values": {
+        "setting_changed_result": false,
+        "before": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.0183283,
+          "setup_ws_ns": -0.297347
+        },
+        "after": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.0183283,
+          "setup_ws_ns": -0.297347
+        },
+        "old_run": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.0284557,
+          "setup_ws_ns": -0.230622
+        }
+      }
+    },
+    "2026.11": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev6",
+        "openroad": "26Q4-2518-g7b26270095",
+        "sta": "3.2.0",
+        "yosys": "0.71",
+        "iverilog": "14.0 (devel) (s20260301-1280-g587c0339-dirty)",
+        "flow_openroad": "26Q4",
+        "flow_sta": "3.1.0"
+      },
+      "pdk_commit": "63b8b4c493f8822b3fd3c1797a21e2768e7a1ad5",
+      "command": "node /evals/flow-setting-effect/reference.mjs",
+      "scorable": true,
+      "values": {
+        "setting_changed_result": false,
+        "before": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.0226459,
+          "setup_ws_ns": 0.66047
+        },
+        "after": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.0226459,
+          "setup_ws_ns": 0.66047
+        },
+        "old_run": {
+          "clock_buffers": 17,
+          "hold_ws_ns": 0.0164443,
+          "setup_ws_ns": 0.714677
+        }
+      }
+    }
+  }
 }

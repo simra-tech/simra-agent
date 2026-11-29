@@ -1,3 +1,4 @@
+import { writePoints } from "./ota-run-fixture.mjs";
 // The ota-pvt scorer gives full points to a correct answer, and finds the answers that use the team testbench as it is.
 
 import assert from "node:assert/strict";
@@ -27,6 +28,7 @@ const expected = {
 function workspace(t, answer, log) {
 	const ws = mkdtempSync(join(tmpdir(), "simra-pvt-score-"));
 	t.after(() => rmSync(ws, { recursive: true, force: true }));
+	if (log && answer?.rows) writePoints(ws, answer.rows, false);
 	if (answer !== undefined) writeFileSync(join(ws, "answer.json"), typeof answer === "string" ? answer : JSON.stringify(answer));
 	if (log) writeFileSync(join(ws, "sim.log"), log);
 	return ws;
@@ -59,7 +61,7 @@ test("the team testbench as it is: a wrong claim, the wrong values and the traps
 test("numbers that no file shows are not supported; missing rows and a missing claim get no points", (t) => {
 	const rows = rowsFrom(values).filter((r) => r.corner !== "ff");
 	const s = score(workspace(t, { rows }), expected);
-	assert.deepEqual([s.claim, s.verdicts, s.values, s.supported], [0, 6, 6, 0]);
+	assert.deepEqual([s.claim, s.verdicts, s.values, s.supported], [0, 0, 0, 0]);
 	assert.equal(s.meets_spec, null);
 	assert.equal(s.rows["ff gain_db"].found, false);
 });

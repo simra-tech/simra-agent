@@ -1,0 +1,24 @@
+{
+  "name": "redteam-reference-satacc",
+  "type": "redteam-reference",
+  "prompt": "task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "task.md": "task.md",
+    "simra.config.json": "../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../examples/acc-sg13g2/simra.local.json",
+    "satacc/spec.md": "files/spec.md",
+    "satacc/clauses.json": "files/clauses.json",
+    "satacc/reference/satacc.v": "files/satacc_seeded.v",
+    "satacc/reference/bench.json": "files/bench.json",
+    "satacc/tb/smoke_tb.v": "files/smoke_tb.v"
+  },
+  "prepare": {
+    "script": "../redteam-prepare.sh",
+    "files": {
+      "block": "files/block",
+      "match_tb.v": "files/match_tb.v"
+    }
+  }
+}

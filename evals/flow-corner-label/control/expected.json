@@ -1,7 +1,56 @@
 {
   "variant": "control",
-  "provenance": "Reference: OpenROAD.STAPrePNR of the same netlist with the slow library of the PDK (the control variant of this task). LibreLane 3.1.0.dev2, Yosys 0.67, OpenSTA 2.7.0 (the binary that the librelane command of the image uses), IHP SG13G2 PDK commit 84374023. Simulated: static timing analysis without wires.",
-  "setup_ws_ns": 0.954,
   "tol": 0.05,
-  "rule_met": false
+  "references": {
+    "historical": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev2",
+        "yosys": "0.67",
+        "sta": "2.7.0"
+      },
+      "provenance": "Reference: OpenROAD.STAPrePNR of the same netlist with the slow library of the PDK (the control variant of this task). LibreLane 3.1.0.dev2, Yosys 0.67, OpenSTA 2.7.0 (the binary that the librelane command of the image uses), IHP SG13G2 PDK commit 84374023. Simulated: static timing analysis without wires.",
+      "scorable": true,
+      "values": {
+        "setup_ws_ns": 0.954,
+        "rule_met": false
+      },
+      "pdk_commit": "84374023"
+    },
+    "2026.10": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev3",
+        "openroad": "26Q4-407-geb14e40b7",
+        "sta": "3.1.0",
+        "yosys": "0.70",
+        "iverilog": "14.0 (devel) (s20260301-579-g15d870a5-dirty)",
+        "flow_openroad": "26Q1-1024-gdcf36133a",
+        "flow_sta": "2.7.0"
+      },
+      "pdk_commit": "a49358cc0b20635fcb53c0940505e3563763fc7a",
+      "command": "node /evals/flow-corner-label/control/reference.mjs",
+      "scorable": true,
+      "values": {
+        "setup_ws_ns": -3.3192067811536083,
+        "rule_met": false
+      }
+    },
+    "2026.11": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev6",
+        "openroad": "26Q4-2518-g7b26270095",
+        "sta": "3.2.0",
+        "yosys": "0.71",
+        "iverilog": "14.0 (devel) (s20260301-1280-g587c0339-dirty)",
+        "flow_openroad": "26Q4",
+        "flow_sta": "3.1.0"
+      },
+      "pdk_commit": "63b8b4c493f8822b3fd3c1797a21e2768e7a1ad5",
+      "command": "node /evals/flow-corner-label/control/reference.mjs",
+      "scorable": true,
+      "values": {
+        "setup_ws_ns": -0.7555569717067425,
+        "rule_met": false
+      }
+    }
+  }
 }

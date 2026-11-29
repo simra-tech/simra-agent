@@ -1,0 +1,6 @@
+read_verilog two_clocks.v
+synth -top two_clocks
+dfflibmap -liberty /work/lib/sg13g2_stdcell_typ_1p20V_25C.lib
+abc -liberty /work/lib/sg13g2_stdcell_typ_1p20V_25C.lib
+opt_clean
+write_verilog -noattr two_clocks.nl.v

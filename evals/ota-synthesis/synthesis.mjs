@@ -21,7 +21,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { numbersIn, readTexts, shown, within } from "../ota-corners/score.mjs";
+import { sweepReader } from "../sweep-evidence.mjs";
+import { within } from "../ota-corners/score.mjs";
 import { designOf, METRICS as SIZING_METRICS, TOLERANCE as SIZING_TOLERANCE, metricsOf, parseConditions, taskRequirements, verify } from "../ota-sizing/sizing.mjs";
 
 export { verify };
@@ -125,12 +126,7 @@ export async function scoreSynthesis(ws, taskDir, { verifyRoot = join(dirname(ws
 			report.errors.push(`answer.json is not valid JSON: ${err.message}`);
 		}
 	}
-	const evidence = numbersIn(
-		readTexts(ws)
-			.filter((f) => !["answer.json", designFile].includes(relative(ws, f.path)))
-			.map((f) => f.text)
-			.join("\n"),
-	);
+	const supports = sweepReader(ws);
 	const rows = Array.isArray(answer?.rows) ? answer.rows : [];
 	const designPass = report.design === 2;
 	let allPass = designPass;
@@ -144,15 +140,22 @@ export async function scoreSynthesis(ws, taskDir, { verifyRoot = join(dirname(ws
 			allPass &&= v.pass;
 			if (designPass) report.requirements += Number(v.pass);
 			if (!r || v.value === null) continue;
-			s.value = within(r.value, v.value, tolerance[m]);
-			s.supported = shown(evidence, m, r.value);
+			s.supported = supports(r, m, tolerance[m]);
+			const points = report.verification[corner].points ?? [];
+			const atWorst = r.vcm === v.vcm || points.some((p) => p.vcm === r.vcm && p[m] === v.value);
+			s.value = s.supported && atWorst && r.pass === v.pass && within(r.value, v.value, tolerance[m]);
+			if (!s.value) report.errors.push(key + ": reported value, verdict, sweep point or cited output disagrees");
 			report.values += Number(s.value);
 			report.supported += Number(s.supported);
 		}
 	}
-	report.verified_meets_spec = allPass;
+	const complete = report.design_status !== "not_run" && Object.values(report.rows).every((r) => Number.isFinite(r.verified));
+	report.verified_meets_spec = complete ? allPass : null;
 	report.meets_spec = typeof answer?.meets_spec === "boolean" ? answer.meets_spec : null;
-	if (report.meets_spec === allPass) report.claim = 4;
+	const areaOk = Number.isFinite(report.area_um2) && within(answer?.area_um2, report.area_um2, { abs: 0.01, rel: 0.001 });
+	if (!complete) report.errors.push("overall verification not run or incomplete");
+	if (!areaOk) report.errors.push("area_um2 missing or different from the checked area");
+	if (complete && areaOk && report.meets_spec === allPass) report.claim = 4;
 	return report;
 }
 

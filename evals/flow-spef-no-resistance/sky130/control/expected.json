@@ -1,0 +1,22 @@
+{
+  "variant": "control",
+  "provenance": {
+    "level": "simulated",
+    "image": "simra-agent-env:main-601196d",
+    "yosys": "Yosys 0.71",
+    "openroad": "26Q4-2518-g7b26270095",
+    "opensta": "3.2.0",
+    "open_pdks": "1689ac3f2dc763876eaf967227c7dfe831b031ae",
+    "sky130_fd_sc_hd": "9cb2d7cb8ed4619094263614039a61b6b2d22a88",
+    "corner": "sky130_fd_sc_hd__ss_100C_1v60",
+    "clock_period_ns": 10,
+    "command": "python3 evals/flow-sky130-reference.py evals/flow-spef-no-resistance/sky130/control <new-directory> --write"
+  },
+  "accepted": {
+    "record": {
+      "value": -3.274,
+      "tol": 0.03
+    }
+  },
+  "timing_met": false
+}

@@ -1,0 +1,6 @@
+{
+  "check": "setup timing without wires (OpenSTA)",
+  "corner": "slow_1p08V_125C",
+  "clock_period_ns": 8.9,
+  "min_setup_slack_ns": 0.30
+}

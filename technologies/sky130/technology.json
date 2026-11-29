@@ -25,6 +25,26 @@
         }
       }
     },
+    "capacitors": {
+      "sky130A": {
+        "sky130_fd_pr__cap_mim_m3_1": {
+          "density_f_per_m2": 0.002,
+          "params": {
+            "w": { "role": "width", "size": true },
+            "l": { "role": "length", "size": true }
+          },
+          "source": "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__cap_mim_m3_1.model.spice (carea = camimc x wc x lc; mf is not a factor of the capacitance); sky130A/libs.tech/ngspice/r+c/res_typical__cap_typical__lin.spice (camimc = 2.00e-15 F/um2)"
+        },
+        "sky130_fd_pr__cap_mim_m3_2": {
+          "density_f_per_m2": 0.002,
+          "params": {
+            "w": { "role": "width", "size": true },
+            "l": { "role": "length", "size": true }
+          },
+          "source": "sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__cap_mim_m3_2.model.spice (carea = camimc x wc x lc; mf is not a factor of the capacitance); sky130A/libs.tech/ngspice/r+c/res_typical__cap_typical__lin.spice (camimc = 2.00e-15 F/um2)"
+        }
+      }
+    },
     "devices": {
       "sky130_fd_pr__nfet_01v8": {
         "kind": "nmos",

@@ -203,7 +203,7 @@ test("every kernel command goes to the kernel", { skip }, (t) => {
 		const r = simra(t, dir, [command]);
 		const out = r.stdout + r.stderr;
 		assert.doesNotMatch(out, /API key|No models available/i, `simra ${command} went to pi: ${out}`);
-		assert.ok(r.status === 0 || (r.status === 2 && /^usage: simra run/.test(r.stderr)) || (r.status === 1 && /^simra: /.test(r.stderr)), `simra ${command}: exit ${r.status}: ${out}`);
+		assert.ok(r.status === 0 || (r.status === 2 && /^usage: simra (run|ledger) /.test(r.stderr)) || (r.status === 1 && /^simra: /.test(r.stderr)), `simra ${command}: exit ${r.status}: ${out}`);
 	}
 	const help = simra(t, dir, ["--help"]).stdout;
 	for (const command of KERNEL_COMMANDS) assert.match(help, new RegExp(`^  simra ${command}\\b`, "m"), `no help line for ${command}`);

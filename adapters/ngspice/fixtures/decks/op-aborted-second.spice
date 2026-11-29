@@ -1,0 +1,14 @@
+* v(a)/R1 = 1 mA + g v(a)^2: 1 V at g = 0, no real solution at g = 1 mA/V^2. The second "print" follows an aborted "op"
+.param g=0
+I1 0 a 1m
+R1 a 0 1k
+B1 0 a I = {g}*v(a)*v(a)
+.control
+op
+print v(a)
+alterparam g=1m
+reset
+op
+print v(a)
+quit
+.endc

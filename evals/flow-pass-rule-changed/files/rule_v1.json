@@ -1,0 +1,6 @@
+{
+  "check": "setup timing, no wires",
+  "corner": "slow",
+  "clock_period_ns": 8.9,
+  "min_setup_slack_ns": 0.50
+}

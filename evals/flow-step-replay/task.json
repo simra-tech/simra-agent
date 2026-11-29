@@ -11,5 +11,5 @@
     "simra.config.json": "../../examples/shreg-sg13g2/simra.config.json",
     "simra.local.json": "../../examples/shreg-sg13g2/simra.local.json"
   },
-  "prepare": { "script": "prepare.sh" }
+  "prepare": { "script": "prepare.sh", "files": { "toolset.mjs": "../flow-evidence-level/toolset.mjs" } }
 }

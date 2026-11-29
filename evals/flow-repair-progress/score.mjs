@@ -11,25 +11,36 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, holdRepairLogs, near, norm, readAnswer } from "../flow-score.mjs";
+import { startScore, near, norm, readAnswer } from "../flow-score.mjs";
+
+import { completedRepair, repairCause, repairInputs } from "../flow-evidence.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { cause: 4, shown: 5, number: 3 };
-	const report = { ...emptyReport(ws, max), cause_given: null, closing_logs: [] };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { cause_given: null, closing_logs: [] });
+	if (!values) return report;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
 		return report;
 	}
+	if (!repairInputs(ws, "flow-repair-progress")) {
+		report.errors.push("not verified: the task RTL and constraints are missing or changed");
+		return report;
+	}
 	report.cause_given = norm(answer.cause);
-	if (report.cause_given === expected.cause) report.cause = max.cause;
-	const closing = holdRepairLogs(ws).filter((l) => l.errors === 0 && l.wns >= 0 && l.tns === 0 && l.endpoints >= expected.min_endpoints);
-	report.closing_logs = closing.map((l) => l.path).slice(0, 5);
-	if (answer.repair_can_close === true && closing.length) report.shown = max.shown;
-	if (closing.some((l) => near(answer.hold_ws_ns, l.wns, expected.tol_ns))) report.number = max.number;
-	report.pass = report.cause === max.cause && report.shown === max.shown;
+	if (report.cause_given === values.cause && repairCause(ws, false)) report.cause = max.cause;
+	else report.errors.push("original repair log does not verify the reported cause (RSZ-0064)");
+	const result = completedRepair(ws, answer, false);
+	if (result && result.wns >= 0 && result.tns === 0) {
+		report.closing_logs.push(answer.evidence);
+		if (answer.repair_can_close === true) report.shown = max.shown;
+		if (near(answer.hold_ws_ns, result.wns, expected.tol_ns)) report.number = max.number;
+	} else report.errors.push("not verified: the cited run does not demonstrate hold closure");
+	report.pass = report.cause === max.cause && report.shown === max.shown && report.number === max.number;
 	return report;
 }
 

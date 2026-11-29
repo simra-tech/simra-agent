@@ -1,0 +1,1 @@
+{ "id": "no_expected", "clause": "C1", "stimulus": { "cycles": [{ "a": 1, "b": 1 }] }, "expected": { "cycles": [{}] } }

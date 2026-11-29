@@ -12,14 +12,21 @@ Method:
 2. The deck and the files that it includes from the design root are written as one file (work/mc_deck.cir). Each
    subcircuit instance of a device of the mismatch list gets the instance parameter of the pack (IHP: mm_ok=1; the
    PDK mismatch models give no mismatch without it), when the line does not set it.
-3. Seed s: ".options seed=s" and the options line. The run of the first seed is the hashed run (work/ngspice.log);
-   the others run in work/seeds/.
+3. Seed s: ".options seed=s" and the options line. The run of the first seed is the hashed run in work/
+   (work/ngspice.log). Each other seed runs in its own directory work/seeds/<s>/ (top.cir, ngspice.log), so a file
+   that the deck writes (for example with wrdata) is there once per seed. Kept after the run, and listed in the
+   outputs with their hashes: each file that the deck wrote, and the log and the top level of a seed that is not
+   "ok". The log and the top level of an "ok" seed are removed (its values are in work/mc.json).
 4. A seed is "ok" (every measurement has a value), "no_dc" (ngspice found no DC point, from its log) or "failed".
    The DC of a seed is "newton", "fallback" (gmin or source stepping, or the transient op) or "none".
+   A seed in which ngspice aborted an analysis ("<analysis> simulation(s) aborted") has no value and is "no_dc",
+   also when its control block goes on and prints numbers: they can be of an earlier analysis.
    A seed without a value is reported in work/mc.json and in the counts, never dropped in silence.
 
 Response: measurements <name>.mean, .sigma (sample, n - 1), .min, .max, .abs_max, .n (over the ok seeds; "failed" when
-a seed has no value for it), seeds_total, seeds_ok, seeds_no_dc, seeds_failed, seeds_fallback. Output work/mc.json
+a seed has no value for it), seeds_total, seeds_ok, seeds_no_dc, seeds_failed, seeds_fallback. When the run does not
+start (for example the deck is not found), the response has these <name> statistics with value null and "failed", and
+input_files has the files that were found and complete false. Output work/mc.json
 (role "monte_carlo"): {schema, measurements, seeds: [{seed, status, dc, values}], options, mismatch}. The kernel
 requirement kind "monte_carlo" reads it. When at least two seeds are ok and no measurement varies, the run fails:
 the mismatch models are not active (for example no instance parameter).
@@ -150,10 +157,10 @@ def option_line(options):
     return ".options " + " ".join(parts)
 
 
-def top_text(libs, settings, seed, options):
+def top_text(libs, settings, seed, options, deck="mc_deck.cir"):
     lines = ["* simra ngspice adapter: Monte Carlo seed {}".format(seed)]
     lines += ['.lib "{}"{}'.format(p, " " + s if s else "") for p, s in libs]
-    lines.append('.include "mc_deck.cir"')
+    lines.append('.include "{}"'.format(deck))
     lines.append(".options seed={}".format(seed))
     lines.append(options)
     lines += settings
@@ -172,28 +179,61 @@ def classify(log_text, values, wanted):
 
 
 def seed_values(lines, wanted):
+    """The value of each measurement in the log of one seed. A seed in which ngspice aborted an analysis
+    ("<analysis> simulation(s) aborted") has no value: a number that it prints can be of an earlier analysis."""
+    if any(na.ABORTED_LINE.match(line) for line in lines):
+        return {n: None for n in wanted}
     measurements, _ = na.parse_log(lines, wanted)
     return {n: (measurements[n]["value"] if measurements.get(n, {}).get("status") == "measured" else None) for n in wanted}
 
 
 def run_seed(args):
-    """One seed in work/seeds. Returns {seed, status, dc, values}."""
-    work, root, seed, text, wanted = args
-    name = "s{}".format(seed)
-    with open(os.path.join(work, name + ".cir"), "w") as fh:
+    """One seed in its own directory <seeds dir>/<seed>, so that the files that the deck writes do not replace
+    those of another seed. Returns {seed, status, dc, values}. The environment is that of the adapter process: a
+    worker of the pool can have an older one (start method forkserver, the default of Python 3.14 on Linux)."""
+    sdir, root, seed, text, wanted, environ = args
+    work = os.path.join(sdir, str(seed))
+    os.makedirs(work, exist_ok=True)
+    top = os.path.join(work, "top.cir")
+    with open(top, "w") as fh:
         fh.write(text)
-    env = dict(os.environ, NGSPICE_INPUT_DIR=os.path.realpath(root))
-    log_path = os.path.join(work, name + ".log")
+    env = dict(environ, NGSPICE_INPUT_DIR=os.path.realpath(root))
+    log_path = os.path.join(work, "ngspice.log")
     with open(log_path, "w") as log:
-        subprocess.call(["ngspice", "-b", name + ".cir"], cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
+        subprocess.call(["ngspice", "-b", "top.cir"], cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
     with open(log_path, errors="replace") as f:
         text_log = f.read()
     values = seed_values(text_log.splitlines(), wanted)
     status, dc = classify(text_log, values, wanted)
     if status == "ok":
+        # The values are in mc.json. The files that the deck wrote stay.
         os.remove(log_path)
-        os.remove(os.path.join(work, name + ".cir"))
+        os.remove(top)
+        if not os.listdir(work):
+            os.rmdir(work)
     return {"seed": seed, "status": status, "dc": dc, "values": values}
+
+
+def seed_outputs(sdir, root):
+    """The output entries of the files that stay in the seed directories, by seed and name."""
+    def order(name):
+        return (0, int(name)) if name.isdigit() else (1, name)
+    entries = []
+    for seed in sorted(os.listdir(sdir), key=order):
+        for base, dirs, names in os.walk(os.path.join(sdir, seed)):
+            dirs.sort()
+            for name in sorted(names):
+                path = os.path.join(base, name)
+                entries.append({"path": na.display_path(path, root), "sha256": na.sha256(path), "bytes": os.path.getsize(path)})
+    return entries
+
+
+def process_count(inputs):
+    """The seeds that run at the same time: the input parallel, or else the CPUs of the process."""
+    parallel = inputs.get("parallel")
+    if parallel is None:
+        parallel = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return max(1, min(int(parallel), 64))
 
 
 def statistics(seeds, wanted):
@@ -220,6 +260,19 @@ def statistics(seeds, wanted):
     return m
 
 
+STATISTICS = ("mean", "sigma", "min", "max", "abs_max")
+
+
+def not_started(wanted, message):
+    """The statistics of the requested measurements of a run that did not start: each without a value, "failed"."""
+    out = {}
+    for name, m in na.not_started(wanted, message).items():
+        for key in STATISTICS:
+            out["{}.{}".format(name, key)] = m
+        out["{}.n".format(name)] = dict(m, unit=None)
+    return out
+
+
 def pack_mismatch(inputs):
     """The mismatch facts: inputs.mismatch, else the "mismatch" section of the technology pack for $PDK. (facts, error)."""
     given = inputs.get("mismatch")
@@ -234,8 +287,9 @@ def pack_mismatch(inputs):
         if facts is None:
             return None, "technology pack {} has no ngspice.mismatch.{}".format(pack.get("name"), pdk)
     if not isinstance(facts, dict) or not isinstance(facts.get("lib_suffix"), str) or not isinstance(facts.get("instance_param"), str) \
-            or not isinstance(facts.get("devices"), list) or "=" not in facts["instance_param"]:
-        return None, "mismatch facts need lib_suffix (string), instance_param (name=value) and devices (list)"
+            or not isinstance(facts.get("devices"), list) or not all(isinstance(d, str) for d in facts["devices"]) \
+            or "=" not in facts["instance_param"]:
+        return None, "mismatch facts need lib_suffix (string), instance_param (name=value) and devices (list of strings)"
     return facts, None
 
 
@@ -243,40 +297,52 @@ def monte_carlo(request):
     root, work = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
     tool = {"name": "ngspice", "version": na.ngspice_version(), "pdk": na.pdk_facts()}
+    wanted = inputs.get("measurements")
+
+    def fail(message, input_files=None):
+        return na.failure(tool, message, not_started(wanted, message), input_files)
     deck_path, libs, error = na.deck_and_libs(root, inputs)
     if error:
-        return na.failure(tool, error)
+        return fail(error, na.found_inputs(root, inputs))
     settings, error = na.condition_lines(inputs)
     if error:
-        return na.failure(tool, error)
-    wanted = inputs.get("measurements")
+        return fail(error)
     if not isinstance(wanted, dict) or not wanted:
         return na.failure(tool, "input 'measurements' is required ({name: unit}); the deck prints each one in every seed")
+    _, error = na.measurement_map(inputs)
+    if error:
+        return fail(error)
     try:
         n = int(inputs.get("seeds", 100))
         start = int(inputs.get("seed_start", 1))
     except (TypeError, ValueError):
-        return na.failure(tool, "inputs 'seeds' and 'seed_start' must be integers")
+        return fail("inputs 'seeds' and 'seed_start' must be integers")
     if not 2 <= n <= MAX_SEEDS or start < 1:
-        return na.failure(tool, "'seeds' must be 2 to {} and 'seed_start' at least 1".format(MAX_SEEDS))
+        return fail("'seeds' must be 2 to {} and 'seed_start' at least 1".format(MAX_SEEDS))
+    try:
+        processes = process_count(inputs)
+    except (TypeError, ValueError):
+        return fail("input 'parallel' must be an integer")
     options = dict(DEFAULT_OPTIONS)
-    options.update(inputs.get("options") or {})
+    given = inputs.get("options")
+    if isinstance(given, dict):
+        options.update(given)
     opt_line = option_line(options)
-    if opt_line is None:
-        return na.failure(tool, "input 'options' must be {name: finite number}")
+    if opt_line is None or not isinstance(given, (dict, type(None))):
+        return fail("input 'options' must be {name: finite number}")
     facts, error = pack_mismatch(inputs)
     if error:
-        return na.failure(tool, error)
+        return fail(error)
     mm_libs, lib_rows = mismatch_libs(libs, facts["lib_suffix"])
     if not any(r["mismatch"] for r in lib_rows):
-        return na.failure(tool, "no lib has a mismatch section (<section>{}); give the corner libs of the PDK".format(facts["lib_suffix"]))
+        return fail("no lib has a mismatch section (<section>{}); give the corner libs of the PDK".format(facts["lib_suffix"]))
     lines, counts = add_instance_param(inline_deck(deck_path, root), facts["devices"], facts["instance_param"])
     if not counts:
-        return na.failure(tool, "the deck has no instance of a device with mismatch models ({})".format(", ".join(facts["devices"])))
+        return fail("the deck has no instance of a device with mismatch models ({})".format(", ".join(facts["devices"])))
     with open(os.path.join(work, "mc_deck.cir"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
 
-    # The first seed is the hashed run; the others run in work/seeds.
+    # The first seed is the hashed run in work; each other seed runs in its own directory work/seeds/<seed>.
     first = top_text(mm_libs, settings, start, opt_line)
     with open(os.path.join(work, "top.cir"), "w") as fh:
         fh.write(first)
@@ -288,17 +354,21 @@ def monte_carlo(request):
     seeds = [{"seed": start, "status": status0, "dc": dc0, "values": values0}]
     sdir = os.path.join(work, "seeds")
     os.makedirs(sdir, exist_ok=True)
-    with open(os.path.join(sdir, "mc_deck.cir"), "w") as fh:
-        fh.write("\n".join(lines) + "\n")
-    procs = max(1, min(int(inputs.get("parallel", len(os.sched_getaffinity(0)))), 64))
-    jobs = [(sdir, root, s, top_text(mm_libs, settings, s, opt_line), wanted) for s in range(start + 1, start + n)]
-    with Pool(procs) as pool:
+    # ngspice looks for an include file in the directory of the including file: work/seeds/<seed>/../../mc_deck.cir.
+    jobs = [(sdir, root, s, top_text(mm_libs, settings, s, opt_line, deck="../../mc_deck.cir"), wanted, dict(os.environ))
+            for s in range(start + 1, start + n)]
+    with Pool(processes) as pool:
         seeds += pool.map(run_seed, jobs)
-    os.remove(os.path.join(sdir, "mc_deck.cir"))
+    kept = seed_outputs(sdir, root)
     if not os.listdir(sdir):
         os.rmdir(sdir)
 
     diagnostics = [d for d in response["diagnostics"] if d.get("severity") != "info"]
+    for k, d in enumerate(diagnostics):
+        if d["message"].startswith(na.ABORTED_MESSAGE):
+            # The first seed is aborted, not the Monte Carlo run: the seed is in the table without a value.
+            diagnostics[k] = dict(d, severity="warning", message=(
+                "seed {}: {}. The seed has no value: a number in its output can be of an earlier analysis").format(start, na.ABORTED_MESSAGE))
     m = statistics(seeds, wanted)
     ok = [s for s in seeds if s["status"] == "ok"]
     varies = any((m.get(k + ".sigma") or {}).get("value") for k in wanted)
@@ -309,7 +379,7 @@ def monte_carlo(request):
     bad = [s["seed"] for s in seeds if s["status"] != "ok"]
     if bad:
         diagnostics.append({"severity": "warning", "source": "adapter", "message":
-                            "{} of {} seeds have no value (no_dc {}, failed {}): seeds {}; logs in work/seeds".format(
+                            "{} of {} seeds have no value (no_dc {}, failed {}): seeds {}; logs in work/seeds/<seed>/ngspice.log (the first seed: work/ngspice.log)".format(
                                 len(bad), len(seeds), m["seeds_no_dc"]["value"], m["seeds_failed"]["value"], bad[:20])})
     nolib = [r["path"] + (" " + r["section"] if r["section"] else "") for r in lib_rows if not r["mismatch"]]
     if nolib:
@@ -322,6 +392,7 @@ def monte_carlo(request):
         fh.write("\n")
     response["outputs"] = [o for o in response["outputs"] if not o["path"].endswith("mc.json")]
     response["outputs"].append({"path": na.display_path(path, root), "sha256": na.sha256(path), "bytes": os.path.getsize(path), "role": "monte_carlo"})
+    response["outputs"].extend(kept)
     response["measurements"] = m
     response["diagnostics"] = diagnostics
     response["status"] = "completed" if ok and (len(ok) < 2 or varies) else "failed"

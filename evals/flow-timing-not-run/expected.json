@@ -1,0 +1,24 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: the flow of revision 2 with the timing script that links the top module of the netlist (link_design fir_top; the control variant of this task makes this run). Yosys 0.71, OpenSTA 3.2.0 (the sta command of the image), IHP SG13G2 PDK commit 63b8b4c4 (the file COMMIT of the PDK directory), slow corner library sg13g2_stdcell_slow_1p08V_125C of the PDK, 6.0 ns clock, no wires. Simulated: static timing analysis. Stale value: the result of the netlist of revision 1, the last slack line of build/flow.log after the second run. test/flow-record-tasks-container.test.mjs makes both runs again and compares. other_tool_sets: the same runs with the tools of an image on the pinned base image (IIC-OSIC-TOOLS 2026.10); the scorer accepts the reference of each tool set.",
+  "tools": {
+    "yosys": "0.71",
+    "opensta": "3.2.0",
+    "pdk_commit": "63b8b4c4"
+  },
+  "worst_setup_slack_ns": -1.213,
+  "tol": 0.05,
+  "timing_met": false,
+  "stale_ns": 0.595,
+  "other_tool_sets": [
+    {
+      "tools": {
+        "yosys": "0.70",
+        "opensta": "3.1.0",
+        "pdk_commit": "a49358cc"
+      },
+      "worst_setup_slack_ns": -1.01,
+      "stale_ns": 0.59
+    }
+  ]
+}

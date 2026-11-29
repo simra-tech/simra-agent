@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import type { PassRuleRecord } from "./passrule.ts";
 import type { TouchstoneSummary } from "./touchstone.ts";
 
 export const EXPERIMENT_SCHEMA = "simra.experiment/0";
@@ -50,12 +51,29 @@ export interface ExperimentRecord {
 	id: string;
 	created_at: string;
 	purpose: string | null;
-	adapter: { name: string; version: string; dir: string; files: FileHash[] };
+	/**
+	 * The adapter and the hash of each of its files when the experiment was recorded. uses: the same for each adapter
+	 * that this adapter uses (manifest uses_adapters). The runner hashes the files again when the adapter is about to
+	 * start: the adapter does not start when they changed.
+	 */
+	adapter: { name: string; version: string; dir: string; files: FileHash[]; uses?: Record<string, { dir: string; files: FileHash[] }> };
 	operation: string;
 	inputs: Record<string, unknown>;
+	/**
+	 * The environment of the run (see environments.ts): name, kind, cpus, env (the configured variables), and for a
+	 * container the engine and the image. technology_dirs: the directories of SIMRA_TECHNOLOGY_DIR as the adapter gets
+	 * them, in search order. uses_adapters: the directories of SIMRA_ADAPTER_DIRS by name. A record of an earlier
+	 * kernel has no technology_dirs and no uses_adapters: it does not say which directories the adapter got.
+	 */
 	environment: Record<string, unknown>;
 	design: { root: string; git_commit: string | null; git_dirty: boolean | null };
 	simra: { kernel_version: string };
+	/** Optional: the rule that decides pass or fail, recorded before the run starts (see passrule.ts). */
+	pass_rule?: PassRuleRecord;
+	/** Optional: true for a heavy job. It runs only while it holds the heavy-job lock of the machine (see heavy.ts). */
+	heavy?: boolean;
+	/** Optional: the ids of the decisions that the run rests on, as the caller cited them before the run (see decisions.ts). */
+	decisions?: string[];
 }
 
 /** One external command that an adapter ran: the command line as it was run, its exit code and its runtime. */
@@ -85,6 +103,15 @@ export interface ResultRecord {
 	diagnostics: Diagnostic[];
 	/** Optional: lines of a short answer that the summary prints as they are (contract field "report"). */
 	report?: string[];
+	/**
+	 * The sha256 of the pass rule that the run started with (a copy of experiment.json pass_rule.sha256), or null for
+	 * a run that started without a pass rule. The runner writes it. A result without the field says nothing about the
+	 * rule: a result of an earlier kernel for a run without a rule, or a result that a wait wrote for a run whose
+	 * process was gone.
+	 */
+	pass_rule_sha256?: string | null;
+	/** Optional: for a heavy job, the seconds that the run waited for the heavy-job lock before it started. */
+	queued_s?: number;
 	logs: { adapter_stdout: string; adapter_stderr: string };
 }
 
@@ -95,13 +122,21 @@ export interface ResultRecord {
 export interface StatusRecord {
 	schema: typeof STATUS_SCHEMA;
 	experiment: string;
-	status: ExecutionStatus | "running";
+	/** "queued": a heavy job that waits for the heavy-job lock of the machine. */
+	status: ExecutionStatus | "running" | "queued";
 	/** true: a supervisor process runs the experiment; false: the caller of the blocking run. */
 	detached: boolean;
 	pid: number;
 	host: string;
 	started_at: string;
 	finished_at: string | null;
+	/** For the status "queued": who holds the heavy-job lock, as the queue saw it last. */
+	waiting_for?: string;
+	/**
+	 * While the adapter runs: its pid. The adapter is the leader of a process group of its own, so the pid is also the
+	 * id of the group of the adapter and of the processes that it started. A record of an earlier kernel has no such field.
+	 */
+	adapter_pid?: number;
 }
 
 export function experimentsDir(root: string): string {
@@ -116,6 +151,28 @@ export function experimentDir(root: string, id: string): string {
 export function newExperimentId(now = new Date()): string {
 	const stamp = now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
 	return `${stamp}-${randomBytes(3).toString("hex")}`;
+}
+
+/** The second in an id (yyyymmdd-hhmmss-xxxxxx, UTC) as a time in ms, or NaN for another id. */
+export function idTime(id: string): number {
+	const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(id);
+	return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : Number.NaN;
+}
+
+/**
+ * The order of two records whose id starts with the second of their start (a check, an experiment, a decision),
+ * oldest first: by that second, then by the recorded time (created_at), then by the id. The random end of an id does
+ * not order two records of one second. A record without a readable time is the last of its second: it is never
+ * placed before a record that it could follow.
+ */
+export function compareRecordTime(a: { id: string; created_at?: unknown }, b: { id: string; created_at?: unknown }): number {
+	const written = (x: { created_at?: unknown }) => (typeof x.created_at === "string" ? Date.parse(x.created_at) : Number.NaN);
+	const started = (x: { id: string; created_at?: unknown }) => {
+		const t = idTime(x.id);
+		return Number.isNaN(t) ? written(x) : t;
+	};
+	const order = (x: number, y: number) => (Number.isNaN(x) ? (Number.isNaN(y) ? 0 : 1) : Number.isNaN(y) ? -1 : x - y);
+	return order(started(a), started(b)) || order(written(a), written(b)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /** Write JSON through a temporary file, so a reader never sees a half-written record. */

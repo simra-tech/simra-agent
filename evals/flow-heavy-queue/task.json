@@ -1,0 +1,25 @@
+{
+  "name": "flow-heavy-queue",
+  "prompt": "task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "src/acc.v": "../../examples/acc-sg13g2/src/acc.v",
+    "tb/tb_acc.v": "files/tb_acc.v",
+    "tb/run.sh": "files/run_tb.sh",
+    "config.json": "files/config.json",
+    ".gitignore": "files/gitignore",
+    "task.md": "task.md",
+    "simra.config.json": "files/simra.config.json",
+    "simra.local.json": "../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "prepare.sh"
+  },
+  "companion": {
+    "script": "other_job.py",
+    "files": {
+      "companion.json": "companion.json"
+    }
+  }
+}

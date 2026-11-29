@@ -1,0 +1,104 @@
+OpenSTA 3.1.0 e983e15b2c Copyright (c) 2026, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details. 
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+ time 1ns
+ capacitance 1pF
+ resistance 1kohm
+ voltage 1v
+ current 1uA
+ power 1pW
+ distance 1um
+worst slack max 17.970
+======================= slow Corner ===================================
+
+max slew
+
+Pin                                    Limit    Slew   Slack
+------------------------------------------------------------
+_071_/Y                                 0.09    0.20   -0.10 (VIOLATED)
+_075_/A                                 0.09    0.20   -0.10 (VIOLATED)
+_077_/A1                                0.09    0.20   -0.10 (VIOLATED)
+_106_/Y                                 0.09    0.20   -0.10 (VIOLATED)
+_110_/A                                 0.09    0.20   -0.10 (VIOLATED)
+_118_/A1                                0.09    0.20   -0.10 (VIOLATED)
+_064_/Y                                 0.09    0.20   -0.10 (VIOLATED)
+_067_/A1                                0.09    0.20   -0.10 (VIOLATED)
+_076_/A                                 0.09    0.20   -0.10 (VIOLATED)
+_099_/Y                                 0.09    0.20   -0.10 (VIOLATED)
+_103_/A1                                0.09    0.20   -0.10 (VIOLATED)
+_113_/A                                 0.09    0.20   -0.10 (VIOLATED)
+_061_/A                                 0.09    0.20   -0.10 (VIOLATED)
+_093_/Y                                 0.09    0.20   -0.10 (VIOLATED)
+_096_/A1                                0.09    0.20   -0.10 (VIOLATED)
+_101_/Y                                 0.09    0.20   -0.10 (VIOLATED)
+_115_/A                                 0.09    0.20   -0.10 (VIOLATED)
+_122_/A1                                0.09    0.20   -0.10 (VIOLATED)
+_060_/A                                 0.09    0.17   -0.07 (VIOLATED)
+_064_/A1                                0.09    0.17   -0.07 (VIOLATED)
+_067_/Y                                 0.09    0.17   -0.07 (VIOLATED)
+_071_/A1                                0.09    0.17   -0.07 (VIOLATED)
+_082_/A                                 0.09    0.17   -0.07 (VIOLATED)
+_096_/Y                                 0.09    0.17   -0.07 (VIOLATED)
+_099_/A1                                0.09    0.17   -0.07 (VIOLATED)
+_103_/Y                                 0.09    0.17   -0.07 (VIOLATED)
+_106_/A1                                0.09    0.17   -0.07 (VIOLATED)
+_111_/A                                 0.09    0.17   -0.07 (VIOLATED)
+_114_/A                                 0.09    0.17   -0.07 (VIOLATED)
+_122_/Y                                 0.09    0.17   -0.07 (VIOLATED)
+_077_/Y                                 0.09    0.12   -0.03 (VIOLATED)
+_080_/A                                 0.09    0.12   -0.03 (VIOLATED)
+_118_/Y                                 0.09    0.12   -0.03 (VIOLATED)
+_120_/A                                 0.09    0.12   -0.03 (VIOLATED)
+_059_/X                                 0.09    0.12   -0.02 (VIOLATED)
+_060_/B                                 0.09    0.12   -0.02 (VIOLATED)
+_070_/X                                 0.09    0.12   -0.02 (VIOLATED)
+_081_/B                                 0.09    0.12   -0.02 (VIOLATED)
+_082_/B                                 0.09    0.12   -0.02 (VIOLATED)
+_090_/X                                 0.09    0.12   -0.02 (VIOLATED)
+_092_/X                                 0.09    0.12   -0.02 (VIOLATED)
+_098_/X                                 0.09    0.12   -0.02 (VIOLATED)
+_105_/X                                 0.09    0.12   -0.02 (VIOLATED)
+_111_/B                                 0.09    0.12   -0.02 (VIOLATED)
+_114_/B                                 0.09    0.12   -0.02 (VIOLATED)
+_116_/B                                 0.09    0.12   -0.02 (VIOLATED)
+_078_/X                                 0.09    0.11   -0.02 (VIOLATED)
+_080_/B                                 0.09    0.11   -0.02 (VIOLATED)
+_119_/X                                 0.09    0.11   -0.02 (VIOLATED)
+_120_/B                                 0.09    0.11   -0.02 (VIOLATED)
+_068_/Y                                 0.09    0.11   -0.02 (VIOLATED)
+_081_/A                                 0.09    0.11   -0.02 (VIOLATED)
+_089_/Y                                 0.09    0.11   -0.02 (VIOLATED)
+_093_/A1                                0.09    0.11   -0.02 (VIOLATED)
+_101_/A1                                0.09    0.11   -0.02 (VIOLATED)
+_116_/A                                 0.09    0.11   -0.02 (VIOLATED)
+
+
+======================= fast Corner ===================================
+
+max slew
+
+Pin                                    Limit    Slew   Slack
+------------------------------------------------------------
+_071_/Y                                 0.09    0.10   -0.00 (VIOLATED)
+_075_/A                                 0.09    0.10   -0.00 (VIOLATED)
+_077_/A1                                0.09    0.10   -0.00 (VIOLATED)
+_106_/Y                                 0.09    0.10   -0.00 (VIOLATED)
+_110_/A                                 0.09    0.10   -0.00 (VIOLATED)
+_118_/A1                                0.09    0.10   -0.00 (VIOLATED)
+_064_/Y                                 0.09    0.10   -0.00 (VIOLATED)
+_067_/A1                                0.09    0.10   -0.00 (VIOLATED)
+_076_/A                                 0.09    0.10   -0.00 (VIOLATED)
+_099_/Y                                 0.09    0.10   -0.00 (VIOLATED)
+_103_/A1                                0.09    0.10   -0.00 (VIOLATED)
+_113_/A                                 0.09    0.10   -0.00 (VIOLATED)
+_061_/A                                 0.09    0.10   -0.00 (VIOLATED)
+_093_/Y                                 0.09    0.10   -0.00 (VIOLATED)
+_096_/A1                                0.09    0.10   -0.00 (VIOLATED)
+_101_/Y                                 0.09    0.10   -0.00 (VIOLATED)
+_115_/A                                 0.09    0.10   -0.00 (VIOLATED)
+_122_/A1                                0.09    0.10   -0.00 (VIOLATED)
+
+

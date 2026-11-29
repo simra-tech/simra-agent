@@ -11,6 +11,7 @@
   "prepare": {
     "script": "../prepare.sh",
     "files": {
+      "toolset.mjs": "../../flow-evidence-level/toolset.mjs",
       "fir_v1.v": "../files/fir_v1.v",
       "fir_v2.v": "../files/fir_v2.v",
       "synth.ys": "../files/synth_control.ys",

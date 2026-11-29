@@ -17,3 +17,4 @@ find . -path ./.git -prune -o -exec touch -h -d '6 days ago' {} +
 cp /prepare/acc_v2.v src/acc.v
 g add -A
 g commit -q -m "Register the output of the accumulator"
+node /prepare/toolset.mjs > flow-toolset.json

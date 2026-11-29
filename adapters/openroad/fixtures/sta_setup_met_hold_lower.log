@@ -1,0 +1,96 @@
+Startpoint: _3408_ (rising edge-triggered flip-flop clocked by clk)
+Endpoint: _3407_ (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock network delay (ideal)
+   0.000    0.000 ^ _3408_/CLK (sg13g2_dfrbpq_1)
+   0.827    0.827 ^ _3408_/Q (sg13g2_dfrbpq_1)
+   0.352    1.179 v _1969_/Y (sg13g2_a21oi_1)
+   0.252    1.431 ^ _2031_/Y (sg13g2_o21ai_1)
+   0.199    1.630 v _2042_/Y (sg13g2_a21oi_1)
+   0.220    1.850 ^ _2102_/Y (sg13g2_o21ai_1)
+   0.195    2.044 v _2109_/Y (sg13g2_a21oi_1)
+   0.219    2.263 ^ _2155_/Y (sg13g2_o21ai_1)
+   0.195    2.458 v _2159_/Y (sg13g2_a21oi_1)
+   0.189    2.647 ^ _2191_/Y (sg13g2_o21ai_1)
+   0.160    2.808 v _2192_/Y (sg13g2_nand2_1)
+   0.182    2.990 ^ _2215_/Y (sg13g2_xnor2_1)
+   0.285    3.275 v _2236_/Y (sg13g2_nand4_1)
+   0.270    3.545 ^ _2240_/Y (sg13g2_o21ai_1)
+   0.199    3.744 v _2242_/Y (sg13g2_a21oi_1)
+   0.239    3.983 ^ _2244_/Y (sg13g2_o21ai_1)
+   0.196    4.179 v _2249_/Y (sg13g2_a21oi_1)
+   0.272    4.452 ^ _2251_/Y (sg13g2_o21ai_1)
+   0.195    4.647 v _2255_/Y (sg13g2_a221oi_1)
+   0.239    4.886 ^ _2256_/Y (sg13g2_nor3_1)
+   0.190    5.076 v _2259_/Y (sg13g2_o21ai_1)
+   0.238    5.313 v _2262_/X (sg13g2_a21o_1)
+   0.214    5.527 v _2265_/X (sg13g2_a21o_1)
+   0.213    5.741 v _2269_/X (sg13g2_a21o_1)
+   0.213    5.954 v _2272_/X (sg13g2_a21o_1)
+   0.213    6.168 v _2275_/X (sg13g2_a21o_1)
+   0.096    6.264 ^ _2277_/Y (sg13g2_nand3b_1)
+   0.190    6.454 v _2278_/Y (sg13g2_nand3_1)
+   0.192    6.646 v _2281_/X (sg13g2_and3_1)
+   0.213    6.860 v _2283_/X (sg13g2_or3_1)
+   0.211    7.070 v _2286_/X (sg13g2_a21o_1)
+   0.188    7.258 ^ _2288_/Y (sg13g2_a21oi_1)
+   0.174    7.432 v _2291_/Y (sg13g2_o21ai_1)
+   0.202    7.635 ^ _2293_/Y (sg13g2_a21oi_1)
+   0.147    7.782 v _2295_/Y (sg13g2_o21ai_1)
+   0.112    7.894 ^ _2296_/Y (sg13g2_nand2b_1)
+   0.128    8.022 v _2299_/Y (sg13g2_a21oi_1)
+   0.164    8.187 v _2306_/Y (sg13g2_xnor2_1)
+   0.109    8.295 ^ _2307_/Y (sg13g2_a21oi_1)
+   0.000    8.295 ^ _3407_/D (sg13g2_dfrbpq_1)
+            8.295   data arrival time
+
+  20.000   20.000   clock clk (rise edge)
+   0.000   20.000   clock network delay (ideal)
+   0.000   20.000   clock reconvergence pessimism
+           20.000 ^ _3407_/CLK (sg13g2_dfrbpq_1)
+  -0.213   19.787   library setup time
+           19.787   data required time
+-----------------------------------------------------------
+           19.787   data required time
+           -8.295   data arrival time
+-----------------------------------------------------------
+           11.492   slack (MET)
+
+
+Startpoint: _3376_ (rising edge-triggered flip-flop clocked by clk)
+Endpoint: _3376_ (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: min
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock network delay (ideal)
+   0.000    0.000 ^ _3376_/CLK (sg13g2_dfrbpq_1)
+   0.255    0.255 v _3376_/Q (sg13g2_dfrbpq_1)
+   0.091    0.346 v _2410_/Y (sg13g2_xnor2_1)
+   0.000    0.346 v _3376_/D (sg13g2_dfrbpq_1)
+            0.346   data arrival time
+
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock network delay (ideal)
+   0.000    0.000   clock reconvergence pessimism
+            0.000 ^ _3376_/CLK (sg13g2_dfrbpq_1)
+  -0.063   -0.063   library hold time
+           -0.063   data required time
+-----------------------------------------------------------
+           -0.063   data required time
+           -0.346   data arrival time
+-----------------------------------------------------------
+            0.409   slack (MET)
+
+
+wns max 0.000
+tns max 0.000
+worst slack max 11.492
+worst slack min 0.409

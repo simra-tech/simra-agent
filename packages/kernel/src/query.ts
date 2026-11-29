@@ -3,12 +3,13 @@
 //
 // Source "experiments": one row per measurement of each experiment (newest first). The condition of an experiment is
 // the condition of its check ("check <id>: <experiment> at <condition>" in its purpose), else the temperature and
-// params of its inputs. Source "checks": one row per verdict row of a check (default the newest check).
+// params of its inputs. Source "checks": one row per verdict row of a check (default the newest check: the check that
+// started last, and of two checks of one second the one whose verdict was written last).
 
-import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { passRuleLines } from "./passrule.ts";
 import { listExperiments, readJson } from "./records.ts";
-import { checksDir, type VerdictRecord } from "./requirements.ts";
+import { checksDir, latestVerdict, listChecks, type VerdictRecord } from "./requirements.ts";
 
 export interface QueryFilter {
 	/** "experiments" (default) or "checks". A filter on check or requirement selects "checks". */
@@ -49,6 +50,8 @@ export interface QueryResult {
 	rows: QueryRow[];
 	/** Rows that matched before the limit. */
 	matched: number;
+	/** The recorded rule and flags for each experiment shown in the table. */
+	pass_rules?: Record<string, string[]>;
 	check: string | null;
 }
 
@@ -81,13 +84,15 @@ export function queryRecords(root: string, filter: QueryFilter = {}): QueryResul
 	const limit = filter.limit ?? 200;
 	const mName = matcher(filter.measurement);
 	const rows: QueryRow[] = [];
+	const rules: Record<string, string[]> = {};
 	let check: string | null = null;
 	if (source === "checks") {
-		const dir = checksDir(root);
-		const ids = existsSync(dir) ? readdirSync(dir).filter((d) => existsSync(join(dir, d, "verdict.json"))).sort() : [];
-		check = !filter.check || filter.check === "latest" ? (ids.at(-1) ?? null) : (ids.find((d) => d === filter.check || d.startsWith(filter.check as string)) ?? null);
-		if (!check) throw new Error(filter.check && filter.check !== "latest" ? `check ${filter.check} not found` : "no check in this design root");
-		const v = readJson<VerdictRecord>(join(dir, check, "verdict.json"));
+		// "latest" is the check that started last (requirements.ts latestVerdict), not the last id in the order of the text.
+		const latest = !filter.check || filter.check === "latest";
+		const ids = latest ? [] : listChecks(root).map((c) => c.id).sort();
+		check = latest ? (latestVerdict(root)?.id ?? null) : (ids.find((d) => d === filter.check || d.startsWith(filter.check as string)) ?? null);
+		if (!check) throw new Error(latest ? "no check in this design root" : `check ${filter.check} not found`);
+		const v = readJson<VerdictRecord>(join(checksDir(root), check, "verdict.json"));
 		const mReq = matcher(filter.requirement);
 		const names = new Map(v.experiments.map((e) => [e.id, e.experiment]));
 		for (const r of v.rows) {
@@ -95,7 +100,7 @@ export function queryRecords(root: string, filter: QueryFilter = {}): QueryResul
 			if (filter.condition !== undefined && r.condition !== filter.condition) continue;
 			if (filter.status && r.status !== filter.status) continue;
 			if (filter.experiment && !(names.get(r.experiment ?? "") ?? "").toLowerCase().includes(filter.experiment.toLowerCase())) continue;
-			const lim = Array.isArray(r.limit) ? `[${r.limit.join(", ")}]` : String(r.limit);
+			const lim = Array.isArray(r.limit) ? `[${r.limit.join(", ")}]` : r.limit === null ? "-" : String(r.limit);
 			rows.push({
 				source: "check",
 				id: r.experiment ?? "-",
@@ -116,15 +121,20 @@ export function queryRecords(root: string, filter: QueryFilter = {}): QueryResul
 			if (filter.operation && e.experiment.operation !== filter.operation) continue;
 			const condition = experimentCondition(e.experiment.purpose, e.experiment.inputs ?? {});
 			if (filter.condition !== undefined && condition !== filter.condition) continue;
+			const firstRow = rows.length;
 			const ms = e.result?.measurements ?? {};
 			for (const [name, m] of Object.entries(ms)) {
 				if (!mName(name)) continue;
 				if (filter.status && m.status !== filter.status) continue;
 				rows.push({ source: "experiment", id: e.id, created_at: e.experiment.created_at, condition, name, value: m.value, unit: m.unit, status: m.status, detail: `${e.experiment.adapter.name}.${e.experiment.operation}${purpose ? `: ${purpose}` : ""}` });
 			}
+			if (firstRow < limit && rows.length > firstRow) {
+				const notes = passRuleLines(root, e.experiment, e.result);
+				if (notes.length) rules[e.id] = notes;
+			}
 		}
 	}
-	return { source, rows: rows.slice(0, limit), matched: rows.length, check };
+	return { source, rows: rows.slice(0, limit), matched: rows.length, check, ...(Object.keys(rules).length ? { pass_rules: rules } : {}) };
 }
 
 const fmt = (x: number | null) => (x === null ? "-" : Number(x.toPrecision(5)).toString());
@@ -135,5 +145,6 @@ export function formatQuery(q: QueryResult): string {
 	if (!q.rows.length) return `${head}\nno row matches the filter`;
 	const lines = [head, ["experiment", "condition", "name", "value", "unit", "status", q.source === "checks" ? "limit" : "purpose"].join("\t")];
 	for (const r of q.rows) lines.push([r.id, r.condition ?? "-", r.name, fmt(r.value), r.unit ?? "-", r.status, r.detail].join("\t"));
+	for (const [id, notes] of Object.entries(q.pass_rules ?? {})) lines.push(`experiment ${id}`, ...notes);
 	return lines.join("\n");
 }

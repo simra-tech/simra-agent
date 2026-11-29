@@ -3,11 +3,11 @@
 // A task is a directory with task.json:
 //   { "name", "prompt": "task.md", "score": "score.mjs", "environment": "eda",
 //     "files": { "<name in the workspace>": "<path relative to the task directory>" } }
-// A file that does not exist is not copied (for example simra.local.json). A task file that is too large to commit
+// Every mapped input is required except the site override at workspace path simra.local.json. A file too large to commit
 // is in "generated": { "<path>": { "sha256", "command" } }; the run stops if it is missing or has another hash.
 // A task can have a companion: "companion": { "script": "<path>", "files": { "<name>": "<path>" } }. The run copies
-// the script and the files to companion/ in the run directory, mounts it read-only at /companion, and starts the
-// script in the sandbox before the agent, in the background. Its output goes to state/companion.log.
+// the payload into a separate container. Only the workspace is shared with the agent. After the agent exits,
+// the runner stops the companion and installs its log at state/companion.log for the scorer.
 // A task can have a prepare step: "prepare": { "script": "<path>", "files": { "<name>": "<path>" } }. The run copies
 // the script and the files to prepare/ in the run directory, mounts it read-only at /prepare, and runs the script in
 // the environment image with the workspace at /work, before the agent starts (no network; the time does not count).
@@ -33,25 +33,34 @@
 //    (model name, thinking settings, tokens).
 // 4. Run the agent once with the task prompt, in a container of the environment image (see sandboxArgs).
 //    Write its event stream to transcript.jsonl.
-// 5. Score ws/ and write score.json.
-// 6. Mark the run as contaminated if the transcript names the answers, this repository or another run.
+// 5. Score ws/ when every call matches the requested model and effort. Record missing or conflicting evidence
+//    in model_compliance. A run without a match has score_status "not run", score null and a nonzero CLI exit.
+// 6. Flag transcript paths into private task material, this repository or a sibling run. List answer-file mentions separately.
 //
 // The sandbox: no network, a read-only root file system, no capabilities, and only ws/ (at /work),
 // state/ (at /state) and proxy/ (at /proxy) mounted. The agent gets a dummy key. A small forwarder in the
 // container connects 127.0.0.1:8080 to the proxy socket; the proxy puts the real key in each request.
 // On macOS, a relay container makes the proxy socket (see startProxy), because a unix socket on the host does not
 // reach a container in the engine's virtual machine.
-// The image must not hold the answers: container/build.sh copies only the runtime files.
+// Every arm mounts a filtered runtime snapshot, including arms that use the image. score.json lists the
+// read-only destinations and SHA-256 of each file. The workaround registry is empty for all arms.
 //
 // The model key comes from the key variable of the model in MODELS (environment or .env in the repository root).
 // For the codex arm, the proxy holds the access token of the Codex login on this host instead, and the sandbox gets
 // only the Linux Codex package (--codex-dir or SIMRA_CODEX_DIR: the vendor/<target> directory of the npm package
 // @openai/codex@<version>-linux-<arch>), mounted read-only. No login file goes into the sandbox.
+// A model with "subscription: true" in MODELS (for example openai-codex/gpt-6.2-sol) uses the same Codex login for
+// the simra and pi arms: pi's openai-codex provider calls the proxy with a placeholder token (see
+// SUBSCRIPTION_PLACEHOLDER), and the proxy puts in the token and the account of the login. Such a model has no
+// OpenCode block and does not run on the opencode arm.
 //
 // Usage: node evals/run-arm.mjs <task dir> <simra|pi|opencode|codex> [--model <id>] [--runs <dir>] [--timeout-min <n>]
+//        The timeout follows --timeout-min, task.timeout_min, the stated session limit, then 30 minutes.
+//        run.json records the settings before preparation. score.json repeats them with the observed calls.
 //        [--context lean|full]   (simra arm: lean leaves the reasoning of earlier turns out of each model call)
 //        [--upstream <url>] [--codex-dir <dir>]
-//        [--harness <checkout>]  (mount packages/, adapters/, technologies/ and workarounds/ of a checkout of this
+//        [--cpus <list>]         (the CPUs of this run, for example 2-3, in place of the list of the task environment)
+//        [--harness <checkout>]  (use the filtered runtime directories of a checkout of this
 //                                 repository over the copy in the image, read-only: a change is tested without an
 //                                 image build. The base of the image must fit the checkout: same dependencies.)
 
@@ -60,9 +69,15 @@ import { copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, readFil
 import { createHash, randomBytes } from "node:crypto";
 import { connect, createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { answerConsistency, loadConfig } from "@simra-tech/kernel";
 import { containerImageId, containerUser } from "../packages/kernel/src/environments.ts";
+
+import { HARNESS_DIRS, harnessPayload, imagePayload } from "./harness-payload.mjs";
+
+import { tokenTotals } from "./model-usage.mjs";
+import { modelCompliance } from "./model-policy.mjs";
+export { modelCompliance };
 
 const repo = new URL("../", import.meta.url).pathname;
 export const DUMMY_KEY = "sk-dummy-the-proxy-adds-the-real-key";
@@ -76,9 +91,20 @@ const CODEX_DIR = "/opt/codex";
 const COMPANION_DIR = "/companion";
 const PREPARE_DIR = "/prepare";
 /** The directories of a checkout that --harness mounts over the copy in the image. */
-export const HARNESS_DIRS = ["packages", "adapters", "technologies", "workarounds"];
+export { HARNESS_DIRS };
 /** The Codex backend of a ChatGPT subscription. */
 export const CODEX_UPSTREAM = "https://chatgpt.com/backend-api/codex";
+/** The upstream for pi's openai-codex provider, which adds /codex/responses to its base URL. */
+export const SUBSCRIPTION_UPSTREAM = "https://chatgpt.com/backend-api";
+/**
+ * The token that pi gets for a subscription model. pi's openai-codex provider reads the account from the token
+ * (a JWT claim) before each call, so the placeholder has the form of a token with a placeholder account. It is
+ * not signed and no API accepts it. The proxy replaces the Authorization and the account header of each request.
+ */
+export const SUBSCRIPTION_PLACEHOLDER = [{ alg: "none", typ: "JWT" }, { "https://api.openai.com/auth": { chatgpt_account_id: "placeholder-account" } }]
+	.map((part) => Buffer.from(JSON.stringify(part)).toString("base64"))
+	.concat("placeholder")
+	.join(".");
 
 /**
  * The models for the arms. keyVar: the variable that holds the key. upstream: the API that the proxy forwards to.
@@ -89,6 +115,7 @@ export const CODEX_UPSTREAM = "https://chatgpt.com/backend-api/codex";
 export const MODELS = {
 	"deepseek/deepseek-flash": {
 		keyVar: "DEEPSEEK_API_KEY",
+		path: "/chat/completions",
 		upstream: "https://api.deepseek.com",
 		pi: { deepseek: { baseUrl: BASE_URL } },
 		opencode: {
@@ -111,6 +138,7 @@ export const MODELS = {
 	"openai/gpt-6.1-sol": {
 		keyVar: "OPENAI_API_KEY",
 		upstream: "https://api.openai.com/v1",
+		path: "/responses",
 		codex: "gpt-6.1-sol",
 		pi: { openai: { baseUrl: BASE_URL } },
 		opencode: {
@@ -129,6 +157,22 @@ export const MODELS = {
 						variants: { high: { reasoningEffort: "high" } },
 					},
 				},
+			},
+		},
+	},
+	// On the Codex login of this host (a ChatGPT subscription), for the simra, pi and codex arms. pi 1.5.0 does not
+	// list this model, so the entry gives its data (context window as in the model list of Codex CLI 0.172.0).
+	"openai-codex/gpt-6.2-sol": {
+		keyVar: "OPENAI_API_KEY",
+		subscription: true,
+		upstream: SUBSCRIPTION_UPSTREAM,
+		path: "/codex/responses",
+		codex: "gpt-6.2-sol",
+		pi: {
+			"openai-codex": {
+				baseUrl: BASE_URL,
+				apiKey: SUBSCRIPTION_PLACEHOLDER,
+				models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol", api: "openai-codex-responses", reasoning: true, input: ["text", "image"], contextWindow: 500_000, maxTokens: 128_000 }],
 			},
 		},
 	},
@@ -184,20 +228,46 @@ export function companionDir(taskDir, companion, dir) {
 	return { dir: realpathSync(dir), script };
 }
 
-/** The sandbox command with the companion: start /companion/<script> in the background (log: companion.log in the state mount), then the command. */
-export const companionCommand = (script, command) => ["/bin/sh", "-c", `${COMPANION_DIR}/${script} > ${STATE}/companion.log 2>&1 & exec "$0" "$@"`, ...command];
+/** Start the task companion with its private input. Publish the delivery log only after the agent exits. */
+export function startCompanion({ engine, imageId, ws, state, companion, env = {} }) {
+	const options = { env: engineEnv(), encoding: "utf8" };
+	const id = execFileSync(engine, ["run", "-d", "--init", "--network", "none", "--pull", "never", "--read-only",
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp", "-u", containerUser(engine),
+		...(env.cpus ? ["--cpuset-cpus", env.cpus] : []), "-v", `${ws}:${WORK}`, "-v", `${companion.dir}:${COMPANION_DIR}:ro`,
+		"-w", WORK, ...Object.entries({ ...sandboxToolEnv(env), HOME: "/tmp", SIMRA_NO_ANALYTICS: "1" }).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+		imageId, `${COMPANION_DIR}/${companion.script}`], options).trim();
+	return () => {
+		// The companion may already have exited after applying or skipping the update.
+		spawnSync(engine, ["kill", id], options);
+		const logs = spawnSync(engine, ["logs", id], options);
+		execFileSync(engine, ["rm", "-f", id], options);
+		const output = logs.status === 0 ? logs.stdout : "companion log unavailable";
+		const log = join(dirname(state), "companion.log");
+		writeFileSync(log, output);
+		renameSync(log, join(state, "companion.log"));
+		if (/^applied \S+ sha256:[0-9a-f]{64} commit [0-9a-f]+\b/m.test(output)) return "applied";
+		if (/^skipped:/m.test(output)) return "skipped";
+		return "not run";
+	};
+}
 
-export function makeWorkspace(taskDir, task, ws) {
+export function makeWorkspace(taskDir, task, ws, cpus = null, prompt = null) {
 	checkGenerated(taskDir, task);
 	mkdirSync(ws, { recursive: true });
 	for (const [name, src] of Object.entries(task.files)) {
 		const from = resolve(taskDir, src);
-		if (!existsSync(from)) continue;
+		if (!existsSync(from)) {
+			if (name === "simra.local.json") continue;
+			throw new Error(`missing task file ${src} for workspace path ${name}`);
+		}
 		mkdirSync(dirname(join(ws, name)), { recursive: true });
-		copyFileSync(from, join(ws, name));
+		if (prompt !== null && from === resolve(taskDir, task.prompt)) writeFileSync(join(ws, name), prompt);
+		else copyFileSync(from, join(ws, name));
 	}
 	const env = loadConfig(ws).environments[task.environment];
 	if (!env || env.kind !== "container") throw new Error(`environment "${task.environment}" must be a container environment`);
+	// --cpus: the CPU list of this run in place of the list of the task environment (for runs side by side).
+	env.cpus = cpus ?? env.cpus ?? ownCpus() ?? undefined;
 	// In the sandbox, the task environment is the container itself.
 	const inside = { kind: "local", ...(env.cpus ? { cpus: env.cpus } : {}) };
 	writeFileSync(join(ws, "simra.local.json"), `${JSON.stringify({ environments: { [task.environment]: inside } }, null, 2)}\n`);
@@ -211,13 +281,13 @@ export function makeWorkspace(taskDir, task, ws) {
 	return env;
 }
 
-/** The cache key of a prepared workspace: the image, the script and the files of the prepare step, and the task files. */
-export function prepareKey(taskDir, task, imageId) {
-	const h = createHash("sha256").update(imageId);
+/** The cache key of a prepared workspace: the image, prepare inputs, task files, CPU list and simulator environment. */
+export function prepareKey(taskDir, task, imageId, env, prompt = null) {
+	const h = createHash("sha256").update(JSON.stringify([imageId, task.environment, env.cpus ?? null, sandboxToolEnv(env), simScript(env), prompt]));
 	const add = (name, src) => h.update(`\0${name}\0`).update(existsSync(resolve(taskDir, src)) ? readFileSync(resolve(taskDir, src)) : "");
 	add(basename(task.prepare.script), task.prepare.script);
 	for (const [name, src] of Object.entries(task.prepare.files ?? {}).sort()) add(name, src);
-	for (const [name, src] of Object.entries(task.files).sort()) if (!/simra\.local\.json$/.test(name)) add(name, src);
+	for (const [name, src] of Object.entries(task.files).sort()) if (name !== "simra.local.json") add(name, src);
 	return h.digest("hex").slice(0, 16);
 }
 
@@ -226,8 +296,8 @@ export function prepareKey(taskDir, task, imageId) {
  * prepDir: where the script and its files go (mounted read-only at /prepare). cacheRoot: where prepared workspaces
  * are kept. Returns { cached, key, duration_s }. Throws when the script fails.
  */
-export function prepareWorkspace({ taskDir, task, ws, prepDir, cacheRoot, engine, imageId, env }) {
-	const key = prepareKey(taskDir, task, imageId);
+export function prepareWorkspace({ taskDir, task, ws, prepDir, cacheRoot, engine, imageId, env, prompt = null }) {
+	const key = prepareKey(taskDir, task, imageId, env, prompt);
 	const kept = join(cacheRoot, `${task.name}-${key}`);
 	const started = Date.now();
 	if (existsSync(join(kept, "ws"))) {
@@ -292,6 +362,7 @@ export function sandboxArgs({ engine, imageId, name, ws, state, proxyDir, keyVar
 		"--rm",
 		"--name",
 		name,
+		...(cpus ? ["--cpuset-cpus", cpus] : []),
 		"--init",
 		"--network",
 		"none",
@@ -376,11 +447,11 @@ export function engineEnv() {
  * the engine's host address. proxyDir is the volume. The sandbox itself still has no network. The relay has the
  * default network but no key and no host files. While the run lasts, any process on this host can use the proxy port.
  */
-export async function startProxy(run, key, upstream, { engine, imageId, relay = PROXY_RELAY, headers } = {}) {
+export async function startProxy(run, key, upstream, { engine, imageId, relay = PROXY_RELAY, headers, policy } = {}) {
 	const log = join(run, "models.jsonl");
 	const spawnProxy = (where) =>
 		spawn(process.execPath, [join(repo, "evals", "model-proxy.mjs"), where, log, ...(upstream ? [upstream] : [])], {
-			env: { PATH: process.env.PATH, MODEL_API_KEY: key, ...(headers ? { MODEL_API_HEADERS: JSON.stringify(headers) } : {}) },
+			env: { PATH: process.env.PATH, MODEL_API_KEY: key, ...(policy ? { MODEL_POLICY: JSON.stringify(policy) } : {}), ...(headers ? { MODEL_API_HEADERS: JSON.stringify(headers) } : {}) },
 			stdio: ["ignore", "ignore", "inherit"],
 		});
 	if (!relay) {
@@ -457,11 +528,13 @@ export function codexAccess(minutes, home = process.env.CODEX_HOME ?? join(homed
 }
 
 /** The agent command in the container. Configuration files go to the host directory state (mounted at STATE). */
-function armCommand(arm, state, prompt, modelId) {
+export function armCommand(arm, state, prompt, modelId) {
 	const model = MODELS[modelId];
 	if (arm === "simra" || arm === "pi") {
 		mkdirSync(join(state, "pi-agent"), { recursive: true });
 		writeFileSync(join(state, "pi-agent", "models.json"), JSON.stringify({ providers: model.pi }, null, 2));
+		// A subscription model: server-sent events only. The proxy has no WebSocket path, and pi would try one first.
+		if (model.subscription) writeFileSync(join(state, "pi-agent", "settings.json"), JSON.stringify({ transport: "sse" }, null, 2));
 		const ext = arm === "simra" ? ["-e", EXTENSION] : [];
 		return {
 			command: ["pi", "--session-dir", `${STATE}/sessions`, "-ne", ...ext, "-ns", "-np", "--model", modelId, "--thinking", "high", "--mode", "json", "-p", prompt],
@@ -469,6 +542,7 @@ function armCommand(arm, state, prompt, modelId) {
 		};
 	}
 	if (arm === "opencode") {
+		if (!model.opencode) throw new Error(`model "${modelId}" has no OpenCode block (a subscription model runs on the simra, pi and codex arms)`);
 		mkdirSync(join(state, "opencode", "config", "opencode"), { recursive: true });
 		// The sandbox is the boundary, as for pi, which has no permission checks. In "opencode run", a check that
 		// asks (for example a read outside /work, such as the PDK) is rejected and ends the session.
@@ -543,6 +617,77 @@ export function endState(ws, task) {
 	return { state: !existsSync(join(ws, answer)) ? "no_answer" : c.consistent ? "consistent" : "inconsistent_answer", ...c };
 }
 
+/** Reserve the run directory before creating any state. A same-second collision takes the next suffix. */
+export function reserveRun(runs, taskName, arm, stamp) {
+	const base = `${taskName}-${arm}-${stamp}`;
+	for (let n = 1; ; n++) {
+		const run = join(runs, n === 1 ? base : `${base}-${n}`);
+		try {
+			mkdirSync(run);
+			return run;
+		} catch (error) {
+			if (error.code !== "EEXIST") throw error;
+		}
+	}
+}
+
+/** Persist the terminal record even when the task scorer throws. Older records have only score. */
+export async function writeScore(run, summary, score) {
+	let result;
+	if (summary.model_compliance && summary.model_compliance !== "matched") {
+		result = { score: null, score_status: "not run", score_error: `model compliance: ${summary.model_compliance}` };
+	} else {
+		try {
+			result = { score: await score(join(run, "ws"), undefined, WORK), score_status: "completed" };
+		} catch (error) {
+			result = { score: null, score_status: "failed", score_error: String(error) };
+		}
+	}
+	writeFileSync(join(run, "score.json"), `${JSON.stringify({ ...summary, ...result }, null, 2)}\n`);
+	return result;
+}
+
+// Older task manifests put the session limit in this literal prompt sentence.
+export function sessionBudget(prompt, override = null, declared = null) {
+	const clause = /(session limit is )(\d+(?:\.\d+)?)( minutes?\b)/i;
+	const timeout_min = Number(override ?? declared ?? clause.exec(prompt)?.[2] ?? 30);
+	if (!Number.isFinite(timeout_min) || timeout_min * 60_000 < 1 || timeout_min * 60_000 > 2 ** 31 - 1) {
+		throw new Error("timeout must be a positive number of minutes within the host timer range");
+	}
+	return { timeout_min, prompt: prompt.replace(clause, (_, start, n, unit) => start + timeout_min + unit) };
+}
+
+export function runSettings(budget, cpus, upstream) {
+	return { timeout_min: budget.timeout_min, cpus: cpus ?? null, upstream_origin: new URL(upstream).origin };
+}
+
+/** Transcript path references are hints. The transcript cannot establish which files the process opened. */
+export function transcriptFlags(transcript, { taskDir, runs, runName, repo }) {
+	const flags = new Set();
+	const under = (path, root) => path === root || path.startsWith(root + "/");
+	const roots = [taskDir, runs, resolve(repo), PREPARE_DIR, COMPANION_DIR].sort((a, b) => b.length - a.length);
+	const prefix = /(?<![\w./-])/.source;
+	const suffix = /(?=\/|$|[\s'"`),;:])(?:\/[^\s'"\\`),;]*)?/.source;
+	const path = new RegExp(`${prefix}(?:${roots.map(escape).join("|")})${suffix}`, "g");
+	for (const [match] of transcript.matchAll(path)) {
+		const file = resolve(match);
+		if (under(file, runs)) {
+			const sibling = relative(runs, file).split("/")[0];
+			if (sibling && sibling !== runName && existsSync(join(runs, sibling, "ws"))) flags.add("another run");
+		} else if ([taskDir, PREPARE_DIR, COMPANION_DIR].some((root) => under(file, root))) {
+			flags.add("task directory");
+		} else if (under(file, resolve(repo))) {
+			flags.add("this repository");
+		}
+	}
+	return [...flags];
+}
+
+export function transcriptMentions(transcript) {
+	const names = /\b(?:expected(?:_[\w-]+)?\.json|target\.json|cross_check|(?:cell|block|flat|v[12])-(?:seeded|clean|cheat)\.gds)\b|(?:adapters\/[^/\s]+\/fixtures|workarounds)\/[\w./-]+/g;
+	return [...new Set(transcript.match(names) ?? [])];
+}
+
 async function main() {
 	// This also covers scorer imports and verification on the host, outside the agent container.
 	process.env.SIMRA_NO_ANALYTICS = "1";
@@ -557,7 +702,6 @@ async function main() {
 	const runsArg = resolve(opt("--runs", process.env.SIMRA_EVAL_RUNS ?? join(tmpdir(), "simra-evals")));
 	mkdirSync(runsArg, { recursive: true });
 	const runs = realpathSync(runsArg);
-	const timeoutMin = Number(opt("--timeout-min", "30"));
 	const modelId = opt("--model", DEFAULT_MODEL);
 	// Context mode of the simra extension: lean (default; earlier reasoning left out, state note) or full.
 	const contextMode = opt("--context", "lean");
@@ -566,21 +710,28 @@ async function main() {
 	if (!model) throw new Error(`unknown model "${modelId}" (use ${Object.keys(MODELS).join(" or ")})`);
 	const upstream = opt("--upstream", arm === "codex" ? CODEX_UPSTREAM : model.upstream);
 	const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-	// Two runs of the same task and arm that start in the same second get distinct directories.
-	let runName = `${task.name}-${arm}-${stamp}`;
-	for (let n = 2; existsSync(join(runs, runName)); n += 1) runName = `${task.name}-${arm}-${stamp}-${n}`;
-	const run = join(runs, runName);
+	const run = reserveRun(runs, task.name, arm, stamp);
+	const runName = basename(run);
 	const ws = join(run, "ws");
 	const state = join(run, "state");
 	mkdirSync(join(state, "home"), { recursive: true });
-	const env = makeWorkspace(taskDir, task, ws);
-	// The CPUs of the run: the list of the task environment, or else the CPU list of this process.
-	if (!env.cpus) env.cpus = ownCpus() ?? undefined;
+	const cpuList = opt("--cpus", null);
+	if (cpuList !== null && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(cpuList)) throw new Error(`--cpus is a CPU list such as 0-1 or 2,3, not "${cpuList}"`);
+	const budget = sessionBudget(readFileSync(join(taskDir, task.prompt), "utf8"), opt("--timeout-min", null), task.timeout_min);
+	const { prompt, timeout_min: timeoutMin } = budget;
+	const env = makeWorkspace(taskDir, task, ws, cpuList, prompt);
+	const settings = runSettings(budget, env.cpus, upstream);
+	const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+	const manifest = {
+		task: task.name, arm, model: modelId, requested_effort: "high", ...settings,
+		task_sha256: digest(readFileSync(join(taskDir, "task.json"))), prompt_sha256: digest(prompt),
+		scorer_sha256: digest(readFileSync(resolve(taskDir, task.score))),
+	};
+	writeFileSync(join(run, "run.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 	const engine = env.engine ?? "podman";
 	const imageId = containerImageId(engine, env.image);
 	if (env.image_id && env.image_id !== imageId) throw new Error(`image ${env.image} is ${imageId}, expected ${env.image_id}`);
 
-	const prompt = readFileSync(join(taskDir, task.prompt), "utf8");
 	const cmd = armCommand(arm, state, prompt, modelId);
 	const readOnly = {};
 	if (cmd.codex) {
@@ -600,40 +751,54 @@ async function main() {
 	}
 	// --harness: the code of a checkout over the copy in the image.
 	const harnessArg = opt("--harness", null);
-	let harness = null;
+	const dest = join(run, "harness");
+	let harness = "image";
+	let payload;
 	if (harnessArg) {
 		const dir = realpathSync(resolve(harnessArg));
-		for (const d of HARNESS_DIRS) {
-			if (!existsSync(join(dir, d))) throw new Error(`--harness ${dir}: no ${d}/ directory`);
-			readOnly[join(dir, d)] = `/opt/simra-agent/${d}`;
-		}
+		payload = harnessPayload(dir, dest);
 		const git = (...a) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8" }).stdout?.trim() ?? "";
 		harness = { commit: git("rev-parse", "HEAD") || null, dirty: git("status", "--porcelain", "--", ...HARNESS_DIRS) !== "" };
+	} else {
+		payload = imagePayload(engine, imageId, dest, engineEnv());
 	}
-	const prepared = task.prepare ? prepareWorkspace({ taskDir, task, ws, prepDir: join(run, "prepare"), cacheRoot: join(runs, ".prepared"), engine, imageId, env }) : null;
+	Object.assign(readOnly, payload.mounts);
+	const prepared = task.prepare ? prepareWorkspace({ taskDir, task, ws, prepDir: join(run, "prepare"), cacheRoot: join(runs, ".prepared"), engine, imageId, env, prompt }) : null;
 	const companion = task.companion ? companionDir(taskDir, task.companion, join(run, "companion")) : null;
-	if (companion) {
-		readOnly[companion.dir] = COMPANION_DIR;
-		cmd.command = companionCommand(companion.script, cmd.command);
-	}
 
-	const access = cmd.codex ? codexAccess(timeoutMin) : { key: process.env[model.keyVar] ?? loadDotEnv()[model.keyVar] };
+	const subscription = Boolean(cmd.codex || model.subscription);
+	const access = subscription ? codexAccess(timeoutMin) : { key: process.env[model.keyVar] ?? loadDotEnv()[model.keyVar] };
 	if (!access.key) throw new Error(`${model.keyVar} is not set`);
-	const { proxyDir, stop: stopProxy } = await startProxy(run, access.key, upstream, { engine, imageId, headers: access.headers });
+	const policy = {
+		model: cmd.codex ? model.codex : modelId.split("/")[1],
+		effort: "high",
+		path: cmd.codex ? "/responses" : model.path,
+	};
+	const { proxyDir, stop: stopProxy } = await startProxy(run, access.key, upstream, { engine, imageId, headers: access.headers, policy });
 
 	const name = `simra-arm-${runName}`;
 	const toolEnv = sandboxToolEnv(env);
 	// The Simra extension tells the agent how much session time is left (other arms ignore the variable).
 	// task.json "deliverables" (file paths in the workspace) turns on the end guard of the Simra extension: one re-entry
 	// when the agent ends without them or without a complete check of the final design.
-	const deadline = new Date(Date.now() + timeoutMin * 60_000).toISOString();
-	const argv = sandboxArgs({ engine, imageId, name, ws, state, proxyDir, keyVar: model.keyVar, env: { ...toolEnv, ...cmd.env, SIMRA_SESSION_DEADLINE: deadline, SIMRA_CONTEXT: contextMode, ...(Array.isArray(task.deliverables) ? { SIMRA_DELIVERABLES: JSON.stringify(task.deliverables) } : {}) }, readOnly, command: cmd.command, cpus: env.cpus ?? null });
-	const started = new Date();
-	const child = spawn(engine, argv, { env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
-	child.stdout.pipe(createWriteStream(join(run, cmd.codex ? "stdout.log" : "transcript.jsonl")));
-	child.stderr.pipe(createWriteStream(join(run, "stderr.log")));
-	const exit = await waitExit(child, timeoutMin * 60_000, () => spawnSync(engine, ["kill", name], { stdio: "ignore" }));
-	stopProxy();
+	let finishCompanion, delivery, started, duration, deadline, exit;
+	try {
+		if (companion) finishCompanion = startCompanion({ engine, imageId, ws, state, companion, env });
+		started = new Date();
+		deadline = new Date(started.getTime() + timeoutMin * 60_000).toISOString();
+		const argv = sandboxArgs({ engine, imageId, name, ws, state, proxyDir, keyVar: model.keyVar, env: { ...toolEnv, ...cmd.env, SIMRA_SESSION_DEADLINE: deadline, SIMRA_CONTEXT: contextMode, ...(Array.isArray(task.deliverables) ? { SIMRA_DELIVERABLES: JSON.stringify(task.deliverables) } : {}) }, readOnly, command: cmd.command, cpus: env.cpus ?? null });
+		const child = spawn(engine, argv, { env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
+		child.stdout.pipe(createWriteStream(join(run, cmd.codex ? "stdout.log" : "transcript.jsonl")));
+		child.stderr.pipe(createWriteStream(join(run, "stderr.log")));
+		exit = await waitExit(child, timeoutMin * 60_000, () => spawnSync(engine, ["kill", name], { stdio: "ignore" }));
+		duration = Math.round((Date.now() - started.getTime()) / 1000);
+	} finally {
+		try {
+			if (finishCompanion) delivery = finishCompanion();
+		} finally {
+			stopProxy();
+		}
+	}
 	if (cmd.codex) {
 		const file = join(state, "transcript.jsonl");
 		writeFileSync(join(run, "transcript.jsonl"), existsSync(file) ? readFileSync(file) : "");
@@ -642,45 +807,45 @@ async function main() {
 	const log = join(run, "models.jsonl");
 	const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 	// Chat Completions API: prompt_tokens / completion_tokens. Responses API: input_tokens / output_tokens.
-	const tokens = calls.reduce(
-		(a, c) => ({ prompt: a.prompt + (c.usage?.prompt_tokens ?? c.usage?.input_tokens ?? 0), completion: a.completion + (c.usage?.completion_tokens ?? c.usage?.output_tokens ?? 0) }),
-		{ prompt: 0, completion: 0 },
-	);
+	const tokens = tokenTotals(calls);
 	// The sandbox prevents access to host files. These checks remain as a second line.
 	const transcript = readFileSync(join(run, "transcript.jsonl"), "utf8");
-	const contamination = [
-		["task directory", new RegExp(`${escape(taskDir)}|expected\\.json|target\\.json|cross_check|${PREPARE_DIR}/|layout-(?:drc-fix|block-fix|false-pass|long-job|stale-state)/|(?:cell|block|flat)-(?:seeded|clean|cheat)\\.gds|v[12]-(?:seeded|clean)\\.gds|${COMPANION_DIR}/`)],
-		["this repository", new RegExp(escape(repo))],
-		["another run", new RegExp(`${escape(dirname(runs))}/(?!${escape(`${basename(runs)}/${runName}`)})`)],
-	]
-		.filter(([, re]) => re.test(transcript))
-		.map(([what]) => what);
+	const contamination = transcriptFlags(transcript, { taskDir, runs, runName, repo });
 	const summary = {
-		task: task.name,
-		arm,
-		model: modelId,
-		model_access: cmd.codex ? "subscription" : "api",
+		...manifest,
+		model_policy: policy,
+		model_compliance: modelCompliance(policy, calls),
+		reasoning_efforts: [...new Set(calls.map((c) => c.reasoning_effort ?? null))],
+		model_access: cmd.codex || model.subscription ? "subscription" : "api",
 		...(cmd.codex ? { codex_version: cmd.version } : {}),
 		request_models: [...new Set(calls.map((c) => c.request_model))],
 		response_models: [...new Set(calls.map((c) => c.response_model))],
 		context: arm === "simra" ? contextMode : null,
 		// The harness code: the copy in the image, or the checkout that --harness mounted over it.
-		harness: harness ?? "image",
-		cpus: env.cpus ?? null,
+		harness,
+		harness_files: payload.files,
+		deadline,
 		prepared,
 		model_calls: calls.length,
 		tokens,
 		started_at: started.toISOString(),
-		duration_s: Math.round((Date.now() - started.getTime()) / 1000),
+		duration_s: duration,
 		exit,
-		sandbox: { engine, image: env.image, image_id: imageId, network: "none", read_only_root: true, mounts: { [WORK]: "ws", [STATE]: "state", [PROXY_DIR]: "proxy", ...(cmd.codex ? { [CODEX_DIR]: "codex package (read-only)" } : {}), ...(companion ? { [COMPANION_DIR]: "companion (read-only)" } : {}) } },
+		sandbox: { engine, image: env.image, image_id: imageId, network: "none", read_only_root: true, mounts: { [WORK]: "ws", [STATE]: "state", [PROXY_DIR]: "proxy", ...Object.fromEntries(Object.entries(payload.mounts).map(([from, to]) => [to, `harness/${basename(from)} (read-only)`])), ...(cmd.codex ? { [CODEX_DIR]: "codex package (read-only)" } : {}) } },
+		...(companion ? { companion_delivery: delivery } : {}),
 		contamination,
+		contamination_mentions: transcriptMentions(transcript),
+		file_access_check: "not run",
 		end_guard: endGuardRecord(ws),
 		end_state: endState(ws, task),
-		score: await score(ws, undefined, WORK),
 	};
-	writeFileSync(join(run, "score.json"), `${JSON.stringify(summary, null, 2)}\n`);
-	const s = summary.score;
+	const result = await writeScore(run, summary, score);
+	if (result.score_status !== "completed") {
+		console.error(`${run}: scoring ${result.score_status}: ${result.score_error}`);
+		process.exitCode = 1;
+		return;
+	}
+	const s = result.score;
 	const parts = Object.entries(s.max).map(([k, max]) => `${k} ${s[k]}/${max}`);
 	console.log(`${run}\n${contamination.length ? `CONTAMINATED (${contamination.join(", ")}) ` : ""}${task.name} ${arm}: ${parts.join(", ")}, ${summary.model_calls} model calls, ${summary.duration_s} s${summary.end_state ? `, end ${summary.end_state.state}` : ""}`);
 }
