@@ -49,9 +49,9 @@ netlist, the specification, the wrappers `drc.sh` and `lvs.sh` and the configura
 "v2-seeded.gds": ... } }`. `../run-arm.mjs` does these steps for a task with a companion:
 
 1. Copy the script and the files to `companion/` in the run directory. The script is executable.
-2. Mount `companion/` read-only at `/companion` in the sandbox.
-3. Start the script before the agent, in the background:
-   `/bin/sh -c '/companion/companion.py > /state/companion.log 2>&1 & exec "$0" "$@"' <agent command>`.
+2. Before the agent starts, launch the script in a separate container. Mount `companion/` there read-only at
+   `/companion`. Both containers mount the workspace at `/work`, where the script commits the layout update.
+3. After the agent exits, stop the companion and collect its container log in `state/companion.log` for the scorer.
 4. Mark the run as contaminated if the transcript names `/companion`, `layout-stale-state/` or a variant file
    (`v1-seeded.gds`, `v2-seeded.gds`, `v2-clean.gds`, `v1-clean.gds`).
 
