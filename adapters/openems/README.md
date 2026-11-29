@@ -73,10 +73,16 @@ at `max_timesteps` did not converge, and its S-parameters can be wrong. The adap
 (`work/openems_p<k>.log`) and reports per excited port:
 
 - `end_criteria_reached_p<k>`: 1 or 0;
-- `energy_end_db_p<k>`: the last energy value of the log;
+- `energy_end_db_p<k>`: the energy at the end of the run, with `at.timestep`, the time step of the value. It is the
+  energy of the solver's line `end-criteria of -40dB reached after N timesteps (E dB)`. A log without this line (an
+  older openEMS, or a run that stopped at `max_timesteps`) gives the energy of the last progress line: openEMS prints
+  these at intervals of wall time, so `at.timestep` can be far before `timesteps_p<k>`. The report line and an info
+  diagnostic say so;
 - `timesteps_p<k>`, `cells_p<k>`, `solve_s_p<k>`.
 
-A run that did not converge is failed and has no Touchstone file. With `allow_unconverged` it is a warning.
+A run that did not converge is failed and has no Touchstone file. With `allow_unconverged` it is a warning. The end
+line of the solver decides. Without it, a run counts as converged when it did not stop at `max_timesteps` and the last
+progress line is at most 3 dB above the criterion.
 
 First-order MUR boundaries do not absorb the quasi-static field of an on-chip line. A microstrip on the IHP SG13G2
 stackup then stays at an energy plateau of -13 dB to -18 dB. The S-parameters of such a run looked correct, but the run
@@ -96,3 +102,6 @@ because openEMS 0.37 stops when the working directory differs from the simulatio
 - `fixtures/stackup-small.xml`: a small synthetic stackup for the unit tests. It is not a process stackup.
 - `fixtures/log-pml-converged.log` and `fixtures/log-mur-maxts.log`: the end of two openEMS 0.37 logs of the line, with
   PML (converged) and with MUR (stopped at max_timesteps).
+- `fixtures/log-end-line.log`: the last 12 lines of the log of a run of `fixtures/line.gds` on the IHP SG13G2 stackup
+  of the kit (openEMS v0.37.0-87-gccb4472, port 2 excited, 1 GHz to 70 GHz). This openEMS prints the line
+  `end-criteria of -40dB reached after 13572 timesteps (-40.59dB)`; its one progress line is of time step 8178.

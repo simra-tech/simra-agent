@@ -394,28 +394,55 @@ def read_polygons(gds, cell_name, stackup, layer_names, merge_um=None, cut=None)
 
 # --------------------------------------------------------------------------------------------------------- logs
 ENERGY = re.compile(r"Timestep:\s*(\d+).*Energy:\s*~?\s*([0-9.eE+-]+)\s*\(\s*(-?)\s*([0-9.]+)\s*dB\)")
+ENDED = re.compile(r"end-criteria of\s*-?[0-9.]+\s*dB reached after\s*(\d+)\s*timesteps\s*\(\s*(-?)\s*([0-9.]+)\s*dB\)")
 MAXTS = "Max. number of timesteps was reached"
 TIMEFOR = re.compile(r"Time for (\d+) iterations with ([0-9.]+) cells\s*:\s*([0-9.]+) sec")
 
 
 def read_log(text, end_criteria_db):
-    """Convergence of one openEMS run from its log: {timesteps, cells, energy_end_db, end_criteria_reached, solve_s}."""
-    out = {"timesteps": None, "cells": None, "energy_end_db": None, "end_criteria_reached": False, "solve_s": None}
+    """Convergence of one openEMS run from its log: {timesteps, cells, energy_end_db, energy_timestep,
+    end_criteria_reached, solve_s}. energy_timestep is the timestep that energy_end_db belongs to.
+
+    A solver that reached the criterion says so in one line, "end-criteria of -40dB reached after N timesteps (E dB)":
+    E is the energy at the last timestep, and this line decides. The progress lines come at intervals of wall time, so
+    the last one can be far before the end. A log without the line (an older openEMS, or a run that did not reach the
+    criterion) gives the energy of the last progress line with the timestep of that line; such a run counts as
+    converged only when it did not stop at max_timesteps and this energy is not far above the criterion."""
+    out = {"timesteps": None, "cells": None, "energy_end_db": None, "energy_timestep": None, "end_criteria_reached": False,
+           "solve_s": None}
     last = None
     for m in ENERGY.finditer(text):
         last = m
     if last:
-        out["timesteps"], out["energy_end_db"] = int(last.group(1)), float(last.group(3) + last.group(4))
+        out["timesteps"] = out["energy_timestep"] = int(last.group(1))
+        out["energy_end_db"] = float(last.group(3) + last.group(4))
     t = None
     for m in TIMEFOR.finditer(text):
         t = m
     if t:
         out["timesteps"], out["cells"], out["solve_s"] = int(t.group(1)), int(float(t.group(2))), float(t.group(3))
+    ended = None
+    for m in ENDED.finditer(text):
+        ended = m
+    if ended:
+        out["energy_timestep"], out["energy_end_db"] = int(ended.group(1)), float(ended.group(2) + ended.group(3))
+        if not t:
+            out["timesteps"] = out["energy_timestep"]
+        out["end_criteria_reached"] = MAXTS not in text
+        return out
     out["end_criteria_reached"] = bool(t) and MAXTS not in text
     if out["end_criteria_reached"] and out["energy_end_db"] is not None and out["energy_end_db"] > end_criteria_db + 3:
-        # the last energy line comes before the final step; a value far above the criterion is a contradiction
+        # no statement of the solver, and the last progress line is far above the criterion: not shown as converged
         out["end_criteria_reached"] = False
     return out
+
+
+def energy_text(c):
+    """"energy E dB after N timesteps", or with the timestep of E when E is of a progress line before the end."""
+    if c.get("energy_timestep") in (None, c.get("timesteps")):
+        return "energy %s dB after %s timesteps" % (c.get("energy_end_db"), c.get("timesteps"))
+    return "energy %s dB at timestep %s (the last progress line of the log, not the final energy), %s timesteps" % (
+        c.get("energy_end_db"), c["energy_timestep"], c.get("timesteps"))
 
 
 # ---------------------------------------------------------------------------------------------------- Touchstone
@@ -456,6 +483,9 @@ def column_measurements(conv, allow):
         for name, unit in (("energy_end_db", "dB"), ("timesteps", None), ("cells", None), ("solve_s", "s")):
             v = c.get(name)
             m["%s_p%s" % (name, k)] = measured(v, unit) if v is not None else failed_m(unit, "not in the openEMS log")
+        if c.get("energy_end_db") is not None and c.get("energy_timestep") is not None:
+            # the timestep of the energy value: the last timestep, or an earlier one when the log has no final energy
+            m["energy_end_db_p%s" % k]["at"] = {"timestep": c["energy_timestep"]}
     return m
 
 
@@ -541,9 +571,13 @@ def simulate(request):
         c = conv[str(k)]
         if not c["end_criteria_reached"]:
             diagnostics.append({"severity": "warning" if allow else "error", "source": "openems",
-                                "message": "port %d: the end criterion %g dB was not reached (energy %s dB after %s timesteps); the "
+                                "message": "port %d: the end criterion %g dB was not reached (%s); the "
                                            "S-parameters can be wrong. Check the boundaries (MUR does not absorb the static field; "
-                                           "use PML_8) and max_timesteps" % (k, plan["end_criteria_db"], c["energy_end_db"], c["timesteps"])})
+                                           "use PML_8) and max_timesteps" % (k, plan["end_criteria_db"], energy_text(c))})
+        elif c["energy_timestep"] != c["timesteps"]:
+            diagnostics.append({"severity": "info", "source": "openems", "message": (
+                "port %d: the log has no final energy; energy_end_db_p%d is the last progress line, timestep %s of %s"
+                % (k, k, c["energy_timestep"], c["timesteps"]))})
     n = len(plan["ports"])
     doc = {"schema": COLUMNS_SCHEMA, "cell": cell, "ports": [p["name"] for p in plan["ports"]],
            "r_ohm": [p["r_ohm"] for p in plan["ports"]], "f_hz": plan["f_hz"], "columns": columns, "convergence": conv,
@@ -569,8 +603,8 @@ def simulate(request):
     return {"contract": CONTRACT, "status": "failed" if errors else "completed", "tool": dict(TOOL), "input_files": files,
             "outputs": outputs, "measurements": measurements, "diagnostics": diagnostics, "commands": commands,
             "report": ["openEMS: cell %s, %d ports, excited %s, %d cells" % (cell, n, ",".join(str(k) for k in plan["excite"]), plan["cells"])]
-            + ["port %s: %s, energy %s dB after %s timesteps, %s s" % (k, "converged" if c["end_criteria_reached"] else "NOT converged",
-                                                                     c["energy_end_db"], c["timesteps"], c["solve_s"]) for k, c in conv.items()]}
+            + ["port %s: %s, %s, %s s" % (k, "converged" if c["end_criteria_reached"] else "NOT converged", energy_text(c),
+                                        c["solve_s"]) for k, c in conv.items()]}
 
 
 def check_deembed(deembed, n):

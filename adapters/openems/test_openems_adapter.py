@@ -121,6 +121,40 @@ class Log(unittest.TestCase):
         self.assertEqual(c["timesteps"], 200000)
         self.assertAlmostEqual(c["energy_end_db"], -13.49)
 
+    def test_the_final_energy_is_the_end_line_of_the_solver(self):
+        # fixtures/log-end-line.log: the solver says "end-criteria of -40dB reached after 13572 timesteps (-40.59dB)".
+        # The one progress line before it is of timestep 8178, with -14.39 dB.
+        c = self.read("log-end-line.log")
+        self.assertTrue(c["end_criteria_reached"])
+        self.assertEqual((c["timesteps"], c["energy_timestep"], c["cells"]), (13572, 13572, 74412))
+        self.assertAlmostEqual(c["energy_end_db"], -40.59)
+        m = oa.column_measurements({"1": c}, False)
+        self.assertEqual((m["end_criteria_reached_p1"]["value"], m["energy_end_db_p1"]["value"]), (1, -40.59))
+        self.assertEqual(m["energy_end_db_p1"]["at"], {"timestep": 13572})
+        self.assertEqual(oa.energy_text(c), "energy -40.59 dB after 13572 timesteps")
+        # The same log without the end line (an openEMS that does not print it): the energy is of the progress line,
+        # with the timestep of that line, and a value so far above the criterion is not shown as converged.
+        with open(os.path.join(FIX, "log-end-line.log")) as fh:
+            text = "".join(line for line in fh if "end-criteria" not in line)
+        c = oa.read_log(text, -40)
+        self.assertFalse(c["end_criteria_reached"])
+        self.assertEqual((c["timesteps"], c["energy_timestep"], c["energy_end_db"]), (13572, 8178, -14.39))
+        self.assertEqual(oa.column_measurements({"1": c}, False)["energy_end_db_p1"]["at"], {"timestep": 8178})
+        self.assertIn("at timestep 8178 (the last progress line of the log, not the final energy), 13572 timesteps", oa.energy_text(c))
+        # Controls: a log whose last progress line is the last timestep, and a column file of an earlier adapter
+        # (no energy_timestep) stays readable.
+        c = self.read("log-pml-converged.log")
+        self.assertEqual((c["end_criteria_reached"], c["timesteps"], c["energy_timestep"]), (True, 17010, 17010))
+        old = {"end_criteria_reached": True, "energy_end_db": -41.0, "timesteps": 17000, "cells": 1000, "solve_s": 2.0}
+        m = oa.column_measurements({"1": old}, False)
+        self.assertEqual(m["energy_end_db_p1"], {"value": -41.0, "unit": "dB", "status": "measured"})
+        self.assertEqual(oa.energy_text(old), "energy -41.0 dB after 17000 timesteps")
+
+    def test_the_end_line_does_not_hide_the_timestep_limit(self):
+        c = self.read("log-mur-maxts.log")
+        self.assertEqual((c["end_criteria_reached"], c["energy_timestep"], c["timesteps"]), (False, 197190, 200000))
+        self.assertIn("at timestep 197190", oa.energy_text(c))
+
     def test_cut_log_is_not_converged(self):
         self.assertFalse(oa.read_log("[@ 4s] Timestep: 2835 || Energy: ~7.13e-23 (- 0.00dB)\n", -40)["end_criteria_reached"])
 
