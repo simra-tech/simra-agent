@@ -20,7 +20,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { experimentDir, loadExperiment, runCheck } from "@simra-tech/kernel";
+import { experimentDir, loadExperiment, logicalLines, runCheck } from "@simra-tech/kernel";
 import { numbersIn, readTexts, shown, within } from "../ota-corners/score.mjs";
 
 export const METRICS = ["gain_db", "ugf_hz", "pm_deg", "idd_a"];
@@ -83,7 +83,7 @@ export function sweep([low, high]) {
  * nodes and a model; an R or C line has 2 nodes and a value (in params.value). Other lines are errors.
  */
 export function parseOta(text) {
-	const lines = text.replace(/\r/g, "").replace(/\n\+/g, " ").split("\n").map((l) => l.replace(/[;$].*$/, "").trim());
+	const lines = logicalLines(text.replace(/\/\/.*$/gm, "")).map((line) => line.text);
 	const start = lines.findIndex((l) => /^\.subckt\s+ota\b/i.test(l));
 	const end = lines.findIndex((l, i) => i > start && /^\.ends\b/i.test(l));
 	if (start < 0 || end < 0) return { errors: ["no .subckt ota ... .ends"] };
@@ -91,7 +91,7 @@ export function parseOta(text) {
 	const errors = [];
 	for (const line of lines.slice(start + 1, end)) {
 		if (line === "" || line.startsWith("*")) continue;
-		const t = line.split(/\s+/);
+		const t = line.replace(/\s*=\s*/g, "=").split(/\s+/);
 		const name = t[0].toUpperCase();
 		const kind = name[0];
 		const n = kind === "X" ? 4 : 2;

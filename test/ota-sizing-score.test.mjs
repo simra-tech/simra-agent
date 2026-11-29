@@ -174,3 +174,16 @@ test("verify: the design part is the experiment with the operation check_design,
 	assert.equal(readFileSync(join(dir, "root", "x.spice"), "utf8"), "* design\n");
 	assert.equal(out.tt.worst.gain_db.pass, true);
 });
+
+test("assignment spacing preserves OTA topology and gate area on both PDKs", () => {
+	for (const name of Object.keys(TASKS)) {
+		const { original, task } = loadTask(taskDir(name));
+		const fixed = resize(original, FIXES[name]);
+		assert.deepEqual(checkTopology(original, fixed), []);
+		for (const sep of ["=", " =", "= ", " = "]) {
+			const design = fixed.replaceAll("=", sep).replace(/ (l\s*=)/i, " // width\n  + $1");
+			assert.deepEqual(checkTopology(original, design), []);
+			assert.equal(gateArea(design, task.length_unit_m), TASKS[name].fix_area);
+		}
+	}
+});
