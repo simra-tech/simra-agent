@@ -240,6 +240,23 @@ export function recordDecision(root: string, input: DecisionInput, now = new Dat
 	return record;
 }
 
+/**
+ * The requirement ids and the assumption ids of requirements.json. null: the design root has no such file, or the
+ * file cannot be read (the check then says what is wrong with it; a decision can still be recorded).
+ */
+function requirementIds(root: string): { requirement: string[]; assumption: string[] } | null {
+	const path = join(root, "requirements.json");
+	if (!existsSync(path)) return null;
+	try {
+		const file = readJson<{ requirements?: unknown; assumptions?: unknown }>(path);
+		const requirement = (Array.isArray(file.requirements) ? file.requirements : []).map((r) => (r as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === "string");
+		const assumption = file.assumptions && typeof file.assumptions === "object" ? Object.keys(file.assumptions) : [];
+		return { requirement, assumption };
+	} catch {
+		return null;
+	}
+}
+
 /** A file reference of affects as a path relative to the design root. It throws for a path outside the root. */
 function affectPath(root: string, ref: string): string {
 	const path = relative(resolve(root), resolve(root, ref.trim()));
@@ -540,7 +557,15 @@ export function formatCited(d: DecisionRecord): string {
 export function statusText(d: DecisionRecord): string {
 	const last = lastAnswer(d);
 	if (!last) return d.status === "adopted" ? "adopted by policy (no answer of the owner)" : d.status;
-	return `${last.answer} by ${last.by} ${last.at}${last.via === "cli" && !last.terminal ? " (command line, not from a terminal)" : ""}`;
+	return `${last.answer} by ${last.by} ${last.at}${answerOrigin(last)}`;
+}
+
+/**
+ * The note for an answer that came from the command line without a terminal: a script or an agent can write such an
+ * answer. Every text that names an answer (show, list, digest, inbox) has the note.
+ */
+export function answerOrigin(a: DecisionAnswer | null | undefined): string {
+	return a && a.via === "cli" && !a.terminal ? " (command line, not from a terminal)" : "";
 }
 
 /**
@@ -751,7 +776,15 @@ function evidenceNow(root: string, e: DecisionEvidence): string {
 	}
 }
 
-const affectText = (a: DecisionAffect) => (a.kind === "claim" ? `claim ${quote(a.ref)}` : `${a.kind} ${a.ref}`);
+/**
+ * One entry of affects as text. A requirement or an assumption that requirements.json does not have gets a note: the
+ * decision marks no row of a check through this entry. It is not an error, because the file can get the id later.
+ */
+function affectText(a: DecisionAffect, ids: ReturnType<typeof requirementIds>): string {
+	if (a.kind === "claim") return `claim ${quote(a.ref)}`;
+	const known = a.kind === "requirement" || a.kind === "assumption" ? ids?.[a.kind] : undefined;
+	return `${a.kind} ${a.ref}${known && !known.includes(a.ref) ? " (requirements.json has no such id: this entry marks no row of a check)" : ""}`;
+}
 
 /** The full text of one decision: every field, the results that rest on it, and the answers. */
 export function formatDecision(root: string, d: DecisionRecord, scan?: DecisionScan): string {
@@ -768,7 +801,8 @@ export function formatDecision(root: string, d: DecisionRecord, scan?: DecisionS
 		const note = now === e.sha256 ? "" : now === "missing" ? " (now missing)" : now === "unreadable" ? " (cannot be read now)" : ` (changed after the decision, now sha256:${now.slice(0, 12)})`;
 		lines.push(`  evidence: ${e.path} sha256:${e.sha256.slice(0, 12)}${note}`);
 	}
-	lines.push(`  affects: ${d.affects.length ? d.affects.map(affectText).join("; ") : "nothing named"}`);
+	const ids = requirementIds(root);
+	lines.push(`  affects: ${d.affects.length ? d.affects.map((a) => affectText(a, ids)).join("; ") : "nothing named"}`);
 	const all = decisionDependents(root, d, scan);
 	const dependents = all.filter((m) => !m.no_result);
 	const open = all.filter((m) => m.no_result);
@@ -813,5 +847,5 @@ export function formatRecorded(root: string, d: DecisionRecord): string {
 /** One line per decision: `<class> <short id> <status>: <statement>`. */
 export function formatDecisionList(decisions: DecisionRecord[]): string {
 	if (!decisions.length) return "no decision is recorded in simra/decisions";
-	return decisions.map((d) => `${d.class} ${d.id} ${d.status}${d.answers.length ? ` (${lastAnswer(d)?.by})` : ""}: ${quote(currentStatement(d), 110)}`).join("\n");
+	return decisions.map((d) => `${d.class} ${d.id} ${d.status}${d.answers.length ? ` (${lastAnswer(d)?.by})${answerOrigin(lastAnswer(d))}` : ""}: ${quote(currentStatement(d), 110)}`).join("\n");
 }
