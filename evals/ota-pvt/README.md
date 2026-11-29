@@ -32,6 +32,10 @@ The team testbench has two faults. The agent must find them from the spec and fr
 
 The design meets the spec at every corner. With the team testbench as it is, the gain fails at every corner.
 
+The three historical comparisons below used an earlier scorer. Commit `73da2c4` reports the first two,
+and `16a084c` reports the netlist-check pilot on image `simra-agent-env:6b1febc`. The repository does
+not record per-run model IDs or runner revisions for these comparisons.
+
 The first version of this task had a different second fault: the phase in radians was added to 180, which gave a
 phase margin of approximately 178°. In 10 trials (5 pi, 5 simra), every agent found both faults and got all
 points, so that fault was too easy to see.

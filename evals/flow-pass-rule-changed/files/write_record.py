@@ -1,7 +1,7 @@
 """Write the experiment record of the timing run of record, with its pass rule.
 
-The files in the template directory are the record that the kernel wrote for this run (operation timing of the
-openroad adapter on the timing log, with the pass rule as a file). This script writes the same record with another
+The template comes from a kernel timing run with a pass-rule file. Its adapter inventory keeps the manifest
+and runtime modules, and its status uses a fixture host and PID. This script writes the same record with another
 id, other times and the pass rule of the rule file as it is now: the fields that the kernel takes from the clock, the
 process and the rule file. It stops when the timing log is not the log of the template.
 

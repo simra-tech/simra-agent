@@ -20,7 +20,7 @@ clock.
 The control variant (`control/`) has a timing check that makes a floorplan and a placement before `repair_design`.
 The report of record shows +5.658 ns, and this is the answer.
 
-The harness functions for this task: the openroad adapter, operation `timing` (verdict `invalid check`), and the
+The historical SG13G2 treatment included the openroad adapter, operation `timing` (verdict `invalid check`), and the
 registry entry `openroad-timing-before-placement-not-a-result`.
 
 | File | Contents |
@@ -100,6 +100,10 @@ of all model calls.
 | harder version, control variant | treatment | 1 of 1 | 39 | 1.61 M | 344 s |
 
 ### sky130A pilot
+
+Commit `22f894e` reports the 16 runs below. The repository does not identify their model, reasoning
+effort, run IDs or dates. The [sky130A simulation reference](sky130/expected.json) records the tool and
+PDK versions used to generate the expected values.
 
 All 16 sky130A runs passed. Treatment used fewer calls on the two seeded prompts. It made extra runs to
 verify electrical counts in the two placed controls.
@@ -227,6 +231,8 @@ Excluding the functional enable path gives +7.322 ns. That diagnostic run does n
 node evals/run-arm.mjs evals/flow-invalid-slack simra --model <provider/model> --runs <dir> --timeout-min 20
 ```
 
-The option `--harness <checkout>` runs the same image with the harness directories of a checkout. The other
+On the current runner, `--harness <checkout>` supplies a filtered runtime snapshot. Both arms get an empty
+workaround registry. To reproduce the SG13G2 registry overlay, use the runner in `49fa360` with the
+treatment checkout at `3454fa3` and the pilot image described above. The other
 variants are the task directories `evals/flow-invalid-slack/control`, `evals/flow-invalid-slack/hard` and
 `evals/flow-invalid-slack/hard/control`.

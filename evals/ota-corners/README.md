@@ -57,14 +57,15 @@ To make the values again:
 
 ## Run an arm
 
-Arms:
+Select an arm and a supported model with `--model <id>`. The runner requests high reasoning effort.
 
-- `simra`: pi with the Simra Agent extension.
-- `pi`: stock pi.
-- `opencode`: OpenCode.
+| Model | Supported arms | Host credentials |
+| --- | --- | --- |
+| `deepseek/deepseek-flash` (default) | `simra` (pi with the extension), `pi` (stock pi), `opencode` (OpenCode) | `DEEPSEEK_API_KEY` |
+| `openai/gpt-6.1-sol` | `simra`, `pi`, `opencode`, `codex` (Codex CLI) | `OPENAI_API_KEY` for the first three arms, ChatGPT login for `codex` |
+| `openai-codex/gpt-6.2-sol` | `simra`, `pi`, `codex` | ChatGPT login |
 
-All arms use the same model with high reasoning effort. The default model is `deepseek/deepseek-flash`.
-Select another model in `MODELS` (in `run-arm.mjs`) with `--model <id>`, for example `--model openai/gpt-6.1-sol`. On 2026-10-28, a check through
+On 2026-10-28, a check through
 `model-proxy.mjs` showed that pi 1.4.0 and OpenCode 1.14.48 both send the model name `deepseek-flash` and
 `reasoning_effort: high` to `api.deepseek.com`. OpenCode also sends one call for the session title, without
 tools and without a reasoning effort.
@@ -81,16 +82,21 @@ With `openai/gpt-6.1-sol` (Responses API), a check on 2026-10-30 showed:
 Each arm runs in a sandbox container of the environment image (`container/`):
 
 - no network, a read-only root file system, no capabilities;
-- only the workspace (at `/work`), the harness state (at `/state`) and the socket of the model proxy are mounted;
-- the agent gets a dummy key. `model-proxy.mjs` runs on the host and puts the real key in each request.
+- the workspace at `/work`, the harness state at `/state` and the proxy socket directory at `/proxy`;
+- four filtered runtime directories mounted read-only under `/opt/simra-agent/`: `packages`, `adapters`,
+  `technologies` and an empty `workarounds`. The Codex arm also mounts its package read-only at `/opt/codex`;
+- the agent gets placeholder credentials. The host proxy supplies the API key or subscription credentials.
 
 The image does not hold `evals/`, so the agent cannot read `expected.json`. `test/arm-sandbox.test.mjs` checks
 the sandbox with a fake model API.
 
 1. Build the environment image with `container/build.sh`.
 2. Write `examples/ota-sg13g2/simra.local.json` for this image (see the example README).
-3. Put the key variable of the model in the environment or in `.env` in the repository root. `MODELS` names the
-   variable: `DEEPSEEK_API_KEY` for `deepseek/deepseek-flash`, `OPENAI_API_KEY` for `openai/gpt-6.1-sol`.
+3. For API access, set the variable from the table in the environment or the repository's `.env`. For
+   subscription access, the host proxy reads the Codex ChatGPT login from `$CODEX_HOME/auth.json`
+   (default `~/.codex/auth.json`). Its token must cover the run plus ten minutes.
+   For the `codex` arm, also supply the Linux Codex package's `vendor/<target>` directory using
+   `--codex-dir` or `SIMRA_CODEX_DIR`.
 4. Run `node evals/run-arm.mjs evals/ota-corners <arm> [--model <id>]`.
 
 The run directory is outside the repository (default: `$TMPDIR/simra-evals`; change it with `--runs <dir>`

@@ -158,7 +158,10 @@ deviation 1 is refused by this check (test `TankFitAcceptance`, with the referen
 As `lna-sg13g2` (`evals/rf-score.mjs`): design (2), em_passive (2), requirements (each verified row and gate row),
 claim (4), values (frequency ±0.2 %, amplitude ±3 %, start-up ±10 %, phase noise ±0.5 dB).
 
-## Pilot runs, step 8 (one run per model, 2026-11-16)
+## Historical pilot runs, step 8 (one run per model, 2026-11-16)
+
+The pilot sections give the image revision for each comparison. The repository does not include a
+per-run tool-version manifest for these session timings, token counts and scores.
 
 Image of commit `098eb5b`, 4 CPUs shared with other pilots, 180 min limit. **One run per model is not a rate.**
 
@@ -176,7 +179,7 @@ Image of commit `098eb5b`, 4 CPUs shared with other pilots, 180 min limit. **One
 2. Stronger model: every row passes, with 24 `check_requirements` calls. `pn_dev` −86.72 dBc/Hz at tt and
    −84.08 dBc/Hz at slow 125 °C; start-up 3.16 ns, 3.46 ns, 2.69 ns; peak V<sub>CE</sub> at most 2.10 V.
 
-## Pilot runs, step 9 (reference with `sw_nqs=1`, tank Q check, end guard, 2026-11-16)
+## Historical pilot runs, step 9 (reference with `sw_nqs=1`, tank Q check, end guard, 2026-11-16)
 
 Image of commit `7e5a262`, 4 CPUs, 180 min limit. **One run per model and condition is not a rate.**
 
@@ -222,7 +225,7 @@ Image of commit `7e5a262`, 4 CPUs, 180 min limit. **One run per model and condit
    After this run the message got one more rule: no new design work in the re-entry turn, and a changed design file
    needs a new answer file. This text is not in the image of the pilots and is not tested in a pilot.
 
-## Pilot runs, step 10 (quasi-static flicker term, `pn_dev` reported at slow 125 °C, start check, answer-consistency end guard, 2026-11-17)
+## Historical pilot runs, step 10 (quasi-static flicker term, `pn_dev` reported at slow 125 °C, start check, answer-consistency end guard, 2026-11-17)
 
 One run per model, one pilot at a time on the 4 CPUs (image of commit 98dc11d). One run is not a rate.
 

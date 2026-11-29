@@ -192,7 +192,9 @@ Rules:
   omitted.
 - A measurement can have the optional field `at`: the sweep point where a reduced value (for example a minimum
   over a sweep) occurs, such as `{"vcm": 0.4}`.
-- `tool` records the exact tool and version, so that a result can be traced.
+- `tool` identifies the tool and its version when known. For offline analysis, use the version in the
+  input file. For example, the OpenROAD adapter sets `tool.version` and `tool.source` to `null` when the log
+  lacks a version banner and reports `tool version: not stated in the file`.
 - `commands` is optional. It lists the external commands of the tool that the adapter ran, in order. Each entry
   has `argv` (the command line as it was run, one word per item), `exit_code` (an integer, or `null` when the
   command did not start) and `runtime_s` (a number, or `null`). The adapter can leave out helper commands, for

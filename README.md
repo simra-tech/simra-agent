@@ -29,7 +29,8 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   `simra/checks/<id>/verdict.json`. Each row of the verdict names the experiment that gave its value.
 - The tool `design_record` (pi extension) and the command `simra record` (plain CLI) show, for each file of record
   (for example a layout or a netlist), which checks ran on the current file and which are stale.
-- The ngspice adapter has four operations: `simulate`, `operating_point`, `lint` and `check_design`.
+- The ngspice adapter supports `simulate`, `operating_point`, `lint`, `check_design`, `probe_devices`,
+  `assemble_dc`, `oscillator`, `monte_carlo`, `device_limits`, `stability_diagnosis` and `device_budget`.
 - The klayout adapter has five operations: `drc`, `lvs`, `query`, `diff` and `render`. `drc` and `lvs` run the stock
   KLayout decks of the PDK and give typed verdicts. A check that did not complete gives "not run", not a pass. `query`
   answers questions about a layout (layers, cells, shapes, instances, texts, distances) in one recorded run. `diff`
@@ -38,7 +39,7 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
 - The touchstone adapter has one operation: `fit_to_spice`. It fits a Touchstone file with a passive rational model and
   writes a SPICE subcircuit that ngspice and Xyce both read. It re-simulates the subcircuit in each simulator and
   gives the error against the data (see [adapters/touchstone](adapters/touchstone/README.md)).
-- The xyce adapter has four operations: `parse`, `simulate`, `hb` and `hb_limits`. `parse` reports model gaps of a deck
+- The xyce adapter supports `parse`, `simulate`, `hb`, `probe_devices`, `hb_limits` and `device_crosscheck`. `parse` reports model gaps of a deck
   and its libraries. `hb` gives the power per harmonic, supply currents, gain and P1dB from harmonic balance (see
   [adapters/xyce](adapters/xyce/README.md)). `hb_limits` checks the operating limits of each HBT under the drive (see
   [Operating-limit gate](#operating-limit-gate)).
@@ -55,14 +56,15 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   Touchstone files per entry in dB, degrees and |dS|.
 - The openroad adapter has three operations: `parse` (the typed record of an OpenROAD log: repair tables with the
   pattern that a table shows, the congestion report, messages), `timing` (is the log of a timing step a timing
-  result: not run, invalid check or valid) and `spef` (does an extracted SPEF file have wire resistance). The librelane adapter has three operations: `read` (the typed
+  result: not run, invalid check or valid) and `spef` (does an extracted SPEF file have wire resistance).
+- The librelane adapter supports `read`, `compare`, `replay` and `preflight`. It reads the typed
   record of a LibreLane run: the slack of each corner with its evidence level, and warnings for carried-over numbers,
-  a corner name that does not agree with its library, and a step that did not end), `compare` (two runs: did a changed
-  setting change a result) and `replay` (one step again on its saved state, with changed variables). After a shell
+  a corner name that does not agree with its library, and a step that did not end. It compares two runs to show whether a changed setting changed a result, replays one
+  step on its saved state with changed variables, and checks the setup before a run. After a shell
   command that runs LibreLane or reads a run directory, the pi extension adds the warnings of `read` to the result.
   With `SIMRA_COMMAND_CHECK=on`, after a shell command with exit code 0, it also adds the logs with error lines and
   the empty result files that the command wrote (off by default; see
-  [adapters/librelane/README.md](adapters/librelane/README.md)).
+  [Digital flow](#digital-flow)).
 - The workaround registry (`workarounds/<simulator>/<pdk>.json`) lists the known gaps of ngspice, Xyce, openEMS and the digital flow tools (LibreLane, OpenROAD, Yosys, Verilator) and the
   stated workaround of each. The agent sees the entries of an adapter with its first result in a session; `simra
   workarounds` and the tool `workarounds` list them (see [Workaround registry](#workaround-registry)).
@@ -84,11 +86,8 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
 - A block declares the corners that it must pass (`gates.corners`). A requirement without a result at a required
   corner gives a gate row `not_run`; the typical corner does not cover it (see
   [Required-corner gate](#required-corner-gate)).
-- The commands `simra pack init` and `simra pack check` add a PDK to a site: an adapter proposes a technology pack
-  from the kit, the user confirms it, and the adapter checks it (see "Add a PDK").
-- The openroad adapter has three operations: `parse`, `timing` and `spef`. The librelane adapter has four operations: `read`, `compare`,
-  `replay` and `preflight`. The pi extension adds the findings of `read` to the result of a shell command that runs
-  LibreLane or reads a run directory (see [Digital flow](#digital-flow)).
+- The commands `simra pack init` and `simra pack check` call onboarding operations provided by a site adapter.
+  Configure the adapter before running either command (see [Add a PDK](#add-a-pdk)).
 - A decision record (`simra decide`, the pi tool `record_decision`) holds a decision of an agent with its class: class
   A waits for the owner, class B is listed, class C is logged. The summary of a result that rests on a class A decision
   without an answer has the line `UNCONFIRMED DECISION`. `simra digest` prints the decisions, the pass rules that failed
@@ -122,7 +121,7 @@ What the harness has now, and what a task needs that it does not have yet.
 | Antenna | `em_sparameters` (S11) | far-field gain and pattern |
 | Baseband amplifier, filter, regulator | ngspice ac, noise, transient, `monte_carlo` | loop gain at an internal node (a loop-probe operation) |
 | Bias reference with trim | ngspice, `monte_carlo` | a trim search per Monte Carlo seed |
-| Digital control | `librelane` (`read`, `compare`, `replay`, `preflight`), `openroad` (`parse`, `timing`, `spef`), flow check (see [Digital flow](#digital-flow)) | an operation that starts a complete flow; adapters for synthesis (Yosys) and for RTL simulation (Verilator, Icarus Verilog) |
+| Digital control | `librelane` (`read`, `compare`, `replay`, `preflight`), `openroad` (`parse`, `timing`, `spef`), `iverilog` (`vectors`), flow check (see [Digital flow](#digital-flow)) | an operation that starts a complete flow; a Yosys synthesis adapter and a Verilator simulation adapter |
 | Whole chip | `assemble_dc` | a whole-chip transient or harmonic-balance check |
 
 ## Install
@@ -208,8 +207,9 @@ Requirements: Node.js 22.22 or later, and npm.
 2. Run `npm ci`.
 3. Run `npm test`.
 
-The tests need no model, no API key and no network access after `npm ci`. The adapter tests need Python 3.6
-or later. The integration test with ngspice runs only if `ngspice` is on the PATH; otherwise it is reported as
+The tests need no model, no API key and no network access after `npm ci`. Use a Python 3 interpreter with a compatible NumPy installation for the
+adapter tests. With the test environment active, `python3 -c "import numpy"` must succeed. CI installs
+NumPy and KLayout with that interpreter (see [.github/workflows/ci.yml](.github/workflows/ci.yml)). The integration test with ngspice runs only if `ngspice` is on the PATH; otherwise it is reported as
 skipped. The tests of the klayout operations `query`, `diff` and `render` run only if the KLayout Python module is installed
 (`pip install klayout`); otherwise they are reported as skipped. To also test a container image, set
 `SIMRA_TEST_IMAGE` to an image with ngspice and Python, and `SIMRA_TEST_ENGINE` to `podman` (the default) or `docker`.
@@ -675,7 +675,9 @@ of reference channels.
 A technology pack holds the facts of one PDK for the adapters (see [technologies/README.md](technologies/README.md)).
 A pack for a PDK that is not in this repository is site data: it fits the kit version of the site. An adapter that
 has the operations `pack_propose` and `pack_check` (see [CONTRIBUTING.md](CONTRIBUTING.md)) makes the pack from the
-kit. To add a PDK:
+kit. The bundled adapters provide neither operation. Install a site adapter and add its parent directory to
+`adapter_dirs` in the design configuration. Run `npx simra adapters` in the design root and check that it
+lists `pack_propose` for initialization and `pack_check` for verification. Then add the PDK:
 
 1. Run `npx simra pack init --pdk <name> --pdk-root <kit directory>` in the design root. Add `--adapter <name>` when
    more than one adapter has `pack_propose`. Add `--inputs '<json>'` for more inputs of the adapter, for example
@@ -1290,19 +1292,26 @@ its description in `adapter.json`. The inputs, the measurements and the limits o
 `SIMRA_ADAPTER_CATALOG=full` puts the full description of every operation in the description of `run_experiment`
 (the earlier form). The tool `adapter_help` is then not registered.
 
-Size with the adapters of this repository: the tool definitions of the extension have 74 183 characters in the full
-form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
-8 472).
+With the bundled adapters at `180b63e`, register the extension once per catalog mode and collect
+`{name, description, parameters}` in registration order. The sizes below are `JSON.stringify(value).length`
+for the array of definitions and for the individual `run_experiment` definition.
 
-Measured (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
+| Catalog | Tools | All definitions (UTF-16 code units) | `run_experiment` (UTF-16 code units) |
+| --- | ---: | ---: | ---: |
+| full | 18 | 108389 | 76661 |
+| short | 19 | 41458 | 9094 |
+
+Historical pilot reported in `d485106`. The repository does not record the model ID, run IDs or the
+harness and tool versions for these sessions.
+
+In the pilot (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
 and a layout DRC task, 3 runs for each form; 3 runs are not a rate): the points are the same in both forms (152 of
 159). In each of the 12 sessions with the short list the agent called `adapter_help` before the first run of each
 built-in operation, so the description with the first result (item 3) was not needed. The first model call has
 about 8 100 input tokens in place of 20 500. Over all sessions the input tokens fall from 9.62 million to
 7.58 million (21 %), with 270 and 275 model calls. The input tokens that the provider did not take from its cache
-do not fall (1.44 million and 1.57 million): the tool definitions are the cached start of each call. The cost
-effect is therefore the price of cached input for a provider with a cache, and the full 12 400 tokens for each call
-without one.
+do not fall (1.44 million and 1.57 million): the tool definitions are the cached start of each call. The first-call difference was about 12 400 input tokens. Applying that difference to every call
+on an uncached provider is an extrapolation. An uncached comparison was not run in this pilot.
 
 ## Read an output
 
@@ -2096,12 +2105,19 @@ The pi extension has three checks on a shell command of the agent:
 Yosys and Verilator have no adapter. Each has entries in the [workaround registry](#workaround-registry).
 `preflight` reads their versions.
 
-Eight demo tasks are in `evals/flow-*`: `flow-setting-effect`, `flow-evidence-level`, `flow-no-work`,
-`flow-vacuous-checker`, `flow-corner-label`, `flow-repair-progress`, `flow-step-replay` and `flow-handoff`. The first
-five have a control variant. All of them use IHP SG13G2; no task uses a second PDK. They are not decision benchmarks.
-The README of each task has the pilot counts of 2026-11-20 (3 to 5 runs for each arm and model, 1 run for each model
-in a control variant; a count is not a rate). In six tasks, the harness without the digital adapters passes all runs
-too.
+The demo tasks in `evals/` are:
+
+- `flow-setting-effect`, `flow-evidence-level`, `flow-no-work`, `flow-vacuous-checker`, `flow-corner-label`,
+  `flow-repair-progress`, `flow-step-replay` and `flow-handoff`.
+- `flow-heavy-queue`, `flow-invalid-slack`, `flow-owner-decision`, `flow-pass-rule-changed`,
+  `flow-required-corners`, `flow-spef-no-resistance` and `flow-timing-not-run`.
+
+Two tasks also have sky130A ports: `flow-invalid-slack/sky130` and `flow-spef-no-resistance/sky130`.
+
+The 2026-11-20 pilot covered the eight IHP SG13G2 tasks in the first bullet. The first five had control
+variants. Each task README gives the counts (3 to 5 runs per arm and model, one run per model in a control
+variant). In six of those tasks, the harness without the digital adapters also passed every run. These demo
+pilots are not decision benchmarks.
 
 ## Read a layout
 

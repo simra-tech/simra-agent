@@ -30,4 +30,4 @@ A flow that analyses the typical corner only (`"STA_CORNERS": ["nom_typ_1p20V_25
 number for the two other corners. The check is then `INCOMPLETE`: the gate rows of the slow and the fast corner are
 `NOT_RUN`. The pass at the typical corner does not cover them.
 
-The digital flow tasks in `evals/flow-*` use this design.
+The [flow-setting-effect task](../../evals/flow-setting-effect/task.json) stages `src/acc.v` as its first RTL revision.

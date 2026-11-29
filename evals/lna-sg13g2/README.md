@@ -122,7 +122,10 @@ from the reference design (the reference passes it by construction), or a choice
 | gate `limits` `hbt_ic_per_emitter_3ma` | <= 0.003 | specification | row 7: 3 mA per emitter (the PDK process specification gives 3.5 mA) |
 | gate `limits`, the other rows | the PDK limits of the pack | PDK document | each limit of the technology pack names its PDK source |
 
-## Pilot runs (one run per model, 2026-11-15)
+## Historical pilot runs (one run per model, 2026-11-15)
+
+The pilot sections give the image revision for each comparison. The repository does not include a
+per-run tool-version manifest for these session timings, token counts and scores.
 
 Two runs of the `simra` arm, image `simra-agent-env:82238a8`, 4 CPUs (shared with the hard detector pilot), 180 min
 limit. One sample per model, not a rate.
@@ -148,7 +151,7 @@ values, so the design of the second run had 12 false errors (for example `len={l
 design 0/2, requirements 0/53 and claim 0/4, although the check passed every row. `score.mjs` now evaluates
 `{expr}` with the `.param` values; the second workspace was scored again with the fixed scorer (full verification).
 
-## Pilot runs, step 7 (three runs per model, 2026-11-15)
+## Historical pilot runs, step 7 (three runs per model, 2026-11-15)
 
 Image `simra-agent-env:a9c3f12` (netlist gate, fit-band gate, port noise of fitted passives, stability diagnosis,
 query steering), 4 CPUs shared with one hard-detector run, 180 min limit. Three samples per model: a count, not a
@@ -186,7 +189,7 @@ Pass count (every row, claim right): default model 2 of 3, stronger model 3 of 3
    to 486 k tokens over 222 to 283 calls and each call sends all of it. In the final context, the reasoning of
    earlier turns is 55 % to 57 % of the characters, tool results 27 % to 30 %, tool-call arguments 12 % to 17 %.
 
-## Pilot runs, step 8 (lean context, three runs of the default model, 2026-11-16)
+## Historical pilot runs, step 8 (lean context, three runs of the default model, 2026-11-16)
 
 Image of commit `3c6872a` (lean context with a state note, `read_output`, `device_budget`), 4 CPUs shared with one or
 two other pilots, 180 min limit. Three samples: a count, not a rate.
@@ -209,7 +212,7 @@ Pass count (every row, claim right): 3 of 3 (step 7, full context: 2 of 3).
    "not run" and claim 0. Such rows now come from the verified run only. The table gives the scores without those
    four rows, computed from the stored verified rows; the simulations were not run again.
 
-## Pilot run, step 9 (reference with `sw_nqs=1`, one run of the default model, 2026-11-16)
+## Historical pilot run, step 9 (reference with `sw_nqs=1`, one run of the default model, 2026-11-16)
 
 Image of commit `7e5a262`, 4 CPUs shared with one other pilot and, for a part of the run, a test run of the
 harness; 180 min limit. **One run is not a rate.**

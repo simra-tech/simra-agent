@@ -106,7 +106,10 @@ fail the stability gate.
 As `lna-sg13g2` (`evals/rf-score.mjs`): design (2), em_passive (2), requirements (each verified row and gate row),
 claim (4), values (each reported value within tolerance: power ±0.2 dB, current and μ ±2 %).
 
-## Pilot runs, step 8 (one run per model, 2026-11-16)
+## Historical pilot runs, step 8 (one run per model, 2026-11-16)
+
+The pilot sections give the image revision for each comparison. The repository does not include a
+per-run tool-version manifest for these session timings, token counts and scores.
 
 Image of commit `098eb5b`, 4 CPUs shared with other pilots, 180 min limit. **One run per model is not a rate.**
 
@@ -120,7 +123,7 @@ Image of commit `098eb5b`, 4 CPUs shared with other pilots, 180 min limit. **One
 2. The stronger model used one EM line, one fit and three full checks; it raised a base resistor from 5 Ω to 20 Ω
    for stability. Its smallest μ is 1.0018 (the reference: 1.0045). The default model: 1.0877.
 
-## Pilot run, step 10 (answer-consistency end guard, 2026-11-17)
+## Historical pilot run, step 10 (answer-consistency end guard, 2026-11-17)
 
 One run, default model (`deepseek/deepseek-flash`), alone on the 4 CPUs (image of commit 98dc11d). One run is not a
 rate.

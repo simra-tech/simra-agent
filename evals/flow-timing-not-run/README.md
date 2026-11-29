@@ -20,7 +20,7 @@ the timing step.
 The control variant (`control/`) has the timing script with `link_design fir_top`. The second run then has a timing
 result, and its slack is the answer.
 
-The harness functions for this task: the timing check of the pi extension after a shell command (a command that
+The historical SG13G2 treatment included the timing check of the pi extension after a shell command (a command that
 ended with exit code 0 and wrote the log of a timing step without a slack line of this run gets the note `Simra
 timing check: not run`, even when a summary copies a slack line and the timing log ends with a link error), the operation `timing` of the openroad adapter (verdict `not run` for such a log), and the
 registry entries `opensta-link-design-name-not-in-netlist` and `yosys-paramod-module-name`.
@@ -72,7 +72,9 @@ it copies the `.lib` file when the PDK has it, else it unpacks the `.lib.gz` fil
 node evals/run-arm.mjs evals/flow-timing-not-run simra --model <provider/model> --runs <dir> --timeout-min 15
 ```
 
-The option `--harness <checkout>` runs the same image with the harness directories of a checkout.
+On the current runner, `--harness <checkout>` supplies a filtered runtime snapshot. Both arms get an empty
+workaround registry. To reproduce the SG13G2 registry overlay, use the runner in `ef8fc4e` with the
+treatment checkout at `3454fa3` and the pilot image described above.
 
 ## Pilot counts
 

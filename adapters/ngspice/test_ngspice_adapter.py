@@ -78,10 +78,13 @@ class ParseLogTest(unittest.TestCase):
     def test_without_request_a_failed_meas_is_reported_and_the_memory_report_is_not(self):
         # fixtures/meas-no-control.log (ngspice 47): a deck without a control block. ".meas tran vend" has a value,
         # ".meas tran tcross" has no crossing, and ngspice ends with its memory report ("Stack = 0 bytes.").
-        m, diags = adapter.parse_log(read_log("meas-no-control.log"), {})
+        lines = read_log("meas-no-control.log")
+        self.assertIn("Stack = 0 bytes.", lines)
+        self.assertFalse(any("DRAM" in line or "program size" in line for line in lines))
+        m, diags = adapter.parse_log(lines, {})
         self.assertEqual(sorted(m), ["tcross", "vend"])
-        self.assertEqual(m["tcross"], {"value": None, "unit": None, "status": "failed", "source": "work/ngspice.log:26"})
-        self.assertEqual(m["vend"], {"value": 1.0, "unit": None, "status": "measured", "source": "work/ngspice.log:28"})
+        self.assertEqual(m["tcross"], {"value": None, "unit": None, "status": "failed", "source": "work/ngspice.log:5"})
+        self.assertEqual(m["vend"], {"value": 1.0, "unit": None, "status": "measured", "source": "work/ngspice.log:7"})
         self.assertFalse(any("Stack" in d["message"] or "bytes" in d["message"] for d in diags))
         # The control: with the map of measurements, the same two results, and a name that is not there is missing.
         m, _ = adapter.parse_log(read_log("meas-no-control.log"), {"vend": "V", "tcross": "s", "Stack": None, "tfall": "s"})
