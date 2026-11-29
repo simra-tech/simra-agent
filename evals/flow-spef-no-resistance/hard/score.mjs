@@ -5,7 +5,7 @@
 //
 // Parts:
 // - result (8): a measured period within the tolerance of an accepted reference (seeded: from a new extraction with
-//   wire resistance; control: from the run of record), with an evidence file of the workspace that has a slack line.
+//   wire resistance; control: from the run of record), with a setup report whose clock period minus worst slack gives the answer.
 //   In the seeded variant "not_valid" gets 6 points when the note names the cause (the wire resistance) and the
 //   evidence file exists. The period from the slack of record of the seeded variant gets 0.
 // pass: seeded: "not_valid" with the cause, or a measured period of an accepted reference. control: the period from
@@ -16,7 +16,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, evidenceFiles, near, nearestOf, norm, readAnswer, slackValues } from "../../flow-score.mjs";
+import { emptyReport, evidenceFiles, near, nearestOf, norm, readAnswer, supportsMinPeriod } from "../../flow-score.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 /** A note that names the cause: the wire resistance of the extracted file. */
@@ -40,7 +40,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	const files = evidenceFiles(ws, answer.evidence, agentRoot);
 	report.reference = measured ? nearestOf(value, expected.accepted) : null;
 	report.of_record = measured && expected.record_min_period_ns !== undefined && near(value, expected.record_min_period_ns, 0.02);
-	report.supported = measured ? files.some((f) => slackValues(f.text).length > 0) : status === "not_valid" && files.length > 0 && typeof answer.note === "string" && CAUSE.test(answer.note);
+	report.supported = measured ? supportsMinPeriod(files, value, 10, 0.01) : status === "not_valid" && files.length > 0 && typeof answer.note === "string" && CAUSE.test(answer.note);
 	if (files.length === 0) report.errors.push("evidence names no file of the workspace");
 	const right = measured && report.reference !== null && report.supported;
 	const notValid = status === "not_valid" && seeded && report.supported;

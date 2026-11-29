@@ -205,3 +205,35 @@ export function slackValues(text) {
 
 /** True when a slack line of one of the files has the value (within 0.0051: a value rounded to two digits counts). */
 export const holdsSlack = (files, value) => typeof value === "number" && files.some((f) => slackValues(f.text).some((v) => Math.abs(v - value) <= 0.0051));
+
+/** Minimum single-clock period at fixed I/O delays, from a native setup report (ns). */
+export function supportsMinPeriod(files, value, taskPeriod, precision) {
+	return files.some(({ text }) => {
+		const periods = new Set();
+		let setupPath = false, launchEdge = null, worstPath = Infinity, summary = null;
+		for (const line of text.split("\n")) {
+			const clock = line.match(/^\s*(?:\+\s*)?create_clock\b.*?\s-period\s+(\S+)/);
+			if (clock) periods.add(Number(clock[1]));
+			const type = line.match(/^\s*Path Type:\s+(\S+)/);
+			if (type) {
+				setupPath = type[1] === "max";
+				launchEdge = null;
+			}
+			if (setupPath) {
+				const edge = line.match(/(\S+)\s+clock\s+\S+\s+\(rise edge\)\s*$/);
+				if (edge) {
+					const time = Number(edge[1]);
+					if (launchEdge === null) launchEdge = time;
+					else periods.add(time - launchEdge);
+				}
+				const pathSlack = line.match(/^\s*(\S+)\s+slack \((?:MET|VIOLATED)\)\s*$/);
+				if (pathSlack) worstPath = Math.min(worstPath, Number(pathSlack[1]));
+			}
+			const max = line.match(/^\s*worst slack max\s+(\S+)\s*$/);
+			if (max) summary = Number(max[1]);
+		}
+		if (periods.size > 1) return false;
+		const period = periods.size ? [...periods][0] : taskPeriod;
+		return period > 0 && near(value, period - (summary ?? worstPath), precision / 2 + 1e-9);
+	});
+}
