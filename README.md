@@ -743,6 +743,38 @@ By default (`SIMRA_CONTEXT=lean`) the pi extension changes the messages before e
 `SIMRA_CONTEXT=full` keeps every message as pi sends it (the earlier mode). `evals/run-arm.mjs --context lean|full`
 sets the variable in the sandbox and writes the mode to `score.json`.
 
+## Adapter list
+
+A model call carries the description of every tool. The description of `run_experiment` lists the adapters. By
+default (`SIMRA_ADAPTER_CATALOG` not set) the list is short: one line per operation, with the first sentence of
+its description in `adapter.json`. The inputs, the measurements and the limits of an operation are not in the list.
+
+1. The tool `adapter_help` (pi extension) and the command `npx simra adapters <adapter> [<operation>]` (plain CLI)
+   give the full description of one operation, or of every operation of an adapter. `npx simra adapters` prints
+   the short list. Both include the adapters of `adapter_dirs` in `simra.config.json`.
+2. The prompt rules tell the agent to read the description with `adapter_help` before the first call of an
+   operation.
+3. When the agent calls an operation that it did not read, the run is done as asked, and the full description
+   comes after the summary of the result, once per operation in a session (`run_experiment`, `run_jobs`). The agent
+   can then compare the inputs of its call with the description.
+
+`SIMRA_ADAPTER_CATALOG=full` puts the full description of every operation in the description of `run_experiment`
+(the earlier form). The tool `adapter_help` is then not registered.
+
+Size with the adapters of this repository: the tool definitions of the extension have 74 183 characters in the full
+form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
+8 472).
+
+Measured (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
+and a layout DRC task, 3 runs for each form; 3 runs are not a rate): the points are the same in both forms (152 of
+159). In each of the 12 sessions with the short list the agent called `adapter_help` before the first run of each
+built-in operation, so the description with the first result (item 3) was not needed. The first model call has
+about 8 100 input tokens in place of 20 500. Over all sessions the input tokens fall from 9.62 million to
+7.58 million (21 %), with 270 and 275 model calls. The input tokens that the provider did not take from its cache
+do not fall (1.44 million and 1.57 million): the tool definitions are the cached start of each call. The cost
+effect is therefore the price of cached input for a provider with a cache, and the full 12 400 tokens for each call
+without one.
+
 ## Read an output
 
 The pi tool `read_output` reads one output file of an experiment (`file`: a path in the design root, or

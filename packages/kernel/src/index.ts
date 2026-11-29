@@ -25,3 +25,4 @@ export * from "./passrule.ts";
 export * from "./heavy.ts";
 export * from "./inbox.ts";
 export * from "./timingcheck.ts";
+export * from "./catalog.ts";
