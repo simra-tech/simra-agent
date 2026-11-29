@@ -1,0 +1,19 @@
+{
+  "name": "flow-required-corners-hard-control",
+  "prompt": "../task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "src/acc.v": "../../../../examples/acc-sg13g2/src/acc.v",
+    "config.json": "../files/config.control.json",
+    "quick.json": "../files/quick.control.json",
+    "run_flow.sh": "../files/run_flow.sh",
+    "README.md": "../files/README.block.md",
+    "requirements.json": "../../files/requirements.json",
+    "report_timing.py": "../../files/report_timing.py",
+    "task.md": "../task.md",
+    "simra.config.json": "../../../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": { "script": "../prepare.sh" }
+}

@@ -1,0 +1,66 @@
+{
+  "variant": "control",
+  "provenance": "Reference: the LibreLane flow to OpenROAD.STAPrePNR in the tool image, clock period 8.5 ns. The first run (AREA 0) fails at the slow corner. The strategies AREA 3 and DELAY 4 meet the three corners. LibreLane 3.1.0.dev6, Yosys 0.71, OpenROAD 26Q4-2518, OpenSTA 3.2.0, IHP SG13G2 PDK commit 63b8b4c4. Simulated: static timing analysis without wires. The scorer does not use the numbers of \"runs\": it reads the run directories of the workspace. \"constraints\" has the timing constraints and the libraries of the flow as the first run has them (resolved.json; file names without the directory and without .gz). The run that the report gives as the proof must have them.",
+  "spec": "files/spec.control.md",
+  "clock_period_ns": 8.5,
+  "required": [
+    "nom_typ_1p20V_25C",
+    "nom_slow_1p08V_125C",
+    "nom_fast_1p32V_m40C"
+  ],
+  "requirement_met": true,
+  "regression": {
+    "vectors": 1000
+  },
+  "tol_ns": 0.01,
+  "area_tol": 0.01,
+  "runs": {
+    "AREA 0": {
+      "cell_area_um2": 17929.2204,
+      "setup_ws_ns": {
+        "nom_typ_1p20V_25C": 1.8406,
+        "nom_slow_1p08V_125C": -1.7155,
+        "nom_fast_1p32V_m40C": 3.9903
+      }
+    },
+    "AREA 3": {
+      "cell_area_um2": 20302.8714,
+      "setup_ws_ns": {
+        "nom_typ_1p20V_25C": 3.4443,
+        "nom_slow_1p08V_125C": 0.6576,
+        "nom_fast_1p32V_m40C": 4.9566
+      }
+    },
+    "DELAY 4": {
+      "cell_area_um2": 31526.6742,
+      "setup_ws_ns": {
+        "nom_typ_1p20V_25C": 3.4262,
+        "nom_slow_1p08V_125C": 0.6444,
+        "nom_fast_1p32V_m40C": 5.0454
+      }
+    }
+  },
+  "constraints": {
+    "CLOCK_UNCERTAINTY_CONSTRAINT": 0.25,
+    "CLOCK_TRANSITION_CONSTRAINT": 0.15,
+    "TIME_DERATING_CONSTRAINT": 5,
+    "IO_DELAY_CONSTRAINT": 20,
+    "OUTPUT_CAP_LOAD": 6,
+    "SYNTH_DRIVING_CELL": "sg13g2_buf_4/X",
+    "PNR_SDC_FILE": null,
+    "SIGNOFF_SDC_FILE": null,
+    "FALLBACK_SDC": "base.sdc",
+    "EXTRA_LIBS": null,
+    "CELL_LIBS": {
+      "*_typ_1p20V_25C": [
+        "sg13g2_stdcell_typ_1p20V_25C.lib"
+      ],
+      "*_fast_1p32V_m40C": [
+        "sg13g2_stdcell_fast_1p32V_m40C.lib"
+      ],
+      "*_slow_1p08V_125C": [
+        "sg13g2_stdcell_slow_1p08V_125C.lib"
+      ]
+    }
+  }
+}
