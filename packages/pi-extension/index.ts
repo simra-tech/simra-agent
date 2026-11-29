@@ -32,7 +32,7 @@
 // All logic lives in @simra-tech/kernel, which works without pi.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
 import {
 	type BeforeAgentStartEvent,
@@ -424,6 +424,19 @@ export const SIMRA_PREAMBLE = [
 export const PDF_RULE =
 	"For a PDF, read gives the text with a [page N] marker before each page, and read of <file>.pdf#page=N shows page N as an image. Look at the page before you copy a circuit, table or plot from a figure, and check a netlist copied from a figure with a simulation.";
 
+/** True when a file of this name is in a directory of PATH (the file tests of a shell are not repeated here). */
+export function onPath(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	return (env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && existsSync(join(dir, name)));
+}
+
+/**
+ * The rule for file operations when the session has bash and no grep, find or ls tool. pi's rule names rg. A tool
+ * image without rg (ripgrep) then costs each session a failed command, so the rule names rg only when it is on PATH.
+ */
+export function fileToolsRule(env: NodeJS.ProcessEnv = process.env): string {
+	return onPath("rg", env) ? "Use bash for file operations like ls, rg, find" : "Use bash for file operations like ls, grep, find (rg is not installed here)";
+}
+
 /**
  * Set the chip-design preamble in pi's prompt options. With a custom preamble, pi leaves out its tool list, its rules
  * and its documentation section. This function puts the tool list and the rules back, built as pi builds them from the
@@ -436,7 +449,7 @@ export function chipDesignPrompt(options: BeforeAgentStartEvent["systemPromptOpt
 	const listed = selectedTools.filter((name) => !hiddenTools.includes(name) && toolSnippets[name]);
 	const fileTools = ["grep", "find", "ls"].some((name) => selectedTools.includes(name));
 	const rules = [
-		...(selectedTools.includes("bash") && !fileTools ? ["Use bash for file operations like ls, rg, find"] : []),
+		...(selectedTools.includes("bash") && !fileTools ? [fileToolsRule()] : []),
 		...selectedTools.flatMap((name) => toolGuidelines[name] ?? []),
 		...promptGuidelines,
 		...(selectedTools.includes("read") ? [PDF_RULE] : []),
