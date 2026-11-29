@@ -543,6 +543,30 @@ class TimingEvidence(unittest.TestCase):
         met = path_only.replace("-1.730   slack (VIOLATED)", "0.250   slack (MET)")
         self.assertEqual(orlog.slack_limit(self.check(None, text=met)[0])["evaluated"], True)
 
+    def test_clock_edge_rows_with_a_slew_column(self):
+        # A run of the tool with the fields slew, capacitance, input pins, nets and fanout, as the reports of a flow
+        # have them. The clock edge rows have three numbers (slew, delay, time): '0.150  1.500  1.500  clock ca'.
+        # The edges are 1.5 ns apart, and the slack is -0.559 ns: 0.37 times that.
+        report, _, (status, reasons) = self.check("sta_path_with_fields.log", max_slack_periods=0.3)
+        self.assertEqual((report["worst_path"]["clock"], report["worst_path"]["capture_clock"], report["limit_clock"]), ("ca", "ca", "ca"))
+        self.assertAlmostEqual(report["window"], 1.5)
+        self.assertEqual(status, "invalid check")
+        self.assertIn("0.4 clock periods negative or more", reasons[0])
+        self.assertIn("1.5 ns apart", reasons[0])
+        # The cells of the path are read as before: the rows of nets and of input pins are not stages.
+        self.assertEqual((report["worst_path"]["stages"], report["worst_path"]["logic_depth"]), (9, 8))
+        # A period from the caller: 0.559 ns of 1.5 ns.
+        limit = orlog.slack_limit(self.check("sta_path_with_fields.log", time_unit="ns")[0], 1.5)
+        self.assertAlmostEqual(limit["periods"], 0.559 / 1.5)
+        # Negative control: the rows with two numbers (the same path of the same netlist at 20 ns, and the block acc).
+        report, _, _ = self.check("sta_two_clocks.log")
+        self.assertEqual((report["worst_path"]["stages"], report["worst_path"]["logic_depth"]), (9, 8))
+        self.assertAlmostEqual(self.check("sta_valid.log")[0]["window"], 7.1)
+        # A clock edge row with the time only.
+        text = ("Startpoint: a\nEndpoint: b\nPath Type: max\n   0.000   clock k (rise edge)\n   0.300 ^ b/D (demo_dff)\n"
+                "   4.000   clock k (rise edge)\n  -1.000   slack (VIOLATED)\n")
+        self.assertAlmostEqual(self.check(None, text=text)[0]["window"], 4.0)
+
     def test_a_table_that_is_cut_off_does_not_erase_a_count(self):
         table = "max fanout\n\nPin  Limit Fanout  Slack\n-----------------\nu1/X  8  12  -4 (VIOLATED)\n\n"
         self.assertEqual(orlog.design_violations(table)["remaining"], {"fanout": 1})

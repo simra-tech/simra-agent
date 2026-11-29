@@ -67,6 +67,8 @@ no tool. It has three operations:
      to capture edge of the path of the worst slack`), and it is an upper limit of the period: a slack that is
      beyond the limit for that time is beyond it for the period too, and the check is `invalid check` (`... clock
      periods negative or more`). A rise edge and a fall edge, or the edges of two clocks, give no such time.
+     The time of a clock edge row is the last number before the word `clock`: a report with the fields slew,
+     capacitance and fanout has more numbers in the row.
   5. The time unit comes from the input `time_unit`, else from the log (`report_units` output or a `set_cmd_units`
      line), else from the header of the input `liberty` (the first Liberty file that the timing script reads: the
      tool takes the unit of its reports from that file), else it is ns as an assumption. All measurements are in

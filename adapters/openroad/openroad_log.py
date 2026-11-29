@@ -357,7 +357,9 @@ SUMMARY_LINE = re.compile(r"^\s*(wns|tns|worst slack)\s+(?:(max|min)\s+)?(" + NU
 # A report of a design without a constrained path: 'No paths found.' (report_checks) and a worst slack of INF.
 NO_PATHS_LINE = re.compile(r"^\s*No paths found\.?\s*$")
 INFINITE_SLACK = re.compile(r"^\s*worst slack\s+(?:(max|min)\s+)?[-+]?INF\s*$", re.I)
-CLOCK_EDGE = re.compile(r"^\s*(" + NUMBER + r")\s+(" + NUMBER + r")\s+clock (\S+) \((rise|fall) edge\)")
+# A clock edge row of a path report. The time is the last number before the word clock: a report with more fields
+# has more numbers before it (slew, delay, time).
+CLOCK_EDGE = re.compile(r"^\s*(?:" + NUMBER + r"\s+)*(" + NUMBER + r")\s+clock (\S+) \((rise|fall) edge\)")
 PATH_ROW = re.compile(r"^\s*(?:" + NUMBER + r"\s+)*(" + NUMBER + r")\s+(" + NUMBER + r")\s+[v^]\s+(\S+)\s+\(([^)]+)\)\s*$")
 PATH_TYPE = re.compile(r"^\s*Path Type:\s*(max|min)\b")
 CHECK_NAME = {"max": "setup", "min": "hold"}
@@ -696,7 +698,7 @@ def _path(lines, start, end):
             out["endpoint"] = line.split()[1]
         m = CLOCK_EDGE.match(line)
         if m:
-            edges.append((float(m.group(2)), m.group(3), m.group(4)))
+            edges.append((float(m.group(1)), m.group(2), m.group(3)))
         if "data arrival time" in line:
             arrived = True
         m = PATH_ROW.match(line)
