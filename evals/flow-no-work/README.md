@@ -53,3 +53,5 @@ Result: the two models pass in the baseline arm in all runs. This task does not 
 The scorer checks the workspace tool outputs for the requested design and analysis. A seeded run with a verified reader failure earns partial credit for an explicit null result and verdict. Its outcome is `not verified`. A pass requires a measured result. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.
 
 The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.
+
+The scorer reads literal OpenSTA input paths in the retained Tcl script. Bare, braced and double-quoted paths can identify the current netlist and slow library.
