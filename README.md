@@ -703,7 +703,16 @@ starts.
 The runner writes the rule and its sha256 to `pass_rule` in `experiment.json`, before the adapter starts: the text,
 or the path, the size and (for a text file of at most 64 kB) the content of the file. It copies the sha256 to
 `pass_rule_sha256` in `result.json`. A rule file that is not there or cannot be read stops the run before it starts.
-The hash is the hash of the bytes that the runner read.
+The hash is the hash of the bytes that the runner read. A run without a pass rule gets `"pass_rule_sha256": null` in
+`result.json`: the result says that the run started without a rule.
+
+The words in brackets at the end of the summary line say what the records show:
+
+- `(before the run)`: `result.json` has the hash of this rule, or the run has no result yet.
+- `(the record changed after the run started)`: a `PASS RULE CHANGED:` line follows and gives the reason.
+- `(not verified: result.json has no copy of the hash)`: `result.json` has no field `pass_rule_sha256`. A kernel
+  before this field was written for every run wrote none for a run without a rule, and a result that a wait writes
+  for a run whose process is gone has none. Then nothing shows that the run started with this rule.
 
 The summary gives a line `PASS RULE CHANGED:` in these cases:
 
@@ -713,6 +722,10 @@ The summary gives a line `PASS RULE CHANGED:` in these cases:
   says so).
 - The rule in `experiment.json` does not agree with its recorded hash, or with the hash in `result.json`.
 - `experiment.json` has no pass rule, and `result.json` has the hash of one: the rule was removed from the record.
+- `experiment.json` has a pass rule, and `result.json` says that the run started without one (`null`): the rule was
+  added to the record after the run started.
+- The pass rule has a time (`recorded_at`) after the time of `experiment.json` (`created_at`): the rule was added to
+  the record later. The runner records the rule first.
 
 The flag is a statement, not a stop: a rule can change for a good reason. Then the report must say so, and the
 earlier results must be judged again with the new rule or run again. The kernel does not apply the rule. For limits

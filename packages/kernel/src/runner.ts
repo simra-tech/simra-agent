@@ -403,7 +403,8 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 		diagnostics: [],
 		logs: { adapter_stdout: relative(root, stdoutPath), adapter_stderr: relative(root, stderrPath) },
 	};
-	if (job.pass_rule_sha256) result.pass_rule_sha256 = job.pass_rule_sha256;
+	// null states that the run started without a pass rule: a rule that is added to experiment.json later is seen.
+	result.pass_rule_sha256 = job.pass_rule_sha256 ?? null;
 	if (lock) result.queued_s = lock.waited_s;
 
 	if (exit.spawnError) result.errors.push(`could not start the adapter: ${exit.spawnError}`);

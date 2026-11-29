@@ -97,8 +97,13 @@ export interface ResultRecord {
 	diagnostics: Diagnostic[];
 	/** Optional: lines of a short answer that the summary prints as they are (contract field "report"). */
 	report?: string[];
-	/** Optional: the sha256 of the pass rule that the run started with (a copy of experiment.json pass_rule.sha256). */
-	pass_rule_sha256?: string;
+	/**
+	 * The sha256 of the pass rule that the run started with (a copy of experiment.json pass_rule.sha256), or null for
+	 * a run that started without a pass rule. The runner writes it. A result without the field says nothing about the
+	 * rule: a result of an earlier kernel for a run without a rule, or a result that a wait wrote for a run whose
+	 * process was gone.
+	 */
+	pass_rule_sha256?: string | null;
 	/** Optional: for a heavy job, the seconds that the run waited for the heavy-job lock before it started. */
 	queued_s?: number;
 	logs: { adapter_stdout: string; adapter_stderr: string };
