@@ -11,6 +11,9 @@
 //                             file, checks the quote against the file, appends the block and writes the index. The types
 //                             are result, rejection, assumption, open-question and correction. --supersedes sets the old
 //                             record to superseded; --withdraws sets it to withdrawn; the command prints the suspects.
+//   simra ledger find [<word>...] [--limit <n>] [--json]
+//                             the records that have every word, with standing and level. For a superseded record
+//                             that matches, the record that holds now comes first. Without a word: every record.
 //
 // Option: --root <dir> (default: the nearest directory upward with simra.config.json, else the current directory)
 
@@ -19,9 +22,10 @@ import { resolve } from "node:path";
 import { findRoot } from "./config.ts";
 import { formatIndexed, writeIndex } from "./ledger.ts";
 import { addRecord, formatAdded, type LedgerInput } from "./ledgeradd.ts";
+import { findRecords, formatFound } from "./ledgerfind.ts";
 
 export const LEDGER_USAGE =
-	"simra ledger index | simra ledger add --topic <topic> --type result|rejection|assumption|open-question|correction --statement <text> --level measured|simulated|arithmetic|literature|\"not run\" --evidence <file> --quote <text> --by owner|agent:<model id> [--entity <name> --quantity <name> --value <number> --unit <unit> --conditions <text>] [--standing of-record|candidate|open] [--supersedes <id,...>] [--withdraws <id,...>] [--depends-on <id,...>] | simra ledger add <record.json> [--by owner|agent:<model id>]";
+	"simra ledger index | simra ledger add --topic <topic> --type result|rejection|assumption|open-question|correction --statement <text> --level measured|simulated|arithmetic|literature|\"not run\" --evidence <file> --quote <text> --by owner|agent:<model id> [--entity <name> --quantity <name> --value <number> --unit <unit> --conditions <text>] [--standing of-record|candidate|open] [--supersedes <id,...>] [--withdraws <id,...>] [--depends-on <id,...>] | simra ledger add <record.json> [--by owner|agent:<model id>] | simra ledger find [<word>...] [--limit <n>] [--json]";
 
 const ADD_OPTIONS = ["topic", "type", "statement", "entity", "quantity", "value", "unit", "conditions", "level", "evidence", "quote", "standing", "supersedes", "withdraws", "depends-on", "by"];
 
@@ -87,6 +91,13 @@ export function ledgerCommand(argv: string[], log: (text: string) => void = cons
 		if (typeof input.by === "string") input.by = input.by.replace(/^agent:\s*/, "agent ");
 		if (input.by === undefined) throw new Error("ledger add: give who writes the record with --by owner or --by agent:<model id>");
 		log(formatAdded(addRecord(root, input as unknown as LedgerInput)));
+		return 0;
+	}
+	if (command === "find") {
+		only(args, command, ["limit"]);
+		if (args.options.limit !== undefined && !/^[1-9]\d*$/.test(args.options.limit)) throw new Error("simra ledger find: --limit is a number, 1 or more");
+		const found = findRecords(root, args.words.slice(1));
+		log(args.flags.has("json") ? JSON.stringify(found, null, 2) : formatFound(found, args.options.limit === undefined ? undefined : Number(args.options.limit)));
 		return 0;
 	}
 	throw new LedgerUsageError();
