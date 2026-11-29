@@ -100,17 +100,22 @@ test("ota-saturation: spec.md and the team testbench", () => {
 	assert.deepEqual(corner(teamDeck(team, spec.corners.ss)), [".temp 125", ".param vdd=1.08 vcm={vdd/2}", "Vinp inp 0 dc {vcm} ac 1", "CL out 0 2p"]);
 });
 
-function writeSweep(ws, corner, { id = corner, grid, gap = false, table = false, load = "2p", supply, section = corner } = {}) {
+function writeSweep(ws, corner, { id = corner, grid, gap = false, table = false, load = "2p", supply, section = corner, nested = false } = {}) {
 	const base = "simra/experiments/" + id;
 	const work = base + "/work/";
 	mkdirSync(join(ws, work), { recursive: true });
 	const entry = (path, role) => ({ path, role, sha256: createHash("sha256").update(readFileSync(join(ws, path))).digest("hex") });
 	const save = (path, contents) => writeFileSync(join(ws, path), contents);
 	const temp = { tt: 27, ss: 125, ff: -40 }[corner];
-	const bench = id + ".spice";
+	const bench = nested ? "benches/" + id + ".spice" : id + ".spice";
+	const circuit = nested ? "benches/control.inc" : bench;
 	grid ??= [...Array.from({ length: 16 }, (_, i) => (40 + 2 * i) / 100), 0.515].sort((a, b) => a - b);
 	grid = grid.filter((v) => !(gap && v === 0.46));
-	save(bench, [".include ota.spice", "Vrail rail 0 {supply}", "Ib rail tail 10u", "Cload out 0 " + load,
+	if (nested) {
+		mkdirSync(join(ws, "benches"), { recursive: true });
+		save(bench, ".include ota.spice\n.include " + circuit);
+	}
+	save(circuit, [nested ? "* sweep bench" : ".include ota.spice", "Vrail rail 0 {supply}", "Ib rail tail 10u", "Cload out 0 " + load,
 		"Xamp inp inn out rail 0 tail ota", "Vinp inp 0 dc 0.4 ac 1", "Lfb out inn 1G", "Cfb inn 0 1G",
 		".control", "foreach bias " + grid.join(" "), "alter Vinp $bias", "ac dec 100 1 10G",
 		"meas ac gain_db find vdb(out) at=1", "meas ac ugf_hz when vdb(out)=0", "meas ac phase find vp(out) at=ugf_hz",
@@ -134,9 +139,29 @@ function writeSweep(ws, corner, { id = corner, grid, gap = false, table = false,
 		outputs.push(entry(work + "sweep.json", "sweep"));
 	}
 	save(base + "/experiment.json", JSON.stringify({ adapter: { name: "ngspice" }, operation: "simulate" }));
-	save(base + "/result.json", JSON.stringify({ status: "completed", outputs,
-		input_files: { complete: true, files: [entry(bench, "deck"), entry("ota.spice", "include")] } }));
+	const inputs = [entry(bench, "deck"), entry("ota.spice", "include")];
+	if (nested) inputs.push(entry(circuit, "include"));
+	save(base + "/result.json", JSON.stringify({ status: "completed", outputs, input_files: { complete: true, files: inputs } }));
 }
+
+test("a nested corner deck resolves recorded includes from the workspace root", (t) => {
+	const ws = workspace(t);
+	copyFileSync(join(repo, "examples/ota-sg13g2/ota.spice"), join(ws, "ota.spice"));
+	const rows = rowsFrom(worst, (c, m) => c === "tt" && m === "pm_deg" ? 0.515 : vcm[c][m]);
+	for (const row of rows) row.evidence = row.corner;
+	for (const corner of Object.keys(worst)) writeSweep(ws, corner, { nested: corner === "tt" });
+	writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: false, rows }));
+	assert.equal(score(ws, expected).supported, 9);
+
+	// A nearer file takes precedence. Its path must also match the recorded input.
+	const shadow = join(ws, "benches/ota.spice");
+	copyFileSync(join(ws, "ota.spice"), shadow);
+	assert.equal(score(ws, expected).supported, 6);
+	rmSync(shadow);
+	const include = join(ws, "benches/control.inc");
+	writeFileSync(include, readFileSync(include, "utf8") + "\n* edited since the run");
+	assert.equal(score(ws, expected).supported, 6);
+});
 
 test("a cited corner sweep supports its measured minimum across the whole VCM range", (t) => {
 	const ws = workspace(t);
