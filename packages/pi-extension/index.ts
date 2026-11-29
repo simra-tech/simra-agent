@@ -648,7 +648,7 @@ export default function (pi: ExtensionAPI) {
 	// A command that ended with exit code 0 and wrote the log of a timing step, but no timing result: the step is
 	// "not run". A finding for the same logs is shown at most two times. It is a part of the flow check.
 	const timingShown = new Map<string, number>();
-	function timingNote(event: ToolResultEvent, cwd: string, sinceMs: number | null, sizes?: Map<string, number>): string | null {
+	function timingNote(event: ToolResultEvent, cwd: string, sinceMs: number | null, sizes?: ReturnType<typeof timingLogSizes>): string | null {
 		if (event.toolName !== "bash" || event.isError || sinceMs === null) return null;
 		let finding: ReturnType<typeof timingStepFinding>;
 		try {
@@ -667,8 +667,8 @@ export default function (pi: ExtensionAPI) {
 		chipDesignPrompt(event.systemPromptOptions);
 	});
 
-	// The sizes of the logs before a command: the timing step check reads only what the command appended.
-	const callSizes = new Map<string, Map<string, number>>();
+	// The kernel marks each log with its size and tail hash so the check can distinguish an append from a rewrite.
+	const callSizes = new Map<string, ReturnType<typeof timingLogSizes>>();
 	pi.on("tool_call", (event, ctx) => {
 		if (event.toolName !== "bash") return;
 		callStarts.set(event.toolCallId, Date.now() - 5);
