@@ -88,6 +88,17 @@ for (const [name, { config, skip }] of Object.entries(environments)) {
 		assert.deepEqual([m.vend.status, m.vend.value], ["measured", 1]);
 	});
 
+	test(`ngspice: a run that does not start keeps the requested measurements (${name})`, { skip, timeout: 120_000 }, async (t) => {
+		const simulate = design(t, name, config, ["meas-last-measured.spice"]);
+		const { status, measurements: m, input_files: files } = await simulate("not-there.spice", { measurements: { f3db: "Hz" } });
+		assert.equal(status, "failed");
+		assert.deepEqual(m.f3db, { value: null, unit: "Hz", status: "failed", reason: "the run did not start: deck not found: not-there.spice" });
+		assert.deepEqual(files, { files: [], complete: false });
+		// The control: the deck that is there gives the value and a complete input list.
+		const ok = await simulate("meas-last-measured.spice", { measurements: { f3db: "Hz" } });
+		assert.deepEqual([ok.status, ok.measurements.f3db.status, ok.input_files.complete], ["completed", "measured", true]);
+	});
+
 	test(`ngspice: an aborted analysis is a failed run, a fallback that converges is not (${name})`, { skip, timeout: 120_000 }, async (t) => {
 		const simulate = design(t, name, config, ["op-aborted.spice", "op-aborted-second.spice", "op-gmin-stepping.spice"]);
 		// No operating point; the control block ends with "quit", so ngspice exits with code 0.

@@ -294,7 +294,7 @@ def device_limits(request):
     tool = {"name": "ngspice", "version": na.ngspice_version(), "pdk": na.pdk_facts()}
     deck_path, libs, error = na.deck_and_libs(root, inputs)
     if error:
-        return na.failure(tool, error)
+        return na.failure(tool, error, None, na.found_inputs(root, inputs))
     settings, error = na.condition_lines(inputs)
     if error:
         return na.failure(tool, error)

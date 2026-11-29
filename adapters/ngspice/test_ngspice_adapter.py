@@ -315,6 +315,46 @@ class SimulateInputTest(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertIn("/nonexistent/x.lib", r["diagnostics"][0]["message"])
 
+    def test_a_run_that_does_not_start_keeps_the_requested_measurements(self):
+        wanted = {"gain": "dB", "ugf": "Hz", "count": None}
+        # The deck is not there: each requested name is in the response, without a value, and the input list is not complete.
+        r = adapter.simulate(self.request({"deck": "nope.spice", "measurements": wanted}))
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(sorted(r["measurements"]), ["count", "gain", "ugf"])
+        self.assertEqual(r["measurements"]["gain"], {"value": None, "unit": "dB", "status": "failed",
+                                                     "reason": "the run did not start: deck not found: nope.spice"})
+        self.assertEqual(r["measurements"]["count"]["unit"], None)
+        self.assertEqual(r["input_files"], {"files": [], "complete": False})
+        # A library is not there: the deck that was found is in the list with its hash.
+        with open(os.path.join(self.root, "tb.spice"), "w") as f:
+            f.write("* tb\n")
+        r = adapter.simulate(self.request({"deck": "tb.spice", "libs": [{"path": "no.lib", "section": "tt"}], "measurements": wanted}))
+        self.assertEqual((r["status"], r["measurements"]["ugf"]["status"], r["measurements"]["ugf"]["unit"]), ("failed", "failed", "Hz"))
+        self.assertFalse(r["input_files"]["complete"])
+        self.assertEqual([(f["path"], f["role"], f["sha256"]) for f in r["input_files"]["files"]],
+                         [("tb.spice", "deck", adapter.sha256(os.path.join(self.root, "tb.spice")))])
+        # A wrong input, and ngspice that does not start: the names are there too.
+        r = adapter.simulate(self.request({"deck": "tb.spice", "temp_c": "hot", "measurements": wanted}))
+        self.assertEqual([(n, m["status"], m["value"]) for n, m in sorted(r["measurements"].items())],
+                         [("count", "failed", None), ("gain", "failed", None), ("ugf", "failed", None)])
+        path = os.environ["PATH"]
+        os.environ["PATH"] = os.path.join(self.root, "no-such-dir")
+        try:
+            r = adapter.simulate(self.request({"deck": "tb.spice", "measurements": wanted}))
+        finally:
+            os.environ["PATH"] = path
+        self.assertEqual((r["status"], r["measurements"]["gain"]["status"]), ("failed", "failed"))
+        self.assertIn("could not start ngspice", r["measurements"]["gain"]["reason"])
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], ["tb.spice"])
+        # Without the map of measurements a failed start has no measurement, as before.
+        self.assertEqual(adapter.simulate(self.request({"deck": "nope.spice"}))["measurements"], {})
+        # The control: the run that starts gives the value and a complete input list.
+        self.fake_ngspice("echo 'gain = 46.1'\n")
+        r = adapter.simulate(self.request({"deck": "tb.spice", "measurements": wanted}))
+        self.assertEqual((r["status"], r["input_files"]["complete"]), ("completed", True))
+        self.assertEqual(r["measurements"]["gain"], {"value": 46.1, "unit": "dB", "status": "measured", "source": "work/ngspice.log:1"})
+        self.assertEqual(r["measurements"]["ugf"], {"value": None, "unit": "Hz", "status": "missing"})
+
     def test_simulate_warns_about_options(self):
         # A stand-in for ngspice that prints one value: the test does not need ngspice.
         bin_dir = os.path.join(self.root, "bin")

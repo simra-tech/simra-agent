@@ -22,7 +22,9 @@ Method:
    A seed without a value is reported in work/mc.json and in the counts, never dropped in silence.
 
 Response: measurements <name>.mean, .sigma (sample, n - 1), .min, .max, .abs_max, .n (over the ok seeds; "failed" when
-a seed has no value for it), seeds_total, seeds_ok, seeds_no_dc, seeds_failed, seeds_fallback. Output work/mc.json
+a seed has no value for it), seeds_total, seeds_ok, seeds_no_dc, seeds_failed, seeds_fallback. When the run does not
+start (for example the deck is not found), the response has these <name> statistics with value null and "failed", and
+input_files has the files that were found and complete false. Output work/mc.json
 (role "monte_carlo"): {schema, measurements, seeds: [{seed, status, dc, values}], options, mismatch}. The kernel
 requirement kind "monte_carlo" reads it. When at least two seeds are ok and no measurement varies, the run fails:
 the mismatch models are not active (for example no instance parameter).
@@ -251,6 +253,19 @@ def statistics(seeds, wanted):
     return m
 
 
+STATISTICS = ("mean", "sigma", "min", "max", "abs_max")
+
+
+def not_started(wanted, message):
+    """The statistics of the requested measurements of a run that did not start: each without a value, "failed"."""
+    out = {}
+    for name, m in na.not_started(wanted, message).items():
+        for key in STATISTICS:
+            out["{}.{}".format(name, key)] = m
+        out["{}.n".format(name)] = dict(m, unit=None)
+    return out
+
+
 def pack_mismatch(inputs):
     """The mismatch facts: inputs.mismatch, else the "mismatch" section of the technology pack for $PDK. (facts, error)."""
     given = inputs.get("mismatch")
@@ -274,36 +289,39 @@ def monte_carlo(request):
     root, work = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
     tool = {"name": "ngspice", "version": na.ngspice_version(), "pdk": na.pdk_facts()}
+    wanted = inputs.get("measurements")
+
+    def fail(message, input_files=None):
+        return na.failure(tool, message, not_started(wanted, message), input_files)
     deck_path, libs, error = na.deck_and_libs(root, inputs)
     if error:
-        return na.failure(tool, error)
+        return fail(error, na.found_inputs(root, inputs))
     settings, error = na.condition_lines(inputs)
     if error:
-        return na.failure(tool, error)
-    wanted = inputs.get("measurements")
+        return fail(error)
     if not isinstance(wanted, dict) or not wanted:
         return na.failure(tool, "input 'measurements' is required ({name: unit}); the deck prints each one in every seed")
     try:
         n = int(inputs.get("seeds", 100))
         start = int(inputs.get("seed_start", 1))
     except (TypeError, ValueError):
-        return na.failure(tool, "inputs 'seeds' and 'seed_start' must be integers")
+        return fail("inputs 'seeds' and 'seed_start' must be integers")
     if not 2 <= n <= MAX_SEEDS or start < 1:
-        return na.failure(tool, "'seeds' must be 2 to {} and 'seed_start' at least 1".format(MAX_SEEDS))
+        return fail("'seeds' must be 2 to {} and 'seed_start' at least 1".format(MAX_SEEDS))
     options = dict(DEFAULT_OPTIONS)
     options.update(inputs.get("options") or {})
     opt_line = option_line(options)
     if opt_line is None:
-        return na.failure(tool, "input 'options' must be {name: finite number}")
+        return fail("input 'options' must be {name: finite number}")
     facts, error = pack_mismatch(inputs)
     if error:
-        return na.failure(tool, error)
+        return fail(error)
     mm_libs, lib_rows = mismatch_libs(libs, facts["lib_suffix"])
     if not any(r["mismatch"] for r in lib_rows):
-        return na.failure(tool, "no lib has a mismatch section (<section>{}); give the corner libs of the PDK".format(facts["lib_suffix"]))
+        return fail("no lib has a mismatch section (<section>{}); give the corner libs of the PDK".format(facts["lib_suffix"]))
     lines, counts = add_instance_param(inline_deck(deck_path, root), facts["devices"], facts["instance_param"])
     if not counts:
-        return na.failure(tool, "the deck has no instance of a device with mismatch models ({})".format(", ".join(facts["devices"])))
+        return fail("the deck has no instance of a device with mismatch models ({})".format(", ".join(facts["devices"])))
     with open(os.path.join(work, "mc_deck.cir"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
 

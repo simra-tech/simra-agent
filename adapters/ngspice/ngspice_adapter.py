@@ -10,6 +10,9 @@ Operation "simulate". Inputs:
                 a process corner. Environment variables such as $PDK_ROOT are expanded.
   measurements  optional map {name: unit}. Names are read from "name = value" lines in the ngspice output
                 (from "meas" or "print"). The unit is declared by the caller; the adapter does not check it.
+                When the run does not start (the deck or a library is not found, a wrong input, no ngspice),
+                each name of the map is in the response with value null, its unit, the status "failed" and the
+                reason, and input_files has the files that were found and complete false.
                 Without this map, the adapter reports every "name = value" line it finds, and each "meas" that
                 failed (as "failed" with value null). The memory report at the end of an ngspice batch run
                 ("Stack = 0 bytes.") is not a result.
@@ -493,12 +496,13 @@ def simulate(request):
     root = request["root"]
     inputs = request.get("inputs") or {}
     tool = {"name": "ngspice", "version": ngspice_version(), "pdk": pdk_facts()}
+    wanted = inputs.get("measurements")
     deck_path, libs, error = deck_and_libs(root, inputs)
     if error:
-        return failure(tool, error)
+        return failure(tool, error, not_started(wanted, error), found_inputs(root, inputs))
     settings, error = condition_lines(inputs)
     if error:
-        return failure(tool, error)
+        return failure(tool, error, not_started(wanted, error))
     top = os.path.join(request["work_dir"], "top.cir")
     with open(top, "w") as f:
         f.write("* simra ngspice adapter: top level for experiment {}\n".format(request.get("experiment")))
@@ -509,7 +513,7 @@ def simulate(request):
         for line in settings:
             f.write(line + "\n")
         f.write(".end\n")
-    return run(request, tool, "top.cir", deck_path, libs, inputs.get("measurements") or {})
+    return run(request, tool, "top.cir", deck_path, libs, wanted or {})
 
 
 def run(request, tool, top_name, deck_path, libs, wanted, extra_inputs=()):
@@ -544,7 +548,8 @@ def run(request, tool, top_name, deck_path, libs, wanted, extra_inputs=()):
             code = subprocess.call(["ngspice", "-b", top_name], cwd=work_dir, env=env, stdout=log,
                                    stderr=subprocess.STDOUT)
         except OSError as e:
-            return failure(tool, "could not start ngspice: {}".format(e))
+            message = "could not start ngspice: {}".format(e)
+            return failure(tool, message, not_started(wanted, message), {"files": closure.files, "complete": not closure.missing})
     with open(log_path, errors="replace") as f:
         log_lines = f.read().splitlines()
     measurements, log_diagnostics = parse_log(log_lines, wanted or {})
@@ -709,7 +714,7 @@ def operating_point(request):
     tool = {"name": "ngspice", "version": ngspice_version(), "pdk": pdk_facts()}
     deck_path, libs, error = deck_and_libs(root, inputs)
     if error:
-        return failure(tool, error)
+        return failure(tool, error, None, found_inputs(root, inputs))
     settings, error = condition_lines(inputs)
     if error:
         return failure(tool, error)
@@ -796,9 +801,35 @@ def lint(request):
             "diagnostics": diagnostics}
 
 
-def failure(tool, message):
-    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": None, "outputs": [],
-            "measurements": {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
+def failure(tool, message, measurements=None, input_files=None):
+    """The response of a run that failed before the tool gave a result. measurements: the requested measurements,
+    each without a value (see not_started); input_files: the files that were found, when one was not (found_inputs)."""
+    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": input_files, "outputs": [],
+            "measurements": measurements or {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
+
+
+def not_started(wanted, message):
+    """The requested measurements ({name: unit}) of a run that did not start: each name with value null, its unit, the
+    status "failed" and the reason. A requested measurement is never left out."""
+    if not isinstance(wanted, dict):
+        return {}
+    return {name: {"value": None, "unit": unit, "status": "failed", "reason": "the run did not start: " + message}
+            for name, unit in wanted.items()}
+
+
+def found_inputs(root, inputs):
+    """input_files of a request whose deck or library was not found: the files that are there, with their hashes, and
+    complete false."""
+    wanted = [(inputs.get("deck"), "deck")]
+    libs = inputs.get("libs")
+    wanted += [(lib.get("path"), "model") for lib in (libs if isinstance(libs, list) else []) if isinstance(lib, dict)]
+    closure = Closure(root)
+    for name, role in wanted:
+        path = os.path.expandvars(name) if isinstance(name, str) else ""
+        path = path if os.path.isabs(path) else os.path.join(root, path)
+        if os.path.isfile(path):
+            closure.add(path, role)
+    return {"files": closure.files, "complete": False}
 
 
 def main(argv):

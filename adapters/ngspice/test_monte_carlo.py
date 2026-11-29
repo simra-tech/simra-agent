@@ -135,6 +135,21 @@ echo "gain_db = 52.$seed"
         with open(os.path.join(self.work, "mc.json")) as f:
             self.assertEqual([s["values"]["gain_db"] for s in json.load(f)["seeds"]], [52.1, 52.2, 52.3])
 
+    def test_a_run_that_does_not_start_keeps_the_requested_statistics(self):
+        r = mc.monte_carlo({"contract": "simra.adapter/0", "root": self.root, "work_dir": self.work,
+                            "inputs": {"deck": "nope.spice", "measurements": {"gain_db": "dB"}}})
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(sorted(r["measurements"]), ["gain_db.abs_max", "gain_db.max", "gain_db.mean", "gain_db.min", "gain_db.n", "gain_db.sigma"])
+        self.assertEqual(r["measurements"]["gain_db.mean"], {"value": None, "unit": "dB", "status": "failed",
+                                                             "reason": "the run did not start: deck not found: nope.spice"})
+        self.assertEqual(r["measurements"]["gain_db.n"]["unit"], None)
+        self.assertEqual(r["input_files"], {"files": [], "complete": False})
+        # The control: the run that starts has the same names, with values.
+        r = self.run_mc("* no file")
+        self.assertEqual([k for k in sorted(r["measurements"]) if k.startswith("gain_db.")],
+                         ["gain_db.abs_max", "gain_db.max", "gain_db.mean", "gain_db.min", "gain_db.n", "gain_db.sigma"])
+        self.assertEqual(r["measurements"]["gain_db.mean"]["status"], "measured")
+
     def test_a_seed_without_a_value_keeps_its_log(self):
         r = self.run_mc("* no value for seed 3")
         self.assertEqual([r["measurements"][k]["value"] for k in ("seeds_ok", "seeds_failed")], [2, 1])

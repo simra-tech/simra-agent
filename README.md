@@ -278,6 +278,10 @@ does not have is `missing`.
 4. Without the input `measurements`, the adapter reports each name of the output: the values, and each `meas`
    that failed, as `failed` with the value `null`. The memory report at the end of an ngspice batch run
    (`Stack = 0 bytes.`) is not a result.
+5. When the run does not start (the deck or a library is not found, a wrong `params` or `temp_c`, no ngspice), each
+   name of `measurements` is still in the response: value `null`, its unit, the status `failed` and the reason
+   (`the run did not start: deck not found: ...`). `input_files` has the files that were found, with
+   `complete: false`. The operation `monte_carlo` does the same for its statistics (`<name>.mean`, `.sigma`, ...).
 
 ## Run a long job
 
