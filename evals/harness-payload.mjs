@@ -23,6 +23,7 @@ export function harnessPayload(source, dest) {
 			if (!entry.isFile() || name.startsWith("test_") || name.includes(".test.")) continue;
 			if (!/^packages\/[^/]+\/(?:package\.json|(?:src\/.*)?[^/]+\.ts)$/.test(file)
 				&& !/^adapters\/[^/]+\/(?:adapter\.json|[^/]+\.py)$/.test(file)
+				&& file !== "adapters/openroad/compact_timing.json"
 				&& !/^technologies\/[^/]+\/technology\.json$/.test(file)) continue;
 			const target = join(dest, file);
 			mkdirSync(dirname(target), { recursive: true });
