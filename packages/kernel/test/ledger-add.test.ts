@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { recordDecision } from "../src/decisions.ts";
 import { indexPath, readIndex, readLedger } from "../src/ledger.ts";
-import { addRecord, formatAdded, type LedgerInput, newPageText } from "../src/ledgeradd.ts";
+import { addRecord, addRecords, formatAdded, formatAddedList, type LedgerInput, newPageText } from "../src/ledgeradd.ts";
 
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
 const NOTE = "# Timing study\n\nWorst setup slack at the slow corner: 0.954 ns (simulated, no wires).\nThe first run gave 3.057 ns with the typical library\nunder the slow name.\nA pipeline register was tried and rejected: the latency rises by one cycle.\n";
@@ -184,3 +184,62 @@ test("simra ledger add takes options or a JSON file", (t) => {
 	assert.equal(refused.status, 1);
 	assert.match(refused.stderr, /simra: ledger add: nothing was written\.\n- the quote is not in notes\/timing\.md word for word/);
 });
+
+test("a list of records is written in its order; \"#<n>\" is an earlier entry; the list stops at the first refusal", (t) => {
+	const root = design(t);
+	const rejection: LedgerInput = { topic: "acc", type: "rejection", statement: "A pipeline register is rejected: the latency rises by one cycle.", level: "arithmetic", evidence: "notes/timing.md", quote: "the latency rises by one cycle", by: "agent test-model" };
+	const done = addRecords(root, [slack(3.057, { standing: "of-record" }), slack(0.954, { type: "correction", standing: "of-record", supersedes: ["#1"] }), { ...rejection, depends_on: "#2, the interface contract stays" }], day);
+	assert.deepEqual([done.added.map((a) => a.record.id), done.refused, done.not_tried, done.entries], [["ACC-001", "ACC-002", "ACC-003"], null, 0, 3]);
+	const [old, now, rejected] = readLedger(root).records;
+	assert.deepEqual([old.standing, old.superseded_by, now.supersedes, rejected.depends_on, rejected.assumes], ["superseded", ["ACC-002"], ["ACC-001"], ["ACC-002"], ["the interface contract stays"]]);
+	// One line for each record, what changed, and one line for the candidates.
+	assert.equal(
+		formatAddedList(done).replace(/acc\.md:\d+/g, "acc.md:N"),
+		[
+			"ledger: ACC-001 written to simra/ledger/topics/acc.md:N (result, of-record, simulated, by agent test-model)",
+			"ledger: ACC-002 written to simra/ledger/topics/acc.md:N (correction, of-record, simulated, by agent test-model)",
+			"ACC-001 is now superseded by ACC-002.",
+			'SUSPECT: none. No record depends on the old record or repeats its value, and no "State today" line names it.',
+			"ledger: ACC-003 written to simra/ledger/topics/acc.md:N (rejection, candidate, arithmetic, by agent test-model)",
+			"  named assumptions (not checked): the interface contract stays",
+			"candidate (ACC-003): not the record of the project. A record with the standing of-record replaces a candidate when the project adopts it.",
+		].join("\n"),
+	);
+	// A list of one record reads as one record.
+	const one = addRecords(root, [{ ...rejection, statement: "A second pipeline register is rejected too." }], day);
+	assert.equal(formatAddedList(one), formatAdded(one.added[0]));
+
+	// The second entry is refused: the first is written, the third is not tried, and nothing of entry 2 or 3 is in the page.
+	const before = readLedger(root).records.length;
+	const part = addRecords(root, [{ ...rejection, statement: "Entry 1." }, { ...rejection, statement: "Entry 2.", quote: "a text that is not in the file" }, { ...rejection, statement: "Entry 3.", depends_on: ["#2"] }], day);
+	assert.deepEqual([part.added.map((a) => a.record.id), part.refused?.entry, part.not_tried], [["ACC-005"], 2, 1]);
+	assert.deepEqual(readLedger(root).records.length, before + 1);
+	assert.match(formatAddedList(part), /^ledger: ACC-005 written to .*\n.*\nledger add: entry 2 of 3 was refused: entry 1 is written; entry 3 was not tried\. Give entries 2 to 3 again \(with ids, not "#<n>", for the records that are written\)\.\nentry 2:\n- the quote is not in notes\/timing\.md word for word/);
+	// "#<n>" names an earlier entry only: its own number, a later number and 0 are refused, and nothing is written.
+	for (const ref of ["#1", "#2", "#0"]) {
+		const self = addRecords(root, [{ ...rejection, statement: "Entry 1 again.", depends_on: [ref] }], day);
+		assert.deepEqual([self.added.length, self.refused?.entry], [0, 1]);
+		assert.match(formatAddedList(self), new RegExp(`^ledger add: nothing was written\\.\\n- depends_on: "${ref}" is not an earlier entry of this list \\(this is entry 1\\)$`));
+	}
+	assert.equal(readLedger(root).records.length, before + 1);
+	assert.deepEqual(readIndex(root)?.records, readLedger(root).records);
+});
+
+test("simra ledger add takes a JSON file with a list of records", (t) => {
+	const root = design(t);
+	const run = (...args: string[]) => spawnSync(process.execPath, [cli, "ledger", ...args, "--root", root], { encoding: "utf8", env: { ...process.env, SIMRA_NO_ANALYTICS: "1" } });
+	const file = join(root, "records.json");
+	writeFileSync(file, JSON.stringify([{ ...slack(3.057, { standing: "of-record" }), by: undefined }, { ...slack(0.954, { type: "correction", standing: "of-record", supersedes: "#1" }), by: undefined, "depends-on": "#1" }]));
+	const refused = run("add", file, "--by", "owner");
+	// The second entry depends on the record that it supersedes: it is refused, and the first entry stays written.
+	assert.equal(refused.status, 1, refused.stderr);
+	assert.match(refused.stdout, /^ledger: ACC-001 written[\s\S]*ledger add: entry 2 of 2 was refused: entry 1 is written\. Give entry 2 again/);
+	writeFileSync(file, JSON.stringify([{ ...slack(0.954, { type: "correction", standing: "of-record", supersedes: "ACC-001" }), by: undefined }]));
+	const ok = run("add", file, "--by", "owner");
+	assert.equal(ok.status, 0, ok.stderr);
+	assert.match(ok.stdout, /^ledger: ACC-002 written to .* by owner\)[\s\S]*ACC-001 is now superseded by ACC-002\./);
+	assert.ok(existsSync(join(root, "simra", "ledger", "OWNER.md")));
+	writeFileSync(file, "[]");
+	assert.match(run("add", file, "--by", "owner").stderr, /expected one record as a JSON object, or a list of records/);
+});
+

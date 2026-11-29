@@ -11,6 +11,9 @@
 //                             file, checks the quote against the file, appends the block and writes the index. The types
 //                             are result, rejection, assumption, open-question and correction. --supersedes sets the old
 //                             record to superseded; --withdraws sets it to withdrawn; the command prints the suspects.
+//                             The JSON file can hold a list of records: they are written in the order of the list, "#<n>"
+//                             in supersedes, withdraws and depends_on is the record of entry n, and the list stops at the
+//                             first entry that is refused (exit code 1; the entries before it are written).
 //   simra ledger find [<word>...] [--limit <n>] [--json]
 //                             the records that have every word, with standing and level. For a superseded record
 //                             that matches, the record that holds now comes first. Without a word: every record.
@@ -29,7 +32,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { findRoot } from "./config.ts";
 import { formatIndexed, writeIndex } from "./ledger.ts";
-import { addRecord, formatAdded, type LedgerInput } from "./ledgeradd.ts";
+import { addRecord, addRecords, formatAdded, formatAddedList, type LedgerInput } from "./ledgeradd.ts";
 import { checkLedger, formatLedgerCheck } from "./ledgercheck.ts";
 import { findRecords, formatFound } from "./ledgerfind.ts";
 import { writeOwnerPage } from "./ledgerowner.ts";
@@ -83,28 +86,39 @@ export function ledgerCommand(argv: string[], log: (text: string) => void = cons
 		return ledger.problems.length ? 1 : 0;
 	}
 	if (command === "add" && args.words.length <= 2) {
-		let input: Record<string, unknown>;
+		let inputs: Record<string, unknown>[];
+		let isList = false;
 		if (args.words.length === 2) {
 			only(args, command, ["by"]);
-			input = JSON.parse(readFileSync(args.words[1], "utf8"));
-			if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error(`${args.words[1]}: expected one record as a JSON object`);
-			if (args.options.by !== undefined) input.by = args.options.by;
+			const parsed = JSON.parse(readFileSync(args.words[1], "utf8"));
+			isList = Array.isArray(parsed);
+			inputs = isList ? parsed : [parsed];
+			if (!inputs.length || inputs.some((x) => !x || typeof x !== "object" || Array.isArray(x))) throw new Error(`${args.words[1]}: expected one record as a JSON object, or a list of records`);
+			inputs = inputs.map((x) => ({ ...x, ...(args.options.by !== undefined ? { by: args.options.by } : {}) }));
 		} else {
 			only(args, command, ADD_OPTIONS);
-			input = { ...args.options };
-			delete input.root;
+			inputs = [{ ...args.options }];
+			delete inputs[0].root;
 		}
-		if ("depends-on" in input) {
-			input.depends_on = input["depends-on"];
-			delete input["depends-on"];
+		for (const input of inputs) {
+			if ("depends-on" in input) {
+				input.depends_on = input["depends-on"];
+				delete input["depends-on"];
+			}
+			// "agent:<model id>" is one word on a command line.
+			if (typeof input.by === "string") input.by = input.by.replace(/^agent:\s*/, "agent ");
+			if (input.by === undefined) throw new Error("ledger add: give who writes the record with --by owner or --by agent:<model id>");
 		}
-		// "agent:<model id>" is one word on a command line.
-		if (typeof input.by === "string") input.by = input.by.replace(/^agent:\s*/, "agent ");
-		if (input.by === undefined) throw new Error("ledger add: give who writes the record with --by owner or --by agent:<model id>");
-		const added = addRecord(root, input as unknown as LedgerInput);
-		writeOwnerPage(root, added.ledger);
-		log(formatAdded(added));
-		return 0;
+		if (!isList) {
+			const added = addRecord(root, inputs[0] as unknown as LedgerInput);
+			writeOwnerPage(root, added.ledger);
+			log(formatAdded(added));
+			return 0;
+		}
+		const done = addRecords(root, inputs as unknown as LedgerInput[]);
+		if (done.added.length) writeOwnerPage(root, done.added[done.added.length - 1].ledger);
+		log(formatAddedList(done));
+		return done.refused ? 1 : 0;
 	}
 	if (command === "find") {
 		only(args, command, ["limit"]);

@@ -913,6 +913,9 @@ Add a record:
 1. Run `npx simra ledger add --topic acc --type result --statement "..." --entity acc --quantity setup_ws --value 0.954
    --unit ns --conditions "corner=slow; wires=none" --level simulated --evidence notes/timing.md --quote "slow corner:
    0.954 ns" --by agent:<model id>`. Or write the fields as JSON and run `npx simra ledger add record.json --by owner`.
+   The JSON file can hold a list of records. They are written in the order of the list. In `supersedes`, `withdraws`
+   and `depends_on`, `#<n>` is the record of entry n of the same list. The list stops at the first entry that is
+   refused: the entries before it are written, and the exit code is 1.
 2. The command assigns the id, fills the date and the sha256 of the evidence file, checks the quote against the file,
    appends the block, and writes the index and the owner page. The first record of a topic makes the page, with the
    format as a comment for a person who writes a block by hand.
@@ -964,8 +967,9 @@ record with the old value and the new value), and the open findings of the check
 [owner digest](#owner-digest), over the whole time of the design. `npx simra ledger index` writes the index and the
 owner page from the topic pages, for example after a person wrote a block by hand.
 
-In pi, the tools are `ledger_find`, `ledger_add` and `ledger_check`. `ledger_add` writes `by: agent <model id>` with
-the model of the session: the agent cannot write a record as the owner.
+In pi, the tools are `ledger_find`, `ledger_add` and `ledger_check`. `ledger_add` takes a list of records, so that the
+records of one piece of work need one call. It writes `by: agent <model id>` with the model of the session: the agent
+cannot write a record as the owner.
 
 Limits: the check compares texts and links. It does not judge if a quote supports a statement, and it does not see a
 claim that nobody recorded. `conditions` are compared as texts (`corner=slow` and `corner=nom_slow_1p08V_125C` are

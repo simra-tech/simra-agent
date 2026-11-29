@@ -315,3 +315,72 @@ export function formatAdded(a: LedgerAdded): string {
 	if (a.ledger.problems.length) lines.push(`the ledger has ${a.ledger.problems.length} problem${a.ledger.problems.length === 1 ? "" : "s"} in other blocks: simra ledger check`);
 	return lines.join("\n");
 }
+
+/** What addRecords did with a list of records. */
+export interface LedgerAddedList {
+	/** The records that were written, in the order of the list. */
+	added: LedgerAdded[];
+	/** The first entry that was refused (1 is the first entry of the list) and why. null: every entry was written. */
+	refused: { entry: number; message: string } | null;
+	/** The number of entries after the refused entry. They were not tried. */
+	not_tried: number;
+	/** The number of entries of the list. */
+	entries: number;
+}
+
+const LINK_FIELDS = ["supersedes", "withdraws", "depends_on"] as const;
+
+/**
+ * Add the records of a list, in the order of the list. In supersedes, withdraws and depends_on, "#<n>" is the record of
+ * entry n of the same list (n is 1 for the first entry; only an earlier entry). The list stops at the first entry that
+ * is refused: the entries before it are written, the entries after it are not tried. It does not throw for a refusal.
+ */
+export function addRecords(root: string, inputs: LedgerInput[], now = new Date()): LedgerAddedList {
+	const out: LedgerAddedList = { added: [], refused: null, not_tried: 0, entries: inputs.length };
+	for (const [i, raw] of inputs.entries()) {
+		const input = { ...raw };
+		const wrong: string[] = [];
+		for (const field of LINK_FIELDS) {
+			if (input[field] === undefined) continue;
+			input[field] = list(input[field]).map((entry) => {
+				const m = /^#(\d+)$/.exec(entry);
+				if (!m) return entry;
+				const n = Number(m[1]);
+				if (n < 1 || n > i) wrong.push(`${field}: "${entry}" is not an earlier entry of this list (this is entry ${i + 1})`);
+				return out.added[n - 1]?.record.id ?? entry;
+			});
+		}
+		try {
+			if (wrong.length) throw new Error(`ledger add: nothing was written.\n- ${wrong.join("\n- ")}`);
+			out.added.push(addRecord(root, input, now));
+		} catch (e) {
+			out.refused = { entry: i + 1, message: (e as Error).message };
+			out.not_tried = inputs.length - i - 1;
+			break;
+		}
+	}
+	return out;
+}
+
+/** The lines of formatAdded that a list leaves out for each record: the list gives the first line and what changed. */
+const DETAIL = /^( {2}(statement|value|evidence): |candidate: the record is not the record of the project|the ledger has \d+ problems? in other blocks)/;
+
+/** What the author of a list reads: one record gives the text of formatAdded; a list gives a line for each record. */
+export function formatAddedList(l: LedgerAddedList): string {
+	if (l.entries === 1 && l.added.length === 1) return formatAdded(l.added[0]);
+	const lines: string[] = [];
+	for (const a of l.added) lines.push(...formatAdded(a).split("\n").filter((line) => !DETAIL.test(line)));
+	const candidates = l.added.filter((a) => a.record.standing === "candidate").map((a) => a.record.id);
+	if (candidates.length) lines.push(`candidate (${candidates.join(", ")}): not the record of the project. A record with the standing of-record replaces a candidate when the project adopts it.`);
+	const problems = l.added.at(-1)?.ledger.problems.length ?? 0;
+	if (problems) lines.push(`the ledger has ${problems} problem${problems === 1 ? "" : "s"} in other blocks: simra ledger check`);
+	if (l.refused) {
+		const k = l.refused.entry;
+		const range = (from: number, to: number) => (from === to ? `entry ${from}` : `entries ${from} to ${to}`);
+		const written = k > 1 ? `${range(1, k - 1)} ${k === 2 ? "is" : "are"} written` : "no entry is written";
+		const rest = l.not_tried ? `; ${range(k + 1, l.entries)} ${l.not_tried === 1 ? "was" : "were"} not tried` : "";
+		if (l.entries > 1) lines.push(`ledger add: entry ${k} of ${l.entries} was refused: ${written}${rest}. Give ${range(k, l.entries)} again (with ids, not "#<n>", for the records that are written).`);
+		lines.push(l.entries > 1 ? l.refused.message.replace(/^ledger add: nothing was written\./, `entry ${k}:`) : l.refused.message);
+	}
+	return lines.join("\n");
+}
