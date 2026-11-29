@@ -322,6 +322,40 @@ class ParseOperation(unittest.TestCase):
             self.assertNotIn("corner_label_check", parse("[INFO GRT-0001] nothing\n")["measurements"])
 
 
+    def test_the_messages_of_opensta_are_counted(self):
+        """OpenSTA prints 'Error: 171 ...' and 'Warning 1212: ...', without brackets. They are messages."""
+        # A run of OpenSTA 3.1.0 that could not read its netlist: one error, in line 1.
+        response = self.run_parse({"log": "sta_signed_syntax_error.log"})
+        self.assertEqual((response["measurements"]["errors"]["value"], response["measurements"]["warnings"]["value"]), (1, 0))
+        self.assertEqual([(d["severity"], d["message"], d["source"]) for d in response["diagnostics"]],
+                         [("error", "[STA-0171] fir.nl.v line 8, syntax error", "sta_signed_syntax_error.log:1")])
+        # A run with 10 warnings of one number about its library.
+        response = self.run_parse({"log": "sta_library_ps.log"})
+        self.assertEqual((response["measurements"]["errors"]["value"], response["measurements"]["warnings"]["value"]), (0, 10))
+        self.assertIn("warning STA-1212 x10 (line 1)", " ".join(response["report"]))
+        with tempfile.TemporaryDirectory() as root:
+            def errors(text):
+                with open(os.path.join(root, "x.log"), "w") as f:
+                    f.write(text)
+                response = self.run_parse({"log": "x.log"}, root=root)
+                return response["measurements"]["errors"]["value"], [d["message"] for d in response["diagnostics"]]
+
+            # The same message as OpenROAD prints it and as OpenSTA prints it: one code, two messages.
+            self.assertEqual(errors("[ERROR STA-0171] a.v line 8, syntax error\nError: 171 b.v line 9, syntax error\n"),
+                             (2, ["[STA-0171] a.v line 8, syntax error"]))
+            # A message without a number is counted for each text.
+            self.assertEqual(errors("Error: cannot open file a.sdc\nError: cannot open file b.sdc\n"),
+                             (2, ["cannot open file a.sdc", "cannot open file b.sdc"]))
+            # The line of a Tcl script after an error names the code of that error. It is not a second error.
+            self.assertEqual(errors("[ERROR RSZ-0060] Max buffer count reached.\nError: resizer.tcl, 58 RSZ-0060\n"),
+                             (1, ["[RSZ-0060] Max buffer count reached."]))
+            # Without the message before it, that line is the only mark of the error.
+            self.assertEqual(errors("Error: resizer.tcl, 58 RSZ-0060\n"), (1, ["[RSZ-0060] resizer.tcl, 58 RSZ-0060"]))
+            # Control: a line that only has the word in it is no message.
+            self.assertEqual(errors("Errors: 0\nNo Error: all checks met\nWarnings found: 0\n"), (0, []))
+        # Control: a real step log with one error message and its Tcl line has one error, as before.
+        self.assertEqual(self.run_parse({"log": "hold_buffer_limit.log"})["measurements"]["errors"]["value"], 1)
+
     def test_a_combined_repair_log(self):
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "resizer.log"), "w") as f:

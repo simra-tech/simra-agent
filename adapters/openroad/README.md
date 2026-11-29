@@ -14,6 +14,11 @@ no tool. It has three operations:
   | `worst_slack_constant` | the worst slack does not change in the last third of the rows, or more |
   | `margin_only` | no negative slack is left; the message "unable to repair ... within margin" is about the margin |
 
+  A message is a line `[ERROR CODE-number] text` of OpenROAD or a line of OpenSTA: `Error: 171 text`,
+  `Warning 1212: text` (the code is then `STA-0171`, `STA-1212`, as OpenROAD prints these messages), or `Error:
+  text` without a number. `errors` and `warnings` count both forms. The line `Error: <script>, <line> <code>` that
+  a Tcl script prints after an error message is the same error and is not counted a second time.
+
   Rules of the repair tables:
 
   1. A repair table is a table with an iteration column and a column of the resizer: a buffer count, `WNS` or

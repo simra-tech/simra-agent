@@ -25,15 +25,41 @@ def read_text(path):
         return f.read()
 
 
+# A message line of OpenSTA: 'Error: 171 x.v line 8, syntax error', 'Warning 1212: x.lib line 5, ...', or a line
+# without a number ('Error: ...'). OpenROAD prints the same messages as '[ERROR STA-0171] ...'.
+STA_MESSAGE = re.compile(r"^(Error|Warning|Critical)(?::\s+(\d+)\s+|\s+(\d+):\s+|:\s+)(\S.*)$")
+# The line that a Tcl script prints when a command ends with an error: 'Error: flow.tcl, 58 RSZ-0060'. The message
+# itself is the line with this code before it.
+TCL_ERROR_ECHO = re.compile(r"^\S+, \d+ ([A-Z]+-\d+)$")
+
+
 def messages(text):
-    """The tool messages with a code, in order of the first use: [{code, severity, count, line, text}]."""
+    """The tool messages, in order of the first use: [{code, severity, count, line, text}].
+
+    A message is a line '[SEVERITY CODE-number] text' of OpenROAD, or a line of OpenSTA: 'Error: <number> text',
+    'Warning <number>: text' (the code is then STA-<number>, with four digits, as OpenROAD prints it), or 'Error:
+    text' without a number (code None; such messages are counted for each text). The line 'Error: <script>, <line>
+    <code>' that a Tcl script prints after an error message is the same error: it is not counted a second time."""
     found = {}
     for number, line in enumerate(text.splitlines(), 1):
         m = MESSAGE.match(line.strip())
-        if not m:
-            continue
-        severity, code, body = m.groups()
-        entry = found.setdefault(code, {"code": code, "severity": severity.lower(), "count": 0, "line": number, "text": body})
+        if m:
+            severity, code, body = m.groups()
+            key = code
+        else:
+            m = STA_MESSAGE.match(line.strip())
+            if not m:
+                continue
+            severity, body = m.group(1), m.group(4)
+            digits = m.group(2) or m.group(3)
+            code = "STA-{:04d}".format(int(digits)) if digits else None
+            echo = TCL_ERROR_ECHO.match(body) if code is None else None
+            if echo and echo.group(1) in found:
+                continue
+            if echo:
+                code = echo.group(1)
+            key = code or ("", body[:120])
+        entry = found.setdefault(key, {"code": code, "severity": severity.lower(), "count": 0, "line": number, "text": body})
         entry["count"] += 1
     return list(found.values())
 

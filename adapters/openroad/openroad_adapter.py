@@ -7,7 +7,9 @@ Operation "parse". Inputs:
   log       a log of OpenROAD (a flow step log, or the output of a script), relative to the design root; .gz is read
   liberty   optional; a list of Liberty files: the report gives the library name and the nominal conditions of each,
             and each library that the log loaded for a corner is compared with the conditions in the corner name
-It reads the files and runs no tool. Measurements: errors, warnings (message counts); for each repair table n
+It reads the files and runs no tool. Measurements: errors, warnings (message counts: the lines '[ERROR CODE-n] ...'
+of OpenROAD and the lines 'Error: <n> ...', 'Warning <n>: ...' of OpenSTA; the line 'Error: <script>, <line> <code>'
+of a Tcl script after an error is the same error); for each repair table n
 (repair_timing, repair_design; n counts from 1): repair<n>_rows, repair<n>_wns_ns, repair<n>_tns_ns,
 repair<n>_buffers of its last row (a table with a header of two lines is read; the iteration table of another
 tool, as the legalizer of detailed_placement, is not a repair and is named in the report); route_usage_pct, route_overflow, route_wirelength_um when the log has a
@@ -142,10 +144,12 @@ def parse(request):
     for message in found:
         if message["severity"] == "info":
             continue
-        report.append("{} {} x{} (line {}): {}".format(message["severity"], message["code"], message["count"], message["line"], message["text"][:120]))
+        # A message of OpenSTA without a number has no code.
+        report.append("{} {} x{} (line {}): {}".format(message["severity"], message["code"] or "(no code)", message["count"], message["line"],
+                                                       message["text"][:120]))
         if message["severity"] in ("error", "critical"):
-            diagnostics.append({"severity": "error", "message": "[{}] {}".format(message["code"], message["text"]),
-                                "source": "{}:{}".format(shown, message["line"])})
+            diagnostics.append({"severity": "error", "message": "{}{}".format(
+                "[{}] ".format(message["code"]) if message["code"] else "", message["text"]), "source": "{}:{}".format(shown, message["line"])})
     loads = orlog.library_loads(text)
     for entry in loads:
         report.append("library of corner {}: {}".format(entry["corner"], entry["path"]))
