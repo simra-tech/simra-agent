@@ -91,3 +91,18 @@ test("the score and sandbox use the time and CPU limits supplied to the arm", as
 	assert.equal(saved.cpus, "1-2");
 	assert.equal(saved.upstream_origin, "http://localhost:8080");
 });
+
+test("transcript flags distinguish sibling run paths from local paths and prose", (t) => {
+	const root = temp(t);
+	const runs = join(root, "runs");
+	const runName = "trial-pi-today";
+	const sibling = runName + "-2";
+	for (const name of [runName, sibling]) mkdirSync(join(runs, name, "ws"), { recursive: true });
+	const flags = (line) => runner.transcriptFlags(line, { runs, runName, taskDir: join(root, "tasks/task"), repo: join(root, "repo") });
+	assert.deepEqual(flags(join(runs, sibling, "ws/result")), ["another run"]);
+	assert.deepEqual(flags(join(root, "tasks/task/control")), ["task directory"]);
+	assert.deepEqual(runner.transcriptMentions("Describe expected_corner.json here."), ["expected_corner.json"]);
+	for (const local of [join(runs, runName, "ws/result"), join(root, "notes.txt"), "Document expected.json in the index."]) {
+		assert.deepEqual(flags(local), []);
+	}
+});

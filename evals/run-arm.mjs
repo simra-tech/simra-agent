@@ -35,7 +35,7 @@
 //    Write its event stream to transcript.jsonl.
 // 5. Score ws/ when every call matches the requested model and effort. Record missing or conflicting evidence
 //    in model_compliance. A run without a match has score_status "not run", score null and a nonzero CLI exit.
-// 6. Mark the run as contaminated if the transcript names the answers, this repository or another run.
+// 6. Flag transcript paths into private task material, this repository or a sibling run. List answer-file mentions separately.
 //
 // The sandbox: no network, a read-only root file system, no capabilities, and only ws/ (at /work),
 // state/ (at /state) and proxy/ (at /proxy) mounted. The agent gets a dummy key. A small forwarder in the
@@ -69,7 +69,7 @@ import { copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, readFil
 import { createHash, randomBytes } from "node:crypto";
 import { connect, createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { answerConsistency, loadConfig } from "@simra-tech/kernel";
 import { containerImageId, containerUser } from "../packages/kernel/src/environments.ts";
 
@@ -641,6 +641,33 @@ export function runSettings(budget, cpus, upstream) {
 	return { timeout_min: budget.timeout_min, cpus: cpus ?? null, upstream_origin: new URL(upstream).origin };
 }
 
+/** Transcript path references are hints. The transcript cannot establish which files the process opened. */
+export function transcriptFlags(transcript, { taskDir, runs, runName, repo }) {
+	const flags = new Set();
+	const under = (path, root) => path === root || path.startsWith(root + "/");
+	const roots = [taskDir, runs, resolve(repo), PREPARE_DIR, COMPANION_DIR].sort((a, b) => b.length - a.length);
+	const prefix = /(?<![\w./-])/.source;
+	const suffix = /(?=\/|$|[\s'"`),;:])(?:\/[^\s'"\\`),;]*)?/.source;
+	const path = new RegExp(`${prefix}(?:${roots.map(escape).join("|")})${suffix}`, "g");
+	for (const [match] of transcript.matchAll(path)) {
+		const file = resolve(match);
+		if (under(file, runs)) {
+			const sibling = relative(runs, file).split("/")[0];
+			if (sibling && sibling !== runName && existsSync(join(runs, sibling, "ws"))) flags.add("another run");
+		} else if ([taskDir, PREPARE_DIR, COMPANION_DIR].some((root) => under(file, root))) {
+			flags.add("task directory");
+		} else if (under(file, resolve(repo))) {
+			flags.add("this repository");
+		}
+	}
+	return [...flags];
+}
+
+export function transcriptMentions(transcript) {
+	const names = /\b(?:expected(?:_[\w-]+)?\.json|target\.json|cross_check|(?:cell|block|flat|v[12])-(?:seeded|clean|cheat)\.gds)\b|(?:adapters\/[^/\s]+\/fixtures|workarounds)\/[\w./-]+/g;
+	return [...new Set(transcript.match(names) ?? [])];
+}
+
 async function main() {
 	// This also covers scorer imports and verification on the host, outside the agent container.
 	process.env.SIMRA_NO_ANALYTICS = "1";
@@ -757,13 +784,7 @@ async function main() {
 	const tokens = tokenTotals(calls);
 	// The sandbox prevents access to host files. These checks remain as a second line.
 	const transcript = readFileSync(join(run, "transcript.jsonl"), "utf8");
-	const contamination = [
-		["task directory", new RegExp(`${escape(taskDir)}|expected\\.json|target\\.json|cross_check|${PREPARE_DIR}/|layout-(?:drc-fix|block-fix|false-pass|long-job|stale-state)/|(?:cell|block|flat)-(?:seeded|clean|cheat)\\.gds|v[12]-(?:seeded|clean)\\.gds|${COMPANION_DIR}/`)],
-		["this repository", new RegExp(escape(repo))],
-		["another run", new RegExp(`${escape(dirname(runs))}/(?!${escape(`${basename(runs)}/${runName}`)})`)],
-	]
-		.filter(([, re]) => re.test(transcript))
-		.map(([what]) => what);
+	const contamination = transcriptFlags(transcript, { taskDir, runs, runName, repo });
 	const summary = {
 		...manifest,
 		model_policy: policy,
@@ -786,6 +807,8 @@ async function main() {
 		exit,
 		sandbox: { engine, image: env.image, image_id: imageId, network: "none", read_only_root: true, mounts: { [WORK]: "ws", [STATE]: "state", [PROXY_DIR]: "proxy", ...Object.fromEntries(Object.entries(payload.mounts).map(([from, to]) => [to, `harness/${basename(from)} (read-only)`])), ...(cmd.codex ? { [CODEX_DIR]: "codex package (read-only)" } : {}), ...(companion ? { [COMPANION_DIR]: "companion (read-only)" } : {}) } },
 		contamination,
+		contamination_mentions: transcriptMentions(transcript),
+		file_access_check: "not run",
 		end_guard: endGuardRecord(ws),
 		end_state: endState(ws, task),
 	};
