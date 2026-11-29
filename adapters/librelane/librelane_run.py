@@ -534,27 +534,32 @@ def settings_diff(a, b):
 
 
 def compare(run, against):
-    """Compare two runs: {settings, first_reader, first_difference, differences, verdict, message}.
+    """Compare two runs: {settings, first_reader, first_difference, differences, common_steps, unmatched_steps,
+    unread, verdict, message}.
 
-    verdict: "same_settings", "no_effect" (settings differ, every common step gives the same netlists and metrics),
-    "effect" (the first difference is at or after the first step that reads a changed setting), or "other_input"
-    (the first difference is before that step: something else differs, for example the RTL).
+    The common steps are the steps with the same number and id that ended in both runs. verdict: "same_settings";
+    "other_input" (the first difference is before the first step that reads a changed setting: something else
+    differs, for example the RTL); "not_comparable" (no step of the two runs reads a changed setting, then unread
+    is true; or no common step reads one: the comparison shows no effect and no absence of an effect);
+    "no_effect" (a common step reads a changed setting, and every common step gives the same netlists and
+    metrics); "effect" (the first difference is at or after the first step that reads a changed setting).
     """
     a, b = steps_of(against), steps_of(run)
     settings = settings_diff(against, run)
     by_index = {s["index"]: s for s in a}
-    first_reader = None
-    for step in b:
-        if any(k in step["variables"] for k in settings):
-            first_reader = step
-            break
+    reads = lambda step: any(k in step["variables"] for k in settings)  # noqa: E731
+    readers = sorted([s for s in b if reads(s)] + [s for s in a if reads(s)], key=lambda s: s["index"])
+    first_reader = readers[0] if readers else None
     differences = []
     common = 0
+    common_reader = None
     for step in b:
         other = by_index.get(step["index"])
         if other is None or other["id"] != step["id"] or not (step["done"] and other["done"]):
             continue
         common += 1
+        if common_reader is None and (reads(step) or reads(other)):
+            common_reader = step
         files_b, metrics_b = _signature(step)
         files_a, metrics_a = _signature(other)
         keys = [k for k in sorted(set(metrics_a) | set(metrics_b)) if metrics_a.get(k) != metrics_b.get(k)]
@@ -566,23 +571,36 @@ def compare(run, against):
     names = ", ".join("{} ({} -> {})".format(k, json.dumps(v[0]), json.dumps(v[1])) for k, v in list(settings.items())[:6])
     if not settings:
         verdict, message = "same_settings", "the two runs have the same resolved settings."
+    elif first_reader is None:
+        verdict = "not_comparable"
+        seen = ("The runs differ from step {} on; this difference is not shown to be an effect of the setting.".format(first["step"])
+                if first else "The {} common steps give the same netlists and the same metrics.".format(common))
+        message = ("the settings differ ({}), and no step of the two runs reads one of them: the comparison cannot show "
+                   "an effect of the change, and it cannot show that there is none. {} Check the name of the variable "
+                   "and how the flow uses it (a variable of the flow can decide which steps run).").format(names, seen)
+    elif first is not None and first["index"] < first_reader["index"]:
+        verdict = "other_input"
+        message = ("the settings differ ({}), and the first step that reads one of them is {}. But the runs differ "
+                   "from step {} on, before that step: another input differs between the runs (for example the "
+                   "RTL or a constraint). The difference of the results is not the effect of the setting. Compare "
+                   "with a run of the present inputs without the setting.").format(names, first_reader["name"], first["step"])
+    elif common_reader is None:
+        verdict = "not_comparable"
+        message = ("the settings differ ({}), and the first step that reads one of them is {}. No step that reads one "
+                   "of them ended in both runs ({} common steps): the comparison cannot show an effect of the change, "
+                   "and it cannot show that there is none. Run both runs to this step.").format(names, first_reader["name"], common)
     elif first is None:
         verdict = "no_effect"
         message = ("the settings differ ({}), but all {} common steps give the same netlists and the same metrics: "
                    "the change had no effect on the result. Do not record it as a change of the design. Check how "
                    "the flow script uses the variable (unit, rounding, a condition), or test the tool option "
                    "directly.").format(names, common)
-    elif first_reader is not None and first["index"] < first_reader["index"]:
-        verdict = "other_input"
-        message = ("the settings differ ({}), and the first step that reads one of them is {}. But the runs differ "
-                   "from step {} on, before that step: another input differs between the runs (for example the "
-                   "RTL or a constraint). The difference of the results is not the effect of the setting. Compare "
-                   "with a run of the present inputs without the setting.").format(names, first_reader["name"], first["step"])
     else:
         verdict = "effect"
         message = "the settings differ ({}); the results differ from step {} on.".format(names, first["step"])
     return {"settings": settings, "first_reader": first_reader["name"] if first_reader else None,
             "first_difference": first["step"] if first else None, "differences": differences, "common_steps": common,
+            "unmatched_steps": len(a) + len(b) - 2 * common, "unread": bool(settings) and first_reader is None,
             "verdict": verdict, "message": message}
 
 

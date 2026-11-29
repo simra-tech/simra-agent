@@ -409,6 +409,47 @@ class Reader(Design):
         self.assertEqual(response["measurements"]["effect"]["status"], "failed")
         self.assertIn("another input differs", self.warnings(response)[0])
 
+    def test_compare_without_a_common_step_that_reads_the_setting_gives_no_verdict(self):
+        make_run(self.design, "base", mid_corners=CORNERS)
+        # 1. No step reads the changed setting, and the clock tree step has another result.
+        make_run(self.design, "unread", settings={"FLOW_Z": 2}, buffers=21, mid_corners=CORNERS)
+        response = self.call("compare", {"run": "runs/unread", "against": "runs/base"})
+        effect = response["measurements"]["effect"]
+        self.assertEqual((effect["value"], effect["status"]), (None, "missing"))
+        self.assertIn("no step of the two runs reads", effect["reason"])
+        self.assertEqual(response["measurements"]["steps_different"]["value"], 1)
+        found = self.warnings(response)
+        self.assertEqual(len(found), 1)
+        self.assertIn("FLOW_Z", found[0])
+        self.assertIn("differ from step 35-openroad-cts on", found[0])
+        self.assertIn("not shown to be an effect", found[0])
+        # 2. No step reads the changed setting, and no step differs: this does not show that the setting has no effect.
+        make_run(self.design, "same", settings={"FLOW_Z": 2}, mid_corners=CORNERS)
+        effect = self.call("compare", {"run": "runs/same", "against": "runs/base"})["measurements"]["effect"]
+        self.assertEqual((effect["value"], effect["status"]), (None, "missing"))
+        # 3. The step that reads the setting did not end in one of the runs.
+        run = make_run(self.design, "cut", settings={"CTS_X": 50}, mid_corners=CORNERS)
+        os.remove(os.path.join(run, "35-openroad-cts", "state_out.json"))
+        response = self.call("compare", {"run": "runs/cut", "against": "runs/base"})
+        effect = response["measurements"]["effect"]
+        self.assertEqual((effect["value"], effect["status"]), (None, "missing"))
+        self.assertIn("35-openroad-cts", effect["reason"])
+        self.assertEqual(response["measurements"]["steps_not_compared"]["value"], 2)
+        # 4. The two runs have no step in common.
+        run = make_run(self.design, "apart", settings={"CTS_X": 50}, mid_corners=CORNERS)
+        for name in sorted(n for n in os.listdir(run) if n[0].isdigit()):
+            os.rename(os.path.join(run, name), os.path.join(run, "1" + name))
+        response = self.call("compare", {"run": "runs/apart", "against": "runs/base"})
+        self.assertEqual(response["measurements"]["steps_compared"]["value"], 0)
+        self.assertEqual(response["measurements"]["effect"]["value"], None)
+        self.assertFalse(any("had no effect" in w for w in self.warnings(response)))
+        # Negative control: with a common step that reads the setting, the comparison gives its verdict.
+        make_run(self.design, "d5", settings={"CTS_X": 60}, buffers=21, mid_corners=CORNERS)
+        response = self.call("compare", {"run": "runs/d5", "against": "runs/base"})
+        self.assertEqual((response["measurements"]["effect"]["value"], response["measurements"]["steps_not_compared"]["value"]), (1, 0))
+        make_run(self.design, "d4", settings={"CTS_X": 50}, mid_corners=CORNERS)
+        self.assertEqual(self.call("compare", {"run": "runs/d4", "against": "runs/base"})["measurements"]["effect"]["value"], 0)
+
     def test_replay_rejects_a_variable_that_the_step_does_not_read(self):
         make_run(self.design, "r1")
         response = self.call("replay", {"run": "runs/r1", "step": 38, "set": {"CTS_X": 300}})

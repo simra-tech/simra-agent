@@ -30,9 +30,12 @@ name that does not agree with the header of the library that the
 corner loaded; a step that did not end; a repair table with a known pattern; a design input that is newer than
 the run; a comparison that shows no effect of a changed setting, or a difference that the setting cannot cause.
 
-Operation "compare". Inputs: run, against (two run directories). Measurements: settings_changed, steps_compared,
-steps_different, effect (1: the results differ at or after the first step that reads a changed setting; 0: no
-step differs; failed: the runs differ before that step, so the comparison does not show the effect of the setting).
+Operation "compare". Inputs: run, against (two run directories). Measurements: settings_changed, steps_compared
+(the steps with the same number and id that ended in both runs), steps_not_compared, steps_different, effect (1: the
+results differ at or after the first step that reads a changed setting; 0: a common step reads a changed setting
+and no step differs; failed: the runs differ before that step, so the comparison does not show the effect of the
+setting; missing: no step of the two runs reads a changed setting, or no step that reads one ended in both runs,
+so the comparison shows no effect and no absence of an effect).
 
 Operation "replay". Inputs:
   run       a run directory
@@ -170,9 +173,11 @@ def inputs_of(run, steps, root, launchers=None):
     return {"complete": complete, "files": files}
 
 
-def compare_diagnostic(result, run, against, root):
+def compare_diagnostic(result, run, against, root, asked=True):
+    """The diagnostic of a comparison. asked is false for a run that the adapter chose (against: "auto"): then a
+    comparison without a verdict is a warning only when no step reads the changed setting."""
     source = "{} against {}".format(display(run, root), display(against, root))
-    if result["verdict"] in ("no_effect", "other_input"):
+    if result["verdict"] in ("no_effect", "other_input") or (result["verdict"] == "not_comparable" and (asked or result["unread"])):
         return warning("{}: {}".format(source, result["message"]), source)
     return {"severity": "info", "message": "{}: {}".format(source, result["message"]), "source": source}
 
@@ -264,7 +269,7 @@ def read(request):
         other = None
     if other:
         result = run_reader.compare(run, other)
-        diagnostics.append(compare_diagnostic(result, run, other, root))
+        diagnostics.append(compare_diagnostic(result, run, other, root, asked=against != "auto"))
     report.append("step  done  runtime       id")
     for step in steps[-MAX_REPORT:]:
         report.append("{:>4}  {:<4}  {:<12}  {}".format(step["index"], "yes" if step["done"] else "NO", step["runtime"] or "-", step["id"]))
@@ -292,10 +297,14 @@ def compare(request):
     source = "{} against {}".format(display(run, root), display(against, root))
     measurements = {"settings_changed": measured(len(result["settings"]), "", source),
                     "steps_compared": measured(result["common_steps"], "", source),
+                    "steps_not_compared": measured(result["unmatched_steps"], "", source),
                     "steps_different": measured(len(result["differences"]), "", source)}
     if result["verdict"] == "other_input":
         measurements["effect"] = {"value": None, "unit": "", "status": "failed", "source": source,
                                   "reason": "the runs differ before the first step that reads a changed setting"}
+    elif result["verdict"] == "not_comparable":
+        measurements["effect"] = missing("", "not run: no step of the two runs reads a changed setting" if result["unread"] else (
+            "not run: no step that reads a changed setting ended in both runs (the first one is {})".format(result["first_reader"])))
     elif result["verdict"] == "same_settings":
         measurements["effect"] = missing("", "the runs have the same settings")
     else:

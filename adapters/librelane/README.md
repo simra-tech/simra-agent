@@ -33,8 +33,12 @@ four operations:
   of the run); a repair table with a known pattern (see the openroad adapter); a design input that is newer than the
   run.
 - `compare`: two runs in. It gives the settings that differ, the first step that reads one of them and the first
-  step whose netlists or metrics differ. A changed setting with no different step had no effect. A difference
-  before the first step that reads the setting comes from another input.
+  step whose netlists or metrics differ. It compares the common steps: the steps with the same number and id that
+  ended in both runs (`steps_compared`; `steps_not_compared` counts the other steps). A changed setting with no
+  different step had no effect. A difference before the first step that reads the setting comes from another input.
+  The comparison gives no verdict (`effect` is `missing`, with a warning) when no step of the two runs reads a
+  changed setting, or when no step that reads one ended in both runs: it then shows no effect and no absence of an
+  effect. `steps_different` still counts the steps that differ.
 - `replay`: one step of a run again, on the saved input state of the step, with changed flow variables
   (`python3 -m librelane.steps run`). The work is in the directory of the experiment; the run directory is not
   changed. It gives the metrics that differ from the step in the run. Examples: a timing step with `PNR_CORNERS` set
