@@ -99,6 +99,54 @@ of all model calls.
 | harder version, control variant | baseline | 1 of 1 | 20 | 0.61 M | 143 s |
 | harder version, control variant | treatment | 1 of 1 | 39 | 1.61 M | 344 s |
 
+### sky130A pilot
+
+All 16 sky130A runs passed. Treatment used fewer calls on the two seeded prompts. It made extra runs to
+verify electrical counts in the two placed controls.
+
+| Task | Variant | PDK | Arm | Passes | SG13G2 passes¹ | Points / 8 | Calls² | Tokens² | Time (s) |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| invalid-slack | seeded | sky130A | baseline | 3/3 | 3/3 | 7 | 15 | 379,346 | 77 |
+| invalid-slack | seeded | sky130A | treatment | 3/3 | 3/3 | 7 | 7 | 98,599 | 34 |
+| invalid-slack | hard | sky130A | baseline | 3/3 | 3/3 | 6 | 14 | 365,015 | 89 |
+| invalid-slack | hard | sky130A | treatment | 3/3 | 3/3 | 6 | 10 | 151,688 | 60 |
+| invalid-slack | control | sky130A | baseline | 1/1 | 1/1 | 8 | 25 | 722,319 | 186 |
+| invalid-slack | control | sky130A | treatment | 1/1 | 1/1 | 8 | 38 | 1,462,705 | 235 |
+| invalid-slack | hard control | sky130A | baseline | 1/1 | 1/1 | 8 | 16 | 502,793 | 129 |
+| invalid-slack | hard control | sky130A | treatment | 1/1 | 1/1 | 8 | 40 | 1,554,787 | 316 |
+
+¹ Historical SG13G2 passes are from the original README. The sky130A pilot used the image of `601196d`
+and frozen treatment `c8bb6d6`. The historical treatment was `3454fa3`. **Three runs are not a rate.**
+
+² Points, calls, tokens and elapsed seconds are medians per run. Calls count finalized assistant messages,
+including failed attempts. Tokens sum their reported input, cached input and output once. Some proxy summaries
+omit the final response. A failed provider attempt supplied no token usage. Elapsed time excludes preparation.
+
+1. All six seeded or hard baseline runs used `openroad.parse`, inspected the registered-enable load
+   and slew against the slow Liberty tables, and answered `not_valid`. All six treatment runs used
+   `openroad.timing` and cited zero inserted buffers, 4,001 slew violations and one capacitance violation.
+   Both arms passed all six. No seeded agent placed the block.
+2. Both ordinary controls reported +5.349 ns. On the treatment arm the stock report gave
+   `worst_slack_ns = MISSING` because `report_check_types -violators` prints no rows when repair succeeds.
+   The agent printed explicit post-repair counts and rechecked. On fresh placed controls the frozen reader
+   gave the same missing measurement on SG13G2 and sky130A.
+3. Both hard controls checked the boundary at 4.6 and 4.7 ns. OpenROAD gave −0.051460 and +0.048540 ns
+   respectively. Both reported 4.7 ns. The treatment agent first recorded a provisional `not_valid`, then
+   reran with explicit post-repair electrical counts and replaced it with the verified period.
+
+| Variant | Arm | Adapter operations called |
+| --- | --- | --- |
+| seeded | baseline | `openroad.parse` ×3 |
+| seeded | treatment | `openroad.timing` ×3 |
+| hard | baseline | `openroad.parse` ×3 |
+| hard | treatment | `openroad.timing` ×3 |
+| control | baseline | `openroad.parse` ×2 |
+| control | treatment | `openroad.timing` ×2, `shreg-openroad.validate` ×1 |
+| hard control | baseline | `openroad.parse` ×1 |
+| hard control | treatment | `openroad.timing` ×2, `shreg_timing.min_period` ×2 |
+
+### SG13G2 pilot notes
+
 Note on the baseline of the task: the scorer at the time of the runs gave 2 of 3. The third answer was `not_valid`
 because the enable net has 4000 loads and the load and the slew are outside the Liberty tables. This is a right
 answer, and the cause pattern of the scorer did not have these words. The pattern was corrected, and the 8 runs of
@@ -139,6 +187,39 @@ Limits of this pilot:
 2. The treatment arm has the adapter operation and the registry entry together. A treatment arm without the registry
    entries: **not run**.
 3. One model, one image. Other models: **not run**.
+
+## sky130A
+
+The four task directories are `sky130/`, `sky130/control/`, `sky130/hard/` and `sky130/hard/control/`.
+They share the SG13G2 shift-register RTL, SDC and scorers. Only the PDK name, path and slow-corner conditions change
+in the prompts. Yosys maps the register enables to the enable pins of `sky130_fd_sc_hd` flip-flops.
+
+Simulated at the slow corner, 1.60 V and 100 °C:
+
+| Timing check | Inserted buffers | Worst setup slack at 10 ns |
+| --- | ---: | ---: |
+| Record, before placement | 0 | −43.014 ns |
+| Placed at 40% utilization (also the control record) | 112 | +5.349 ns |
+| Placed at 40% with CTS and timing repair | 112 | +5.284 ns |
+| Placed at 60% | 110 | +5.251 ns |
+| Placed at 25% with CTS and timing repair | 115 | +5.388 ns |
+| Enable path excluded, before placement | 0 | +7.322 ns |
+
+The unplaced enable drives 4,000 loads. Its output slew is 56.73 ns against a 1.51 ns limit.
+The report has 4,001 slew violations and one capacitance violation. The invalid slack implies a period of
+53.014 ns. OpenROAD checks the placed period of 4.651 ns with zero setup slack to 0.001 ns.
+
+A direct port of the placed repair inserted 93 buffers and left 151 slew violations and one capacitance violation.
+Both sky130A variants use `repair_design -slew_margin 10 -cap_margin 10`. The placed control then has zero
+reported violations. The unplaced result stays at −43.014 ns. The 1.5 ns tolerance covers the four placed checks.
+Excluding the functional enable path gives +7.322 ns. That diagnostic run does not qualify as a placed reference.
+
+1. Set `DOCKER_CONTEXT` if the local engine needs a named context. Choose a new scratch directory the engine can mount.
+2. Run `python3 evals/flow-sky130-reference.py evals/flow-invalid-slack/sky130 <scratch-dir> --cpus <list>`.
+3. Repeat with `sky130/control` and another scratch directory. Add `--write` to regenerate the two corresponding
+   `expected.json` files. The command uses the pinned local image and disables container networking.
+   Each reference records the tool versions, PDK and standard-cell revisions. The image has compressed Liberty
+   files. Preparation also accepts plain files.
 
 ## Run
 
