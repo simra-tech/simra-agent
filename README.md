@@ -207,8 +207,9 @@ Requirements: Node.js 22.22 or later, and npm.
 2. Run `npm ci`.
 3. Run `npm test`.
 
-The tests need no model, no API key and no network access after `npm ci`. The adapter tests need Python 3.6
-or later. The integration test with ngspice runs only if `ngspice` is on the PATH; otherwise it is reported as
+The tests need no model, no API key and no network access after `npm ci`. Use a Python 3 interpreter with a compatible NumPy installation for the
+adapter tests. With the test environment active, `python3 -c "import numpy"` must succeed. CI installs
+NumPy and KLayout with that interpreter (see [.github/workflows/ci.yml](.github/workflows/ci.yml)). The integration test with ngspice runs only if `ngspice` is on the PATH; otherwise it is reported as
 skipped. The tests of the klayout operations `query`, `diff` and `render` run only if the KLayout Python module is installed
 (`pip install klayout`); otherwise they are reported as skipped. To also test a container image, set
 `SIMRA_TEST_IMAGE` to an image with ngspice and Python, and `SIMRA_TEST_ENGINE` to `podman` (the default) or `docker`.
