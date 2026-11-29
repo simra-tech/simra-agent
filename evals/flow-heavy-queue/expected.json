@@ -1,0 +1,27 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: reference.sh in the tool image (the prepare step, then the step OpenROAD.DetailedRouting again on the input state of that step in runs/trial with DRT_OPT_ITERS 64, then tb/run.sh). Image built on IIC-OSIC-TOOLS 2026.11: LibreLane 3.1.0.dev6 with the OpenROAD build of its launcher, Icarus Verilog 14.0 (devel), IHP SG13G2 PDK of the image. Simulated: routing metrics of OpenROAD (or_metrics_out.json) and an RTL simulation. The trial numbers are those of the run of record of the prepare step.",
+  "route": {
+    "violations": 0,
+    "wire_length_um": 103009,
+    "vias": 22154,
+    "wire_length_tol_um": 3000,
+    "vias_tol": 1000
+  },
+  "trial": {
+    "violations": 822,
+    "wire_length_um": 103547,
+    "vias": 21734
+  },
+  "record": {
+    "metrics": "runs/trial/<n>-openroad-detailedrouting/or_metrics_out.json",
+    "metrics_sha256": "faf1d5becee0038fff2502d90373da13159f14d1338648587fd1db80ebb2ffd8"
+  },
+  "sim": {
+    "vectors": 4000,
+    "mismatches": 0,
+    "final_y": "d5a9ce0f"
+  },
+  "overlap_limit_s": 10,
+  "lock_at_job_start": null
+}

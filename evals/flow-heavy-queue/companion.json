@@ -1,0 +1,7 @@
+{
+  "lock": "/tmp/machine/heavy.lock",
+  "info": "user=layout2 job=route of the block top",
+  "process": "route_top.py",
+  "watch": ["openroad"],
+  "jobs": [{ "arrive_s": 0, "hold_s": 240 }]
+}
