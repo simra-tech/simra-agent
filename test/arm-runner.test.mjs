@@ -71,3 +71,23 @@ test("prepare reuses a workspace only for the same simulator settings", (t) => {
 	assert.equal(prepare("c", "1", "fast"), false);
 	assert.equal(prepare("d", "1", "fast"), true);
 });
+
+test("the score and sandbox use the time and CPU limits supplied to the arm", async (t) => {
+	const dir = temp(t);
+	const prompt = "Inspect the circuit. The session limit is 7 minutes.";
+	assert.equal(runner.sessionBudget(prompt).timeout_min, 7);
+	const limits = runner.sessionBudget(prompt, "3");
+	assert.equal(limits.prompt, "Inspect the circuit. The session limit is 3 minutes.");
+	assert.equal(limits.timeout_min, 3);
+	assert.equal(runner.sessionBudget("Inspect the circuit.").timeout_min, 30);
+	assert.throws(() => runner.sessionBudget(prompt, "0"), /timeout/);
+	const args = runner.sandboxArgs({ engine: "docker", imageId: "fixture", cpus: "1-2", command: ["true"] });
+	assert.ok(args.includes("--cpuset-cpus"));
+	assert.equal(args[args.indexOf("--cpuset-cpus") + 1], "1-2");
+	const record = runner.runSettings(limits, "1-2", "http://localhost:8080/v1");
+	await runner.writeScore(dir, record, () => ({ max: {} }));
+	const saved = JSON.parse(readFileSync(join(dir, "score.json")));
+	assert.equal(saved.timeout_min, 3);
+	assert.equal(saved.cpus, "1-2");
+	assert.equal(saved.upstream_origin, "http://localhost:8080");
+});

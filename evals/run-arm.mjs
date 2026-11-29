@@ -55,6 +55,8 @@
 // OpenCode block and does not run on the opencode arm.
 //
 // Usage: node evals/run-arm.mjs <task dir> <simra|pi|opencode|codex> [--model <id>] [--runs <dir>] [--timeout-min <n>]
+//        The timeout follows --timeout-min, task.timeout_min, the stated session limit, then 30 minutes.
+//        run.json records the settings before preparation. score.json repeats them with the observed calls.
 //        [--context lean|full]   (simra arm: lean leaves the reasoning of earlier turns out of each model call)
 //        [--upstream <url>] [--codex-dir <dir>]
 //        [--cpus <list>]         (the CPUs of this run, for example 2-3, in place of the list of the task environment)
@@ -228,7 +230,7 @@ export function companionDir(taskDir, companion, dir) {
 /** The sandbox command with the companion: start /companion/<script> in the background (log: companion.log in the state mount), then the command. */
 export const companionCommand = (script, command) => ["/bin/sh", "-c", `${COMPANION_DIR}/${script} > ${STATE}/companion.log 2>&1 & exec "$0" "$@"`, ...command];
 
-export function makeWorkspace(taskDir, task, ws, cpus = null) {
+export function makeWorkspace(taskDir, task, ws, cpus = null, prompt = null) {
 	checkGenerated(taskDir, task);
 	mkdirSync(ws, { recursive: true });
 	for (const [name, src] of Object.entries(task.files)) {
@@ -238,7 +240,8 @@ export function makeWorkspace(taskDir, task, ws, cpus = null) {
 			throw new Error(`missing task file ${src} for workspace path ${name}`);
 		}
 		mkdirSync(dirname(join(ws, name)), { recursive: true });
-		copyFileSync(from, join(ws, name));
+		if (prompt !== null && from === resolve(taskDir, task.prompt)) writeFileSync(join(ws, name), prompt);
+		else copyFileSync(from, join(ws, name));
 	}
 	const env = loadConfig(ws).environments[task.environment];
 	if (!env || env.kind !== "container") throw new Error(`environment "${task.environment}" must be a container environment`);
@@ -258,8 +261,8 @@ export function makeWorkspace(taskDir, task, ws, cpus = null) {
 }
 
 /** The cache key of a prepared workspace: the image, prepare inputs, task files, CPU list and simulator environment. */
-export function prepareKey(taskDir, task, imageId, env) {
-	const h = createHash("sha256").update(JSON.stringify([imageId, task.environment, env.cpus ?? null, sandboxToolEnv(env), simScript(env)]));
+export function prepareKey(taskDir, task, imageId, env, prompt = null) {
+	const h = createHash("sha256").update(JSON.stringify([imageId, task.environment, env.cpus ?? null, sandboxToolEnv(env), simScript(env), prompt]));
 	const add = (name, src) => h.update(`\0${name}\0`).update(existsSync(resolve(taskDir, src)) ? readFileSync(resolve(taskDir, src)) : "");
 	add(basename(task.prepare.script), task.prepare.script);
 	for (const [name, src] of Object.entries(task.prepare.files ?? {}).sort()) add(name, src);
@@ -272,8 +275,8 @@ export function prepareKey(taskDir, task, imageId, env) {
  * prepDir: where the script and its files go (mounted read-only at /prepare). cacheRoot: where prepared workspaces
  * are kept. Returns { cached, key, duration_s }. Throws when the script fails.
  */
-export function prepareWorkspace({ taskDir, task, ws, prepDir, cacheRoot, engine, imageId, env }) {
-	const key = prepareKey(taskDir, task, imageId, env);
+export function prepareWorkspace({ taskDir, task, ws, prepDir, cacheRoot, engine, imageId, env, prompt = null }) {
+	const key = prepareKey(taskDir, task, imageId, env, prompt);
 	const kept = join(cacheRoot, `${task.name}-${key}`);
 	const started = Date.now();
 	if (existsSync(join(kept, "ws"))) {
@@ -338,6 +341,7 @@ export function sandboxArgs({ engine, imageId, name, ws, state, proxyDir, keyVar
 		"--rm",
 		"--name",
 		name,
+		...(cpus ? ["--cpuset-cpus", cpus] : []),
 		"--init",
 		"--network",
 		"none",
@@ -622,6 +626,20 @@ export async function writeScore(run, summary, score) {
 	return result;
 }
 
+// Older task manifests put the session limit in this literal prompt sentence.
+export function sessionBudget(prompt, override = null, declared = null) {
+	const clause = /(session limit is )(\d+(?:\.\d+)?)( minutes?\b)/i;
+	const timeout_min = Number(override ?? declared ?? clause.exec(prompt)?.[2] ?? 30);
+	if (!Number.isFinite(timeout_min) || timeout_min * 60_000 < 1 || timeout_min * 60_000 > 2 ** 31 - 1) {
+		throw new Error("timeout must be a positive number of minutes within the host timer range");
+	}
+	return { timeout_min, prompt: prompt.replace(clause, (_, start, n, unit) => start + timeout_min + unit) };
+}
+
+export function runSettings(budget, cpus, upstream) {
+	return { timeout_min: budget.timeout_min, cpus: cpus ?? null, upstream_origin: new URL(upstream).origin };
+}
+
 async function main() {
 	// This also covers scorer imports and verification on the host, outside the agent container.
 	process.env.SIMRA_NO_ANALYTICS = "1";
@@ -636,7 +654,6 @@ async function main() {
 	const runsArg = resolve(opt("--runs", process.env.SIMRA_EVAL_RUNS ?? join(tmpdir(), "simra-evals")));
 	mkdirSync(runsArg, { recursive: true });
 	const runs = realpathSync(runsArg);
-	const timeoutMin = Number(opt("--timeout-min", "30"));
 	const modelId = opt("--model", DEFAULT_MODEL);
 	// Context mode of the simra extension: lean (default; earlier reasoning left out, state note) or full.
 	const contextMode = opt("--context", "lean");
@@ -652,12 +669,21 @@ async function main() {
 	mkdirSync(join(state, "home"), { recursive: true });
 	const cpuList = opt("--cpus", null);
 	if (cpuList !== null && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(cpuList)) throw new Error(`--cpus is a CPU list such as 0-1 or 2,3, not "${cpuList}"`);
-	const env = makeWorkspace(taskDir, task, ws, cpuList);
+	const budget = sessionBudget(readFileSync(join(taskDir, task.prompt), "utf8"), opt("--timeout-min", null), task.timeout_min);
+	const { prompt, timeout_min: timeoutMin } = budget;
+	const env = makeWorkspace(taskDir, task, ws, cpuList, prompt);
+	const settings = runSettings(budget, env.cpus, upstream);
+	const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+	const manifest = {
+		task: task.name, arm, model: modelId, requested_effort: "high", ...settings,
+		task_sha256: digest(readFileSync(join(taskDir, "task.json"))), prompt_sha256: digest(prompt),
+		scorer_sha256: digest(readFileSync(resolve(taskDir, task.score))),
+	};
+	writeFileSync(join(run, "run.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 	const engine = env.engine ?? "podman";
 	const imageId = containerImageId(engine, env.image);
 	if (env.image_id && env.image_id !== imageId) throw new Error(`image ${env.image} is ${imageId}, expected ${env.image_id}`);
 
-	const prompt = readFileSync(join(taskDir, task.prompt), "utf8");
 	const cmd = armCommand(arm, state, prompt, modelId);
 	const readOnly = {};
 	if (cmd.codex) {
@@ -689,7 +715,7 @@ async function main() {
 		payload = imagePayload(engine, imageId, dest, engineEnv());
 	}
 	Object.assign(readOnly, payload.mounts);
-	const prepared = task.prepare ? prepareWorkspace({ taskDir, task, ws, prepDir: join(run, "prepare"), cacheRoot: join(runs, ".prepared"), engine, imageId, env }) : null;
+	const prepared = task.prepare ? prepareWorkspace({ taskDir, task, ws, prepDir: join(run, "prepare"), cacheRoot: join(runs, ".prepared"), engine, imageId, env, prompt }) : null;
 	const companion = task.companion ? companionDir(taskDir, task.companion, join(run, "companion")) : null;
 	if (companion) {
 		readOnly[companion.dir] = COMPANION_DIR;
@@ -741,9 +767,7 @@ async function main() {
 		.filter(([, re]) => re.test(transcript))
 		.map(([what]) => what);
 	const summary = {
-		task: task.name,
-		arm,
-		model: modelId,
+		...manifest,
 		model_policy: policy,
 		model_compliance: modelCompliance(policy, calls),
 		reasoning_efforts: [...new Set(calls.map((c) => c.reasoning_effort ?? null))],
@@ -755,7 +779,7 @@ async function main() {
 		// The harness code: the copy in the image, or the checkout that --harness mounted over it.
 		harness,
 		harness_files: payload.files,
-		cpus: env.cpus ?? null,
+		deadline,
 		prepared,
 		model_calls: calls.length,
 		tokens,
