@@ -1,0 +1,8 @@
+# The block acc on the public PDK ASAP7 (cell library asap7sc7p5t, RVT, slow corner). The time unit of these
+# Liberty files is 1 ps.
+read_verilog acc.v
+synth -top acc
+dfflibmap -liberty /work/lib/asap7sc7p5t_SEQ_RVT_SS_nldm_220123.lib
+abc -liberty /work/lib/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib -liberty /work/lib/asap7sc7p5t_INVBUF_RVT_SS_nldm_220122.lib -liberty /work/lib/asap7sc7p5t_AO_RVT_SS_nldm_211120.lib -liberty /work/lib/asap7sc7p5t_OA_RVT_SS_nldm_211120.lib
+opt_clean
+write_verilog -noattr acc.asap7.nl.v
