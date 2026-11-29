@@ -1,0 +1,45 @@
+OpenSTA 3.2.0 4e6ff54479 Copyright (c) 2026, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details. 
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+ time 1ns
+ capacitance 1pF
+ resistance 1kohm
+ voltage 1v
+ current 1uA
+ power 1pW
+ distance 1um
+max_delay/setup group ca
+
+                                     Required   Actual
+Endpoint                                Delay    Delay    Slack
+---------------------------------------------------------------
+_154_/D (sg13g2_dfrbpq_1)              19.797    1.828   17.970 (MET)
+
+max_delay/setup group cb
+
+                                     Required   Actual
+Endpoint                                Delay    Delay    Slack
+---------------------------------------------------------------
+_138_/D (sg13g2_dfrbpq_1)               1.797    1.828   -0.030 (VIOLATED)
+
+min_delay/hold group ca
+
+                                     Required   Actual
+Endpoint                                Delay    Delay    Slack
+---------------------------------------------------------------
+_147_/D (sg13g2_dfrbpq_1)              -0.061    0.329    0.390 (MET)
+
+min_delay/hold group cb
+
+                                     Required   Actual
+Endpoint                                Delay    Delay    Slack
+---------------------------------------------------------------
+_131_/D (sg13g2_dfrbpq_1)              -0.061    0.329    0.390 (MET)
+
+Clock                   Period          Waveform
+----------------------------------------------------
+ca                       20.00        0.00     10.00
+cb                        2.00        0.00      1.00

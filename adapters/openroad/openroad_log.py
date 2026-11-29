@@ -362,6 +362,28 @@ INFINITE_SLACK = re.compile(r"^\s*worst slack\s+(?:(max|min)\s+)?[-+]?INF\s*$", 
 CLOCK_EDGE = re.compile(r"^\s*(?:" + NUMBER + r"\s+)*(" + NUMBER + r")\s+clock (\S+) \((rise|fall) edge\)")
 PATH_ROW = re.compile(r"^\s*(?:" + NUMBER + r"\s+)*(" + NUMBER + r")\s+(" + NUMBER + r")\s+[v^]\s+(\S+)\s+\(([^)]+)\)\s*$")
 PATH_TYPE = re.compile(r"^\s*Path Type:\s*(max|min)\b")
+# The compact formats of report_checks. -format end: a line 'max_delay/setup group <group>' (or 'min_delay/hold'),
+# then a table 'Endpoint  Delay  Delay  Slack' with one row for each end point. -format summary: a table
+# 'Startpoint  Endpoint  Slack'. -format slack_only: a table 'Group  Slack'. A name is never cut and never wrapped.
+END_GROUP = re.compile(r"^\s*(max_delay/setup|min_delay/hold) group (\S.*?)\s*$")
+COMPACT_HEAD = (("end", re.compile(r"^\s*Endpoint\s+Delay\s+Delay\s+Slack\s*$")),
+                ("summary", re.compile(r"^\s*Startpoint\s+Endpoint\s+Slack\s*$")),
+                ("slack_only", re.compile(r"^\s*Group\s+Slack\s*$")))
+COMPACT_ROW = {
+    "end": re.compile(r"^\s*(?P<endpoint>\S+) \([^)]*\)\s+" + NUMBER + r"\s+" + NUMBER + r"\s+(?P<slack>" + NUMBER + r") \((?P<met>MET|VIOLATED)\)\s*$"),
+    "summary": re.compile(r"^\s*\S+ \([^)]*\)\s+(?P<endpoint>\S+) \([^)]*\)\s+(?P<slack>" + NUMBER + r")\s*$"),
+    "slack_only": re.compile(r"^\s*(?P<group>\S.*?)\s+(?P<slack>" + NUMBER + r")\s*$"),
+}
+END_CHECK = {"max_delay/setup": "setup", "min_delay/hold": "hold"}
+# The summary of a flow script (LibreLane): a title line 'Worst Slack (Setup)', a rule, then a line
+# '<corner>: <value>' for each corner. The script can print a 'Writing metric' line before each value.
+FLOW_TITLE = re.compile(r"^\s*(Worst Slack|Worst Negative Slack|Total Negative Slack) \((Setup|Hold)\)\s*$")
+FLOW_VALUE = re.compile(r"^\s*(\S+):\s+(" + NUMBER + r")\s*$")
+FLOW_KIND = {"Worst Slack": "worst_slack", "Worst Negative Slack": "wns", "Total Negative Slack": "tns"}
+FLOW_CHECK = {"Setup": "max", "Hold": "min"}
+# The worst slack of a design without a constrained path, as a number: the timing tool returns its 'infinite' value
+# (1e+39 in OpenSTA) where a report prints INF.
+NO_PATH_VALUE = 1e30
 CHECK_NAME = {"max": "setup", "min": "hold"}
 CREATE_CLOCK = re.compile(r"create_clock\b([^\n]*)")
 # The messages of a timing tool that could not read or link its design: no timing follows them.
@@ -496,11 +518,18 @@ def timing_report(text, time_unit=None, library_unit=None):
     hold_slack, wns, worst_path, limit_clock, period, period_source, period_why, window, time_unit, time_units,
     time_unit_source, first_problem, stale, no_paths, no_paths_stale}
 
-    slack_lines: the 'slack (MET)' and 'slack (VIOLATED)' lines [{value, met, line, check}], check "setup" for a
-    path report with 'Path Type: max', "hold" for 'Path Type: min', else None; paths: the count of complete
+    slack_lines: the 'slack (MET)' and 'slack (VIOLATED)' lines [{value, met, line, check, form}], check "setup" for a
+    path report with 'Path Type: max', "hold" for 'Path Type: min', else None; form "path". The rows of the compact
+    formats of report_checks are slack lines too: form "end" (-format end; check from the line 'max_delay/setup
+    group <group>' or 'min_delay/hold group <group>' above the table), "summary" (-format summary) and "slack_only"
+    (-format slack_only), the last two with check None: these tables do not name their check. Such a row has no
+    path report: it gives no stages and no clock. -format short has no slack: it is no timing result.
+    paths: the count of complete
     path reports (a 'Startpoint:' line with its slack line); incomplete_paths: the 'Startpoint:' lines without a
     slack line (they are no timing result); summaries: the lines of report_wns, report_tns and report_worst_slack
-    [{kind, check, value, line}]; worst_slack: the lowest value of the slack lines, the worst slack lines and the
+    [{kind, check, value, line}], and the lines '<corner>: <value>' below a title 'Worst Slack (Setup)', 'Worst
+    Negative Slack (Hold)' or 'Total Negative Slack (Setup)' of a flow script (with the corner; a value of 1e30 or
+    more is the mark of a design without a constrained path, see no_paths); worst_slack: the lowest value of the slack lines, the worst slack lines and the
     negative wns lines, or None (wns is never above 0, so a wns of 0 is not a slack); worst_check: the check of that
     value ("setup", "hold", or None when the log does not name it); setup_slack and hold_slack: the lowest value
     of the lines of each check (max and min), or None; wns: the lowest wns line; worst_path: the path report of
@@ -522,7 +551,7 @@ def timing_report(text, time_unit=None, library_unit=None):
     the unit of the newest unit line before it, and a number before the first unit line has the unit of that line.
     time_units: the units in the order of the log, without repeats; time_unit: the last one.
     no_paths: the lines that say that a report has no constrained path [{line, check}] ('No paths found.' with
-    check None; a worst slack of INF with its check); no_paths_stale: {line, check} when the newest worst slack
+    check None; a worst slack of INF, or of 1e30 or more in a flow summary, with its check); no_paths_stale: {line, check} when the newest worst slack
     line of a check is INF and the log has a slack value of that check before it (an appended log: the values are
     of an older run), else None. first_problem: the first line that tells why a timing tool has no design;
     stale: {last_result_line, problem} when such a line comes after the last result line of the log (a log that a
@@ -549,11 +578,55 @@ def timing_report(text, time_unit=None, library_unit=None):
     slack_lines, summaries, starts, open_starts, no_paths = [], [], [], [], []
     first_problem, last_result, stale = None, 0, None
     open_start, open_check = None, None
+    # table: the compact table that is open {form, check, group}; group_line: the last 'max_delay/setup group' line;
+    # flow: the title of a flow summary that is open (kind, check).
+    table, group_line, flow = None, None, None
     for number, line in enumerate(lines, 1):
+        if table is not None:
+            m = COMPACT_ROW[table["form"]].match(line)
+            if m:
+                found = m.groupdict()
+                met = found.get("met")
+                slack_lines.append({"value": float(found["slack"]) * scale_at(number), "met": met == "MET" if met else float(found["slack"]) >= 0,
+                                    "line": number, "start": None, "check": table["check"], "step": _step(found["slack"]) * scale_at(number),
+                                    "form": table["form"], "endpoint": found.get("endpoint"), "group": found.get("group", table["group"])})
+                last_result, stale = number, None
+                continue
+            if re.match(r"^\s*-{5,}\s*$", line):
+                continue
+            # Each other line ends the table: the tool prints an empty line after the last row.
+            table = None
+        if flow is not None:
+            m = FLOW_VALUE.match(line)
+            if m:
+                value = float(m.group(2))
+                if abs(value) >= NO_PATH_VALUE:
+                    if flow[0] == "worst_slack":
+                        no_paths.append({"line": number, "check": CHECK_NAME[flow[1]], "shown": "a worst slack of {:g}".format(value)})
+                else:
+                    summaries.append({"kind": flow[0], "check": flow[1], "value": value * scale_at(number), "line": number,
+                                      "step": _step(m.group(2)) * scale_at(number), "corner": m.group(1)})
+                    last_result, stale = number, None
+                continue
+            if not (re.match(r"^\s*=+\s*$", line) or line.lstrip().startswith(("Writing metric", "%"))):
+                flow = None
+        m = FLOW_TITLE.match(line)
+        if m:
+            flow = (FLOW_KIND[m.group(1)], FLOW_CHECK[m.group(2)])
+            continue
+        m = END_GROUP.match(line)
+        if m:
+            group_line = (END_CHECK[m.group(1)], m.group(2))
+            continue
+        form = next((name for name, head in COMPACT_HEAD if head.match(line)), None)
+        if form:
+            check, group = group_line if form == "end" and group_line else (None, None)
+            table, group_line = {"form": form, "check": check, "group": group}, None
+            continue
         m = SLACK_LINE.match(line)
         if m:
             slack_lines.append({"value": float(m.group(1)) * scale_at(number), "met": m.group(2) == "MET", "line": number, "start": open_start,
-                                "check": open_check if open_start is not None else None, "step": _step(m.group(1)) * scale_at(number)})
+                                "check": open_check if open_start is not None else None, "step": _step(m.group(1)) * scale_at(number), "form": "path"})
             if open_start is not None:
                 starts.append(open_start)
             open_start, open_check, last_result, stale = None, None, number, None
@@ -885,11 +958,12 @@ def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SL
         first = report["no_paths"][0]
         return "not run", [("the timing tool found no constrained path (line {}: {}): no timing check was made. The design "
                             "has no clock, or no constraint makes a path. A wns of 0 in such a log is not a result").format(
-                                first["line"], "'No paths found.'" if first["check"] is None else "a worst slack of INF")]
+                                first["line"], "'No paths found.'" if first["check"] is None else first.get("shown", "a worst slack of INF"))]
     if report["no_paths_stale"]:
         entry = report["no_paths_stale"]
-        return "not run", [("the last run in the log found no constrained path for the {} check (line {}: a worst slack of "
-                            "INF). The slack lines before it are of an older run in the same log").format(entry["check"], entry["line"])]
+        return "not run", [("the last run in the log found no constrained path for the {} check (line {}: {}). The slack "
+                            "lines before it are of an older run in the same log").format(
+                                entry["check"], entry["line"], entry.get("shown", "a worst slack of INF"))]
     if report["stale"]:
         stale = report["stale"]
         return "not run", [("the last run in the log produced no timing. Line {}: {}. The slack lines up to line {} are of an "

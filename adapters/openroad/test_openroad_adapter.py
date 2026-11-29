@@ -338,6 +338,63 @@ class TimingEvidence(unittest.TestCase):
         _, _, (status, _) = self.check(None, text="wns max 0 paths reported\n")
         self.assertEqual(status, "not run")
 
+    def test_compact_report_formats(self):
+        """One run (ca at 20 ns, cb at 2 ns; setup slack -0.030 ns on cb, hold slack 0.390 ns) in the compact formats
+        of report_checks and in the summary lines of a flow script. Each of them is a timing result."""
+        end, _, (status, _) = self.check("sta_format_end.log")
+        self.assertEqual(status, "valid")
+        self.assertEqual([(s["form"], s["check"], s["group"], s["endpoint"], s["met"]) for s in end["slack_lines"]], [
+            ("end", "setup", "ca", "_154_/D", True), ("end", "setup", "cb", "_138_/D", False),
+            ("end", "hold", "ca", "_147_/D", True), ("end", "hold", "cb", "_131_/D", True)])
+        self.assertEqual((end["worst_slack"], end["worst_check"], end["setup_slack"], end["hold_slack"]), (-0.030, "setup", -0.030, 0.390))
+        # A row of a compact table is not a path report: no count of paths, no stages.
+        self.assertEqual((end["paths"], end["worst_path"]), (0, None))
+        for name in ("sta_format_summary.log", "sta_format_slack_only.log"):
+            with self.subTest(name=name):
+                report, _, (status, _) = self.check(name)
+                self.assertEqual(status, "valid")
+                self.assertEqual([s["value"] for s in report["slack_lines"]], [17.970, -0.030, 0.390, 0.390])
+                # These two tables do not name their check.
+                self.assertEqual((report["worst_slack"], report["worst_check"], report["setup_slack"], report["hold_slack"]),
+                                 (-0.030, None, None, None))
+        flow, _, (status, _) = self.check("sta_flow_summary.log")
+        self.assertEqual(status, "valid")
+        self.assertEqual([(s["kind"], s["check"], s["corner"]) for s in flow["summaries"]], [
+            (kind, check, "nom_slow_1p08V_125C") for kind in ("worst_slack", "wns", "tns") for check in ("max", "min")])
+        self.assertAlmostEqual(flow["setup_slack"], -0.030458636, places=9)
+        self.assertAlmostEqual(flow["hold_slack"], 0.390373439, places=9)
+        self.assertEqual((flow["worst_check"], flow["slack_lines"]), ("setup", []))
+        # The clocks of the log have two periods and a compact row does not show its launch clock: no period.
+        self.assertIsNone(end["period"])
+        self.assertFalse(orlog.slack_limit(end)["evaluated"])
+        # Control: a format without a slack (-format short) and a table without a row are no timing result, and a
+        # line '<name>: <value>' is a slack only below its title.
+        short = ("Startpoint: _139_ (rising edge-triggered flip-flop clocked by cb)\n"
+                 "Endpoint: _138_ (rising edge-triggered flip-flop clocked by cb)\nPath Group: cb\nPath Type: max\n\n")
+        for text in (short, "Startpoint                           Endpoint                                Slack\n" + "-" * 81 + "\n\n",
+                     "Group                                   Slack\n" + "-" * 45 + "\n\n", "nom_slow_1p08V_125C: -0.03\n",
+                     "Worst Slack (Setup)\n" + "=" * 76 + "\n\nnom_slow_1p08V_125C: -0.03\n"):
+            with self.subTest(text=text[:20]):
+                report, _, (status, _) = self.check(None, text=text)
+                self.assertEqual((status, report["worst_slack"]), ("not run", None))
+        # Control: the rows after the empty line that ends a table are not rows of it.
+        report, _, _ = self.check(None, text="Group                                   Slack\n" + "-" * 45 + "\nclk   1.5\n\nwidth 0.25\n")
+        self.assertEqual([s["value"] for s in report["slack_lines"]], [1.5])
+
+    def test_a_flow_summary_of_a_design_without_a_path_is_not_run(self):
+        """The worst slack of a design without a constrained path is 1e+39 in the summary of a flow script, with a
+        wns of 0: no timing check was made."""
+        def block(title, value):
+            return "\n" + "=" * 75 + "\n" + title + "\n" + "=" * 76 + "\nnom_tt_025C_1v80: " + value + "\n"
+
+        text = block("Worst Slack (Setup)", "1.0000000433293989e+39") + block("Worst Negative Slack (Setup)", "0.0")
+        report, _, (status, reasons) = self.check(None, text=text)
+        self.assertEqual((status, report["worst_slack"]), ("not run", None))
+        self.assertIn("found no constrained path (line 5: a worst slack of 1e+39)", reasons[0])
+        # Control: the same lines with a slack value are a result.
+        report, _, (status, _) = self.check(None, text=block("Worst Slack (Setup)", "0.7016347701433042") + block("Worst Negative Slack (Setup)", "0.0"))
+        self.assertEqual((status, report["worst_slack"], report["worst_check"]), ("valid", 0.7016347701433042, "setup"))
+
     def test_slack_with_an_exponent(self):
         report, _, (status, _) = self.check(None, text="Startpoint: a\nEndpoint: b\n   1e-3   slack (MET)\n")
         self.assertEqual(status, "valid")
@@ -852,6 +909,24 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertIn("launch edge to capture edge of the path of the worst slack: 10 ns (clock clk)", response["report"])
         self.assertEqual([d["severity"] for d in response["diagnostics"]], ["error", "warning"])
         self.assertIn("do not report the slack of this check", response["diagnostics"][1]["message"])
+
+    def test_compact_report_formats_in_the_response(self):
+        for name, slack, lines in (("sta_format_end.log", -0.03, 4), ("sta_format_summary.log", -0.03, 4),
+                                   ("sta_format_slack_only.log", -0.03, 4), ("sta_flow_summary.log", -0.030458636, 0)):
+            with self.subTest(name=name):
+                response = self.run_op("timing", {"log": name})
+                m = response["measurements"]
+                self.assertEqual((response["status"], m["timing_check"]["value"]), ("completed", 1))
+                self.assertEqual(m["worst_slack_ns"]["value"], slack)
+                self.assertEqual((m["paths"]["value"], m["slack_lines"]["value"]), (0, lines))
+                # What a compact report does not have is missing with the reason, not left out.
+                self.assertEqual((m["worst_path_stages"]["status"], m["worst_path_logic_depth"]["status"]), ("missing", "missing"))
+                self.assertIn("the log has no path report", m["worst_path_stages"]["reason"])
+                self.assertTrue(m["slack_limit_check"]["reason"].startswith("not run: "))
+        m = self.run_op("timing", {"log": "sta_format_end.log"})["measurements"]
+        self.assertEqual((m["setup_ws_ns"]["value"], m["hold_ws_ns"]["value"]), (-0.03, 0.39))
+        # Control: the full format of a log gives the stages.
+        self.assertEqual(self.run_op("timing", {"log": "sta_valid.log"})["measurements"]["worst_path_stages"]["status"], "measured")
 
     def test_timing_valid(self):
         response = self.run_op("timing", {"log": "sta_valid.log"})

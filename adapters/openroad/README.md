@@ -43,7 +43,7 @@ no tool. It has three operations:
 
   | Verdict | When | Response |
   | --- | --- | --- |
-  | `not run` | the log has no complete slack line and no `wns`, `tns` or `worst slack` line: the tool did not read or link the design. The exit code of a script does not show this. Also: a line after the last result says that the tool had no design (a failed run appended to an old log). Also: the tool found no constrained path (`No paths found.`, a worst slack of `INF`) and the log has no slack value: a design without a clock or without constraints gives a `wns` of 0, which is not a result. | status `failed`; `worst_slack_ns` is missing |
+  | `not run` | the log has no complete slack line, no row of a compact report (rule 9) and no `wns`, `tns` or `worst slack` line: the tool did not read or link the design. The exit code of a script does not show this. Also: a line after the last result says that the tool had no design (a failed run appended to an old log). Also: the tool found no constrained path (`No paths found.`, a worst slack of `INF`) and the log has no slack value: a design without a clock or without constraints gives a `wns` of 0, which is not a result. | status `failed`; `worst_slack_ns` is missing |
   | `invalid check` | the worst slack is more than `max_slack_periods` clock periods negative (default 10), or more than `max_violations` max slew, max fanout or max capacitance violations remain (default 0), or a violator table ends with the log | status `failed`; `worst_slack_ns` has no value and the report has no slack number; `worst_path_stages` and `worst_path_logic_depth` are measured |
   | `valid` | else | status `completed`; `worst_slack_ns` is measured |
 
@@ -90,7 +90,17 @@ no tool. It has three operations:
      with the log (after its heading, after its rule line, or after a row) was cut. It never lowers a count, its
      rows count as "this many or more", and the verdict is `invalid check`. When it has no row and the log has no
      older count, the measurement of that kind is missing: it is not 0.
-  9. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
+  9. `report_checks` is read in four formats. `-format full` (the default) gives path reports. `-format end`,
+     `-format summary` and `-format slack_only` give tables with one slack in each row: each row is a slack line.
+     The table of `-format end` names its check in the line above it (`max_delay/setup group <group>` or
+     `min_delay/hold group <group>`); the other two tables do not name their check, so `setup_ws_ns` and
+     `hold_ws_ns` are not there. The summary of a flow script is read too: a title line `Worst Slack (Setup)`,
+     `Worst Negative Slack (Hold)` or `Total Negative Slack (Setup)`, then one line `<corner>: <value>` for each
+     corner. A value of 1e30 or more in such a line is not a slack: the tool found no constrained path. A compact
+     table and a summary have no path rows: `paths` is 0, `worst_path_stages` and `worst_path_logic_depth` are
+     missing with the reason, and the clock of a row is not known (rule 3). `-format short` has no slack: such a
+     report is `not run`.
+  10. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
      The worst path is the worst setup path when the log has one: a hold path is short and does not show the logic
      depth. When another line of the log has a lower slack of that check than every path report, the log does not
      show its worst path: `worst_path_stages` and `worst_path_logic_depth` are then missing with the reason, and

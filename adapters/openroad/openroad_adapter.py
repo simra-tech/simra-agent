@@ -20,7 +20,9 @@ margin-only message. The report has one line for each table, message code and lo
 
 Operation "timing". Inputs:
   log                a log or a report of a timing step (OpenSTA, or OpenROAD with report_checks, report_wns,
-                     report_tns, report_worst_slack, report_check_types), relative to the design root; .gz is read
+                     report_tns, report_worst_slack, report_check_types), relative to the design root; .gz is read.
+                     report_checks is read in the formats full, end, summary and slack_only; the lines
+                     '<corner>: <value>' below a title 'Worst Slack (Setup)' of a flow script are read too
   clock_period_ns    optional; the clock period. Default: the period of the clock of the worst slack (the clock
                      of the path report that has this slack): its create_clock line of the log, else its row in
                      a table of report_clock_properties. A line, a row or a path report of another clock is not
@@ -35,15 +37,18 @@ Operation "timing". Inputs:
   max_violations     optional (default 0): the max slew, max fanout and max capacitance violations of each kind
                      that can remain after a repair
 It reads the file and runs no tool. The check has three results:
-  not run        the log has no slack line and no path report (the timing tool did not read or link the design,
-                 and the script that started it did not stop)
+  not run        the log has no slack line, no row of a compact report and no summary line (the timing tool did
+                 not read or link the design, and the script that started it did not stop; or the report has a
+                 format without a slack, as -format short)
   invalid check  the worst slack is beyond max_slack_periods (for the clock period, or for the time between the two
                  clock edges of its path when the log does not state the period), or violations remain above
                  max_violations (for example a check before the placement, where repair_design inserted no buffer)
   valid          else
 Measurements: timing_check (1 when valid; else failed, with the result and the reason), worst_slack_ns (measured
-only when the check is valid), setup_ws_ns and hold_ws_ns (the lowest slack of each check that the log has), paths, slack_lines, worst_path_stages and worst_path_logic_depth (the cells of the
-worst path; measured also for an invalid check; missing when the log has no path report for its worst slack), clock_period_ns, repair_buffers, and max_slew_violations,
+only when the check is valid), setup_ws_ns and hold_ws_ns (the lowest slack of each check that the log has), paths (the complete path reports), slack_lines (the slack lines of the path reports and the rows of the compact
+report formats), worst_path_stages and worst_path_logic_depth (the cells of the
+worst path; measured also for an invalid check; missing when the log has no path report for its worst slack, as a
+compact report), clock_period_ns, repair_buffers, and max_slew_violations,
 max_fanout_violations, max_capacitance_violations when the log reports them (the highest count over the corners that
 the log reports; a violator table that the end of the log cuts never lowers a count and makes the check invalid). The response status is "failed" for
 "not run" and for "invalid check": such a step is never recorded as a completed timing run.
@@ -279,7 +284,9 @@ def timing(request):
             slack_source, ", the {} check".format(check) if check else ""))
     else:
         measurements["worst_slack_ns"] = not_measured("missing" if status == "not run" else "failed", "ns",
-                                                      reason if status != "valid" else "the log has a wns of 0 and no slack value: the slack is not negative, its value is not in the log")
+                                                      reason if status != "valid" else (
+                                                          "the log has a wns of 0 and no slack value: the slack is not negative, its value is not in the log"
+                                                          if report["wns"] is not None else "the log has no slack value and no wns line (a tns line only): the worst slack is not in the log"))
     if status == "valid":
         # The slack of each check that the log names (Path Type: max is the setup check, min is the hold check).
         for check in ("setup", "hold"):
@@ -319,6 +326,11 @@ def timing(request):
             measurements["worst_path_logic_depth"] = not_measured("missing", "", why)
             lines.append("path report at line {} (not the path of the worst slack, which is in line {}): {}".format(
                 path_report["line"], report["worst_slack_line"], described))
+    elif status != "not run":
+        # A log with slack values and no path report (a compact report format, or summary lines only).
+        why = "the log has no path report: its slack values are rows of a compact report format or summary lines, which have no path rows"
+        measurements["worst_path_stages"] = not_measured("missing", "", why)
+        measurements["worst_path_logic_depth"] = not_measured("missing", "", why)
     if violations["buffers"] is not None:
         measurements["repair_buffers"] = measured(violations["buffers"], "", shown)
     cut = {table["kind"]: table for table in violations["incomplete"]}
