@@ -38,7 +38,7 @@ import {
 import { type ReducerSpec, reduceSweep, reducerError, type SweepPoint } from "./reducers.ts";
 import { gitState, KERNEL_VERSION, runExperiment, sha256File } from "./runner.ts";
 import { isTouchstoneEntry, readTouchstone, sDb, stabilityMu } from "./touchstone.ts";
-import { type VectorsGate, validateVectorsGate, vectorsGateRows } from "./vectorgate.ts";
+import { type VectorsGate, validateVectorsGate, vectorClauseFile, vectorsGateRows } from "./vectorgate.ts";
 
 export const REQUIREMENTS_SCHEMA = "simra.requirements/0";
 export const VERDICT_SCHEMA = "simra.verdict/0";
@@ -292,6 +292,8 @@ export interface VerdictRecord {
 	design: ExperimentRecord["design"];
 	/** The design file of the netlist gate (gates.netlist.file) with its hash at the start of the check, or null. */
 	design_file?: { path: string; sha256: string } | null;
+	/** Files read directly by gates, including planned inputs of a waiting check. */
+	gate_files?: string[];
 	simra: { kernel_version: string };
 	/** Each experiment of the check, with its error and warning diagnostics (for example a design error with its file and line). */
 	experiments: { id: string; experiment: string; condition: string | null; status: ExecutionStatus; diagnostics: Diagnostic[] }[];
@@ -1361,10 +1363,17 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	// - A requirement or an assumption: the rows that have it do not run, and a run that only such rows read does not
 	//   start. The other rows run.
 	const waiting = listDecisions(root).filter(waitsForOwner);
+	const clauseFile = vectorClauseFile(root, file.gates?.vectors);
+	let gateWait: string | undefined;
 	const waits = new Map<string, string>();
 	if (waiting.length) {
 		const planned = [...pairs.values(), ...reportedPairs.values(), ...limitPairs, ...dgateUsed.flatMap((experiment) => (file.gates?.device_check?.conditions ?? []).filter((c) => !opts.conditions || opts.conditions.includes(c)).map((condition) => ({ experiment, condition })))];
 		for (const d of waiting) {
+			const clause = plannedFileDependsOn(root, d, [clauseFile]);
+			if (clause !== null) {
+				gateWait ??= `the check did not start: ${formatWaiting(d)}. The decision names ${clause}: the vector gate clause list. ${answerHint(d)}`;
+				continue;
+			}
 			let via = plannedFileDependsOn(root, d, [relative(root, path)]);
 			let what = "the requirements file of the check";
 			if (via === null && designFile) [via, what] = [plannedFileDependsOn(root, d, [designFile.path]), "the design file of the check"];
@@ -1503,7 +1512,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		while (next < jobs.length && !opts.signal?.aborted) await jobs[next++]();
 	};
 	const parallel = isNumber(opts.parallel) ? Math.max(1, Math.floor(opts.parallel)) : 4;
-	await Promise.all(Array.from({ length: Math.min(parallel, jobs.length) }, worker));
+	if (!gateWait) await Promise.all(Array.from({ length: Math.min(parallel, jobs.length) }, worker));
 	// The experiments in the order of the pairs, as in a run one at a time.
 	const experiments = done.filter((e) => e !== null);
 
@@ -1512,7 +1521,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		for (const c of conditionsOf(r)) {
 			// A row that is not selected stays not run, also when a selected row shares its experiment. So does a row that
 			// waits for the owner, also when a row that does not wait shares its experiment.
-			const wait = selected(r, c) ? waits.get(key(r.id, c)) : undefined;
+			const wait = selected(r, c) ? gateWait ?? waits.get(key(r.id, c)) : undefined;
 			const run = selected(r, c) && wait === undefined ? (runs.get(key(r.experiment, c)) ?? null) : null;
 			const row = evaluateRow(r, c, run, wait ?? (selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED), root);
 			const cited = rowAssumptions(file, r, c);
@@ -1522,7 +1531,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	const reported: NonNullable<VerdictRecord["reported"]> = [];
 	for (const r of file.requirements) {
 		for (const c of reportedOf(r)) {
-			const wait = selected(r, c) ? waits.get(key(r.id, c)) : undefined;
+			const wait = selected(r, c) ? gateWait ?? waits.get(key(r.id, c)) : undefined;
 			const run = selected(r, c) && wait === undefined ? (runs.get(key(r.experiment, c)) ?? null) : null;
 			const row = evaluateRow(r, c, run, wait ?? (selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED), root);
 			const cited = rowAssumptions(file, r, c);
@@ -1536,7 +1545,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	rows.push(...netlistGateRows(file, root));
 	rows.push(...deviceCheckGateRows(deviceRuns));
 	rows.push(...fitBandGateRows(file, root, [...new Set([...pairs.values()].map((p) => p.experiment))]));
-	rows.push(...vectorsGateRows(file, root, (experiment) => runs.get(key(experiment, null)) ?? null));
+	rows.push(...vectorsGateRows(file, root, (experiment) => runs.get(key(experiment, null)) ?? null, gateWait));
 	const counts: Record<RowStatus, number> = { pass: 0, fail: 0, not_measured: 0, not_run: 0 };
 	for (const row of rows) counts[row.status]++;
 	// A selection is never a pass, also when it happens to include every row.
@@ -1553,6 +1562,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		selection: { requirements: opts.requirements ?? null, conditions: opts.conditions ?? null },
 		design: gitState(root),
 		design_file: designFile,
+		...(clauseFile !== null ? { gate_files: [clauseFile] } : {}),
 		simra: { kernel_version: KERNEL_VERSION },
 		experiments,
 		rows,
@@ -1561,5 +1571,6 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	const dir = join(checksDir(root), id);
 	mkdirSync(dir, { recursive: true });
 	writeJsonAtomic(join(dir, "verdict.json"), verdict);
+	if (gateWait) throw new Error(gateWait);
 	return { id, dir, verdict };
 }

@@ -3,11 +3,12 @@
 // ruling keep the check from a pass. On the test adapter vectors-fake (a saturating adder that the adapter computes).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { formatVerdict, runCheck, validateRequirements, type RequirementsFile, type VectorRecord, type VerdictRow } from "../src/index.ts";
+import { buildDigest, recordDecision, formatVerdict, runCheck, validateRequirements, type RequirementsFile, type VectorRecord, type VerdictRow } from "../src/index.ts";
 
 const fixtures = new URL("./fixtures/", import.meta.url).pathname;
 const SHA = "a".repeat(64);
@@ -158,4 +159,27 @@ test("vector gate: the file is checked", () => {
 	assert.match(validateRequirements(requirements({ gates: { vectors: { block: "sat", experiments: { reference: "none" } } } })).join("\n"), /experiment "none" is not defined/);
 	assert.match(validateRequirements(requirements({ gates: { vectors: { block: "sat", experiments: {} } } })).join("\n"), /experiments must name at least one model/);
 	assert.match(validateRequirements(requirements({ gates: { vectors: { experiments: { reference: "vec_ref" }, level: 1 } } })).join("\n"), /gates.vectors.level: unknown field[\s\S]*block is required/);
+});
+
+test("a clause file waiting for the owner holds the check and counts in the digest", (t) => {
+	for (const clauses of ["sat/spec.json", undefined, false] as const) {
+		const file = requirements();
+		file.gates!.vectors!.clauses = clauses;
+		const root = designRoot(t, file);
+		const path = clauses || "sat/clauses.json";
+		if (clauses) put(root, path, { schema: "simra.clauses/0", clauses: [{ id: "C1" }, { id: "C2" }] });
+		recordDecision(root, { class: "A", statement: "Adopt the clause list", alternative: "Keep the old list",
+			why: "The specification changed", reverse: "Restore the old list and rerun", affects: [`file:${path}`] });
+		const check = spawnSync(process.execPath, [new URL("../src/cli.ts", import.meta.url).pathname, "check"], { cwd: root, encoding: "utf8" });
+		const digest = buildDigest(root, new Date(0));
+		if (clauses === false) {
+			assert.equal(check.status, 0, check.stderr);
+			assert.equal(digest.waiting[0].dependents, 0);
+		} else {
+			assert.notEqual(check.status, 0);
+			assert.match(check.stderr, /the check did not start: .*waits for the owner/);
+			assert.equal(digest.waiting[0].dependents, 1);
+			assert.equal(existsSync(join(root, "simra/experiments")), false);
+		}
+	}
 });
