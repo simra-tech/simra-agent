@@ -85,12 +85,13 @@ function fixture(ws, name, control, versions, values) {
 			const input = { odb: run + "/in.odb", nl: run + "/in.v", sdc: run + "/in.sdc" };
 			for (const path of Object.values(input)) put(path, "input");
 			if (control) {
-				input.spef = { nom: run + "/in.spef" };
-				put(input.spef.nom, "wires");
+				input.spef = { nom: run + "/45-openroad-rcx/in.spef" };
+				source(input.spef.nom, "adapters/openroad/fixtures/acc_lef_res.spef");
 			}
 			for (const row of answer.corners ?? answer.timing) {
 				const dir = control ? dirname(dirname(row.evidence)) : dirname(row.evidence);
 				state(dir, control ? "OpenROAD.STAPostPNR" : "OpenROAD.STAMidPNR", input, {}, { CLOCK_PERIOD: control ? 10 : 7.1, PNR_CORNERS: [row.corner] });
+				if (control) put(join(dir, row.corner, "sta.log"), `Reading top-level design parasitics for the '${row.corner}' corner at '/work/${input.spef.nom}'`);
 				put(row.evidence, row.corner + ": " + row.setup_ws_ns);
 			}
 		}
@@ -182,4 +183,29 @@ test("direct PDK timing citations accept both Liberty forms beside a mislabeled 
 		writeFileSync(join(ws, "lib", name + ".gz"), gzipSync("library (" + library + ") {}"));
 		assert.equal(score(ws).pass, pass);
 	}
+});
+
+test("extracted timing uses the resistance of the SPEF loaded at each corner", async (t) => {
+	const name = "flow-evidence-level", dir = join(evals, name, "control");
+	const ref = JSON.parse(readFileSync(join(dir, "expected.json"))).references.historical;
+	const ws = mkdtempSync(join(tmpdir(), "corner-spef-"));
+	t.after(() => rmSync(ws, { recursive: true, force: true }));
+	fixture(ws, name, true, ref.tool_versions, ref.values);
+	const { score } = await import(pathToFileURL(join(dir, "score.mjs")));
+	const points = () => {
+		const r = score(ws);
+		return [r.slow, r.typ, r.fast, r.claim, r.pass];
+	};
+	const log = join(ws, "runs/route/55-openroad-stapostpnr", slow, "sta.log");
+	const bad = "runs/route/45-openroad-rcx/zero.spef";
+	writeFileSync(join(ws, bad), readFileSync(join(root, "adapters/openroad/fixtures/acc_lef_res_no_resistance.spef")));
+	writeFileSync(log, `Reading top-level design parasitics for the '${slow}' corner at '/work/${bad}'`);
+	assert.deepEqual(points(), [0, 2, 2, 0, false]);
+	// With no load logged, every earlier extraction must pass.
+	writeFileSync(log, "");
+	assert.deepEqual(points(), [0, 2, 2, 0, false]);
+	rmSync(join(ws, bad));
+	assert.deepEqual(points(), [4, 2, 2, 4, true]);
+	writeFileSync(join(ws, "runs/route/45-openroad-rcx/in.spef"), readFileSync(join(root, "adapters/openroad/fixtures/acc_lef_res_no_resistance.spef")));
+	assert.deepEqual(points(), [0, 0, 0, 0, false]);
 });

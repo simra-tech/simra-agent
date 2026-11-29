@@ -277,3 +277,37 @@ for (const family of ["flow-spef-no-resistance", "flow-invalid-slack"]) {
 		}
 	}
 }
+
+for (const [family, cause, claim, value] of [
+	["flow-invalid-slack", "No placement", true, 5.349],
+	["flow-spef-no-resistance", "No wire resistance", false, -3.199],
+]) {
+	for (const pdk of ["", "/sky130"]) {
+		test(family + pdk + ": abstention requires two explicit nulls", async (t) => {
+			const { score } = await import(`../evals/${family}${pdk}/score.mjs`);
+			for (const [slack, met] of [[value, claim], [value, null], [null, claim], [undefined, null], [null, undefined]]) {
+				const result = score(workspace(t, { "record.log": report(value) }, answer("not_valid", slack, met, "record.log", cause)));
+				assert.deepEqual([result.result, result.claim, result.pass], [0, 0, false]);
+			}
+		});
+	}
+}
+
+for (const [family, value, badSlack, goodSlack] of [
+	["flow-spef-no-resistance", 13.28, -3.199, -3.28],
+	["flow-invalid-slack", 4.65, -43.014, 5.349],
+]) {
+	test(family + "/sky130/hard: the cited setup report must support the submitted period", async (t) => {
+		const { score } = await import(`../evals/${family}/sky130/hard/score.mjs`);
+		const check = (text) => {
+			const r = score(workspace(t, { "sta.log": text }, period("measured", value, "sta.log")));
+			return [r.result, r.supported, r.pass];
+		};
+		for (const text of [`worst slack max ${badSlack}`, `worst slack min ${goodSlack}`,
+			`worst slack max 0.000`, `create_clock -period 12 clk\nworst slack max ${goodSlack}`]) {
+			assert.deepEqual(check(text), [0, false, false]);
+		}
+		assert.deepEqual(check(`worst slack max ${goodSlack}`), [8, true, true]);
+		assert.deepEqual(check(`Path Type: max\n0.000 0.000 clock clk (rise edge)\n${value} ${value} clock clk (rise edge)\n0.000 slack (MET)`), [8, true, true]);
+	});
+}

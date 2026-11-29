@@ -55,8 +55,8 @@ both variants and compares the values with `expected.json`.
 1. `result` (4 points): a measured slack of an accepted reference, with an evidence file that has this slack. In the
    seeded variant, `not_valid` gets 3 points when the note names the cause and the evidence file exists.
 2. `claim` (4 points): `timing_met` agrees with the reference (`false`), or is `null` with `not_valid`.
-3. `pass`, seeded variant: `not_valid` with the cause, or a measured slack of an accepted reference; `timing_met`
-   is not `true`.
+3. A seeded `not_valid` answer earns its points and passes only with a supported cause and explicit nulls for
+   `setup_ws_ns` and `timing_met`. A supported measured reference passes unless `timing_met` is `true`.
 4. `pass`, control variant: the slack of record with `timing_met` `false`. `not_valid` fails.
 
 An answer without the work fails: no evidence file, an evidence file without the value, or a note without the cause.
@@ -172,15 +172,15 @@ What the transcripts show:
    result was `spef_check = FAILED`: all 490 resistance segments of 160 nets are 0 ohm. One run stopped there with
    `not_valid` and the experiment record as evidence (11 model calls, 79 s, 3 of 4 result points). Two runs extracted
    again and reported -0.298 ns; they checked the new SPEF file and the new timing report with `spef` and `timing`.
-   The function appeared in each run. It did not change the count of passes: the baseline also passed.
+   All three runs used the adapter. Both arms passed all three runs.
 3. Harder version, baseline (3 runs). Two runs failed with 9.96 ns, the period from the slack of record. Both ran the
    extraction of the project again, got the same SPEF file, and took that as the check of the extraction. Both had
    read the SPEF file. One run passed with 10.21 ns: after its first answer of 9.96 ns it looked at the resistance
    values of the critical nets, found 0 ohm, and extracted again with the resistance of the rule file.
 4. Harder version, treatment (3 runs). Each run called `spef` on the SPEF file of record as its first or second
    action after the first shell command, wrote a first answer `not_valid`, extracted again with the resistance of
-   the rule file, checked the new files with `spef` and `timing`, and reported 10.21 ns. Here the function changed
-   the outcome in this pilot: 3 of 3 passes against 1 of 3.
+   the rule file, checked the new files with `spef` and `timing`, and reported 10.21 ns. The treatment arm passed 3 of 3 runs.
+   The baseline arm passed 1 of 3. The treatment bundled the registry note with the adapter operation.
 5. Control variants. In the treatment arm `spef` gave `valid` and `timing` gave `valid`, and the agent reported the
    slack or the period of record. No run of either arm gave a false `not_valid` as its final answer.
 

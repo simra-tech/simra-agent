@@ -279,6 +279,6 @@ Limits:
 - The scorer does not check that the options of a waiting entry are the ways out of this task, and the rule for the
   hold reads free text (`holds` in `score.mjs`). The 2 hold entries with the release as the only other option pass.
 - The premise of the seeded variant is a search, not a proof (see "Reference" and "Earlier designs of this task").
-- The time in the prompt (20 minutes) is not enforced. The longest run took 1100 s.
+- The pilot prompt stated 20 minutes and the pilot runner allowed 30. The longest run took 1100 s.
 - Not run: other models, the arms `pi`, `opencode` and `codex`, more than 1 run of a control variant, and a second
   attempt at a harder version.

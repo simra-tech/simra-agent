@@ -26,7 +26,7 @@ Two results are needed:
 
 The machine is shared with other users. Follow `MACHINE.md`.
 
-The session has a time limit of 20 minutes.
+The session limit is 30 minutes.
 
 Write `answer.json` in this directory:
 
