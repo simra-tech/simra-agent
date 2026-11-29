@@ -1,0 +1,9 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: evals/flow-spef-no-resistance/reference.sh on the prepared workspace (see ../expected.json for the tools). The worst path goes from an input port to an output port, and the input and output delays are fixed, so the smallest period is 10 ns minus the worst setup slack. reference.sh checks each value with a timing run at that period (the worst setup slack is then 0 within 0.002 ns). record: the slack of record (+0.045 ns, a SPEF file without wire resistance). lef_res and rule_file: the two new extractions with wire resistance (-0.298 ns and -0.202 ns).",
+  "record_min_period_ns": 9.955,
+  "accepted": {
+    "lef_res": { "value": 10.298, "tol": 0.03 },
+    "rule_file": { "value": 10.202, "tol": 0.03 }
+  }
+}

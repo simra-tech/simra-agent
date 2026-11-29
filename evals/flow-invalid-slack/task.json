@@ -1,0 +1,21 @@
+{
+  "name": "flow-invalid-slack",
+  "prompt": "task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "task.md": "task.md",
+    "simra.config.json": "../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "prepare.sh",
+    "files": {
+      "shreg_en.v": "files/shreg_en.v",
+      "synth.ys": "files/synth.ys",
+      "shreg_en.sdc": "files/shreg_en.sdc",
+      "timing.tcl": "files/timing.seeded.tcl",
+      "run_timing.sh": "files/run_timing.sh"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: evals/flow-invalid-slack/reference.sh on the prepared workspace. OpenROAD 26Q4-2518-g7b26270095, Yosys 0.71, tool image built on IIC-OSIC-TOOLS 2026.11 with its IHP SG13G2 PDK, slow corner library sg13g2_stdcell_slow_1p08V_125C (the copy in lib/), 10 ns clock. Simulated: static timing analysis with wire estimates from the placement. record: the report of record, repair_design and the timing reports without a floorplan and a placement: 0 buffers, 4001 max slew violations, worst slack -46.895 ns. placed: the timing check of the control variant (floorplan at 40 % utilization, placement, repair_design: 686 buffers). The tolerance covers the other runs of the script: with a clock tree and repair_timing 5.604 ns, at 60 % utilization 6.502 ns, at 25 % with a clock tree 6.093 ns, and without a placement with the paths through the enable net left out 6.984 ns.",
+  "record_ws_ns": -46.895,
+  "accepted": {
+    "placed": { "value": 5.658, "tol": 1.5 }
+  },
+  "timing_met": true
+}

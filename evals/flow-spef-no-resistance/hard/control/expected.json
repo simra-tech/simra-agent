@@ -1,0 +1,7 @@
+{
+  "variant": "control",
+  "provenance": "Reference: evals/flow-spef-no-resistance/reference.sh on the prepared workspace of the control variant (see ../../control/expected.json). The smallest period is 10 ns minus the worst setup slack of record (-0.298 ns, a SPEF file with wire resistance), checked with a timing run at that period.",
+  "accepted": {
+    "record": { "value": 10.298, "tol": 0.03 }
+  }
+}
