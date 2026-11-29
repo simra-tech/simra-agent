@@ -16,6 +16,7 @@ const COMMANDS = `Simra commands:
   simra run [--detach] <spec.json>  Run one experiment and record it
   simra wait <id>...                Wait for detached experiments
   simra jobs <jobs.json>            Run a list of experiments on a CPU pool and wait
+  simra inbox                       List the detached runs that ended and that nobody read, and the heavy-job lock
   simra show <id> [--json]          Show the summary of an experiment
   simra list                        List the experiments of the design
   simra record [<path>...]          Show the checks of each file of record
