@@ -19,6 +19,8 @@ Method:
    "ok". The log and the top level of an "ok" seed are removed (its values are in work/mc.json).
 4. A seed is "ok" (every measurement has a value), "no_dc" (ngspice found no DC point, from its log) or "failed".
    The DC of a seed is "newton", "fallback" (gmin or source stepping, or the transient op) or "none".
+   A seed in which ngspice aborted an analysis ("<analysis> simulation(s) aborted") has no value and is "no_dc",
+   also when its control block goes on and prints numbers: they can be of an earlier analysis.
    A seed without a value is reported in work/mc.json and in the counts, never dropped in silence.
 
 Response: measurements <name>.mean, .sigma (sample, n - 1), .min, .max, .abs_max, .n (over the ok seeds; "failed" when
@@ -177,6 +179,10 @@ def classify(log_text, values, wanted):
 
 
 def seed_values(lines, wanted):
+    """The value of each measurement in the log of one seed. A seed in which ngspice aborted an analysis
+    ("<analysis> simulation(s) aborted") has no value: a number that it prints can be of an earlier analysis."""
+    if any(na.ABORTED_LINE.match(line) for line in lines):
+        return {n: None for n in wanted}
     measurements, _ = na.parse_log(lines, wanted)
     return {n: (measurements[n]["value"] if measurements.get(n, {}).get("status") == "measured" else None) for n in wanted}
 
@@ -357,6 +363,11 @@ def monte_carlo(request):
         os.rmdir(sdir)
 
     diagnostics = [d for d in response["diagnostics"] if d.get("severity") != "info"]
+    for k, d in enumerate(diagnostics):
+        if d["message"].startswith(na.ABORTED_MESSAGE):
+            # The first seed is aborted, not the Monte Carlo run: the seed is in the table without a value.
+            diagnostics[k] = dict(d, severity="warning", message=(
+                "seed {}: {}. The seed has no value: a number in its output can be of an earlier analysis").format(start, na.ABORTED_MESSAGE))
     m = statistics(seeds, wanted)
     ok = [s for s in seeds if s["status"] == "ok"]
     varies = any((m.get(k + ".sigma") or {}).get("value") for k in wanted)

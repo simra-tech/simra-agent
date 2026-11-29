@@ -1123,7 +1123,9 @@ The ngspice operation `monte_carlo` runs one ngspice batch run per seed with the
 replaces each lib section by its mismatch section (IHP: `<corner>_mismatch`) and adds the instance parameter of the
 technology pack (IHP: `mm_ok=1`; without it the IHP models give no mismatch) to each PDK device of the deck and of the
 files that it includes from the design root. The default options are `reltol=1e-3` and `itl1=1000` (registry entry
-`ngspice-sg13g2-mc-reltol`). Each seed is `ok`, `no_dc` or `failed`; work/mc.json keeps every seed. A row of kind
+`ngspice-sg13g2-mc-reltol`). Each seed is `ok`, `no_dc` or `failed`; work/mc.json keeps every seed. A seed in which
+ngspice aborts an analysis (`<analysis> simulation(s) aborted` in its log) has no value and is `no_dc`, also when its
+`.control` block goes on and prints numbers: they can be of an earlier analysis. A row of kind
 `monte_carlo` reads that table:
 
 ```json

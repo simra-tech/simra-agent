@@ -97,6 +97,7 @@ MEAS_FAILED = re.compile(r"^\s*\.?meas(?:ure)?\s+\w+\s+(\S+)\s.*failed!", re.IGN
 MEAS_ERROR = re.compile(r"^\s*Error:\s*measure\s+(\S+)", re.IGNORECASE)
 # ngspice prints this line when an analysis ends with an error (no DC point, time step too small, ...).
 ABORTED_LINE = re.compile(r"^\s*\S+ simulation\(s\) aborted\s*$", re.IGNORECASE)
+ABORTED_MESSAGE = "ngspice aborted an analysis"
 DIAG_LINE = re.compile(r"^\s*(error|warning)\b[:\s]*(.*)$", re.IGNORECASE)
 INCLUDE_LINE = re.compile(r"^\s*\.(include|inc|lib)\s+(.*)$", re.IGNORECASE)
 OSDI_LINE = re.compile(r"^\s*osdi\s+(.*)$", re.IGNORECASE)
@@ -590,9 +591,9 @@ def run(request, tool, top_name, deck_path, libs, wanted, extra_inputs=()):
     aborted = [(number, line.strip()) for number, line in enumerate(log_lines, 1) if ABORTED_LINE.match(line)]
     if aborted:
         diagnostics.insert(0, {"severity": "error", "source": "work/ngspice.log:{}".format(aborted[0][0]), "message": (
-            "ngspice aborted an analysis ('{}'{}). The run is failed: a value in the output can be of an earlier "
+            "{} ('{}'{}). The run is failed: a value in the output can be of an earlier "
             "analysis. Other lines of the log give the cause").format(
-                aborted[0][1], "" if len(aborted) == 1 else ", {} times".format(len(aborted)))})
+                ABORTED_MESSAGE, aborted[0][1], "" if len(aborted) == 1 else ", {} times".format(len(aborted)))})
     if code != 0:
         diagnostics.insert(0, {"severity": "error", "message": "ngspice exited with code {}".format(code), "source": "adapter"})
 

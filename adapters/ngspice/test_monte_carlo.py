@@ -73,7 +73,9 @@ class MonteCarloHelpers(unittest.TestCase):
 class MonteCarloRun(unittest.TestCase):
     """The whole operation with a stand-in for ngspice. It reads the seed from the top level, prints
     "gain_db = 52.<seed>" and, when the deck has a wrdata line, writes the file wave.txt with the seed, as a deck does
-    that saves a waveform. With the comment "no value for seed 3" in the deck, seed 3 prints no value."""
+    that saves a waveform. With the comment "no value for seed 3" in the deck, seed 3 prints no value. With "seed 2 is
+    aborted", seed 2 prints the line of ngspice for an aborted analysis and then a number, as a control block does that
+    goes on after the analysis. With "seed 2 needs gmin stepping", seed 2 prints the note of a fallback that converges."""
 
     NGSPICE = """#!/bin/sh
 seed=$(sed -n 's/^\\.options seed=\\([0-9]*\\).*/\\1/p' "$2")
@@ -81,6 +83,8 @@ deck=mc_deck.cir
 [ -f "$deck" ] || deck=../../mc_deck.cir
 if grep -q wrdata "$deck"; then echo "$seed 0.5" > wave.txt; fi
 if grep -q "no value for seed $seed" "$deck"; then echo "Error: no value"; exit 0; fi
+if grep -q "seed $seed is aborted" "$deck"; then echo "doAnalyses: Too many iterations without convergence"; echo "tran simulation(s) aborted"; fi
+if grep -q "seed $seed needs gmin stepping" "$deck"; then echo "Note: Starting dynamic gmin stepping"; fi
 echo "gain_db = 52.$seed"
 """
 
@@ -149,6 +153,37 @@ echo "gain_db = 52.$seed"
         self.assertEqual([k for k in sorted(r["measurements"]) if k.startswith("gain_db.")],
                          ["gain_db.abs_max", "gain_db.max", "gain_db.mean", "gain_db.min", "gain_db.n", "gain_db.sigma"])
         self.assertEqual(r["measurements"]["gain_db.mean"]["status"], "measured")
+
+    def seed_table(self):
+        with open(os.path.join(self.work, "mc.json")) as f:
+            return [(s["seed"], s["status"], s["dc"], s["values"]["gain_db"]) for s in json.load(f)["seeds"]]
+
+    def test_a_seed_with_an_aborted_analysis_has_no_value(self):
+        # Seed 2 prints "gain_db = 52.2" after an aborted analysis: the number can be of an earlier analysis.
+        r = self.run_mc("* seed 2 is aborted")
+        self.assertEqual(self.seed_table(), [(1, "ok", "newton", 52.1), (2, "no_dc", "none", None), (3, "ok", "newton", 52.3)])
+        self.assertEqual([r["measurements"][k]["value"] for k in ("seeds_ok", "seeds_no_dc", "seeds_failed")], [2, 1, 0])
+        # The statistics are over the two ok seeds and are "failed": a seed has no value.
+        self.assertEqual((r["measurements"]["gain_db.mean"]["status"], r["measurements"]["gain_db.n"]["value"]), ("failed", 2))
+        self.assertAlmostEqual(r["measurements"]["gain_db.mean"]["value"], 52.2)
+        self.assertIn("work/seeds/2/ngspice.log", [o["path"] for o in r["outputs"]])
+
+    def test_the_first_seed_with_an_aborted_analysis_has_no_value(self):
+        # The first seed is the run in work/. The other seeds have their values, so the run is completed, with a warning.
+        r = self.run_mc("* seed 1 is aborted")
+        self.assertEqual(self.seed_table(), [(1, "no_dc", "none", None), (2, "ok", "newton", 52.2), (3, "ok", "newton", 52.3)])
+        self.assertEqual((r["status"], r["measurements"]["gain_db.mean"]["status"]), ("completed", "failed"))
+        aborted = [d for d in r["diagnostics"] if "aborted an analysis" in d["message"]]
+        self.assertEqual([(d["severity"], d["source"]) for d in aborted], [("warning", "work/ngspice.log:2")])
+        self.assertIn("seed 1", aborted[0]["message"])
+        self.assertNotIn("The run is failed", aborted[0]["message"])
+
+    def test_a_seed_with_a_fallback_that_converges_keeps_its_value(self):
+        # The control: gmin stepping that finds the point is not an aborted analysis. The seed is ok, and it is counted.
+        r = self.run_mc("* seed 2 needs gmin stepping")
+        self.assertEqual(self.seed_table(), [(1, "ok", "newton", 52.1), (2, "ok", "fallback", 52.2), (3, "ok", "newton", 52.3)])
+        self.assertEqual((r["status"], r["measurements"]["gain_db.mean"]["status"], r["measurements"]["seeds_fallback"]["value"]),
+                         ("completed", "measured", 1))
 
     def test_an_input_of_the_wrong_type_is_a_failed_run(self):
         ok = {"deck": "tb.spice", "libs": [{"path": "corner.lib", "section": "tt"}], "seeds": 3, "parallel": 1, "measurements": {"gain_db": "dB"},
