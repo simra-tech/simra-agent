@@ -58,9 +58,10 @@ Operation "spef". Inputs:
   spef               an extracted SPEF file, relative to the design root; .gz is read
   max_zero_fraction  optional (default 0.25): the share of the resistance segments that can be 0 ohm
 It reads the file and runs no tool. The check is "invalid" when the file has no net, a net without its *END line
-(a file that ends inside a net is not complete), no resistance segment, only segments of 0 ohm, or more segments of
+(a file that ends inside a net is not complete), a net without a capacitance value in its *D_NET line (cap_total_pf
+is then failed with the net and its line: a sum without that net is not a capacitance of 0), no resistance segment, only segments of 0 ohm, or more segments of
 0 ohm than max_zero_fraction. Measurements: spef_check (1 when valid; else failed, with the reason), nets,
-nets_unclosed, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_total_pf.
+nets_unclosed, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_bad_nets, cap_total_pf.
 The response status is "failed" for an invalid file.
 """
 
@@ -428,9 +429,15 @@ def spef(request):
     scaled = not counts["unit_errors"]
     for name, key, unit in (("nets", "nets", ""), ("nets_unclosed", "nets_unclosed", ""), ("res_segments", "res_segments", ""), ("res_zero_segments", "res_zero_segments", ""),
                             ("res_negative_segments", "res_negative_segments", ""), ("res_bad_rows", "res_bad_rows", ""),
+                            ("cap_bad_nets", "cap_bad_nets", ""),
                             ("res_total_ohm", "res_total_ohm", "ohm"), ("cap_total_pf", "cap_total_pf", "pF")):
         if unit and not scaled:
             measurements[name] = not_measured("failed", unit, "the unit of the file is not supported: " + "; ".join(counts["unit_errors"]))
+        elif name == "cap_total_pf" and counts["cap_bad_nets"]:
+            # A sum without these nets is not the capacitance of the file: no value, and never 0.
+            measurements[name] = not_measured("failed", unit, (
+                "{} of {} nets have no capacitance value in their *D_NET line (first: {}): the sum of the other nets is not "
+                "the capacitance of the file").format(counts["cap_bad_nets"], counts["nets"], "; ".join(counts["bad_cap_nets"][:2])))
         else:
             measurements[name] = measured(round(counts[key], 6), unit, shown)
     fraction = counts["res_zero_fraction"]
@@ -442,7 +449,8 @@ def spef(request):
     diagnostics = []
     if status != "valid":
         # A file with a net that has no end is a problem of the file, not of the layer resistance.
-        advice = (" Run the extraction again, or copy the file again, and check the new file." if counts["nets_unclosed"] else
+        damaged = counts["nets_unclosed"] or counts["cap_bad_nets"] or counts["res_bad_rows"]
+        advice = (" Run the extraction again, or copy the file again, and check the new file." if damaged else
                   " Find where the extraction takes the layer resistance from (a rule file of the extractor, or the technology "
                   "LEF with extract_parasitics -lef_res), and check that this source has resistance values.")
         diagnostics.append({"severity": "error", "source": shown, "message": "invalid: " + reason + advice + (

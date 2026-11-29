@@ -48,7 +48,12 @@ def read_spef(path, examples=5):
     """The counts of a SPEF file: {design, r_unit, c_unit, unit_errors, nets, nets_with_res, res_segments,
     res_zero_segments, res_negative_segments, res_bad_rows, res_total_ohm, cap_total_pf, zero_nets (the first nets
     whose segments are all 0 ohm), nets_without_res (the first nets with no segment), nets_all_zero, bad_rows (the
-    first rows of a *RES section that are not a resistance), res_zero_fraction, nets_unclosed, unclosed_nets, cut}.
+    first rows of a *RES section that are not a resistance), res_zero_fraction, nets_unclosed, unclosed_nets, cut,
+    cap_bad_nets, bad_cap_nets}.
+
+    The total capacitance of a net is the value after the net name in its *D_NET line. cap_bad_nets: the nets whose
+    line has no value there (no word, or a word that is not a number); bad_cap_nets: the first ones, with their
+    line. cap_total_pf is then the sum of the other nets only: it is not the capacitance of the file.
 
     A net starts with *D_NET and ends with *END. nets_unclosed: the nets without their *END line (unclosed_nets: the
     first ones, with the line of their *D_NET). cut: {net, line, last_line} when the file ends inside a net (a file
@@ -66,7 +71,7 @@ def read_spef(path, examples=5):
     out = {"design": None, "r_unit": None, "c_unit": None, "unit_errors": [], "nets": 0, "nets_with_res": 0, "res_segments": 0,
            "res_zero_segments": 0, "res_negative_segments": 0, "res_bad_rows": 0, "res_total_ohm": 0.0, "cap_total_pf": 0.0,
            "zero_nets": [], "nets_without_res": [], "nets_all_zero": 0, "bad_rows": [], "res_zero_by_corner": [0, 0, 0],
-           "triplets": 0, "nets_unclosed": 0, "unclosed_nets": [], "cut": None}
+           "triplets": 0, "nets_unclosed": 0, "unclosed_nets": [], "cut": None, "cap_bad_nets": 0, "bad_cap_nets": []}
     r_scale, c_scale = 1.0, 1.0
     names = {}
     section = None
@@ -109,6 +114,11 @@ def read_spef(path, examples=5):
                     total = spef_value(parts[2]) if len(parts) > 2 else None
                     if total:
                         out["cap_total_pf"] += total[len(total) // 2] * c_scale
+                    else:
+                        # A net without its total capacitance: the sum of the file is not a sum of all nets.
+                        out["cap_bad_nets"] += 1
+                        if len(out["bad_cap_nets"]) < examples:
+                            out["bad_cap_nets"].append("{}, line {}".format(names.get(net, net), number))
                     continue
                 if word in ("*CONN", "*CAP", "*RES", "*INDUC", "*NAME_MAP", "*PORTS"):
                     section = word[1:].lower()
@@ -200,6 +210,10 @@ def check_spef(counts, max_zero_fraction=MAX_ZERO_FRACTION):
         return "invalid", ("{} rows of the *RES sections are not a resistance (first: {}). The file is damaged, or it has a "
                            "form that this check does not read; its segments cannot be counted.").format(
                                counts["res_bad_rows"], "; ".join(counts["bad_rows"][:2]))
+    if counts["cap_bad_nets"]:
+        return "invalid", ("{} of {} nets have no capacitance value in their *D_NET line (first: {}). The file is damaged, "
+                           "or it has a form that this check does not read; its capacitance cannot be summed.").format(
+                               counts["cap_bad_nets"], counts["nets"], "; ".join(counts["bad_cap_nets"][:2]))
     if counts["res_segments"] == 0:
         return "invalid", ("{} nets and no resistance segment (*RES): the file has capacitance only. The wire delay of a "
                            "timing run with this file has no resistance.").format(counts["nets"])

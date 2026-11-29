@@ -965,6 +965,31 @@ class SpefCheck(unittest.TestCase):
             self.assertIn("no net", orspef.check_spef(spef(""))[1])
 
 
+def run_files(work, operation, inputs, files):
+    """One run of the adapter on files that the test writes into work: the response, read as strict JSON (a token
+    such as Infinity is an error)."""
+    for name, content in files.items():
+        with open(os.path.join(work, name), "w") as f:
+            f.write(content)
+    request = {"contract": "simra.adapter/0", "experiment": None, "adapter": "openroad", "operation": operation,
+               "inputs": inputs, "root": work, "work_dir": work, "response_path": os.path.join(work, "response.json")}
+    with open(os.path.join(work, "request.json"), "w") as f:
+        json.dump(request, f)
+    code = openroad_adapter.main(["openroad_adapter.py", os.path.join(work, "request.json")])
+    if code != 0:
+        raise AssertionError("exit code {}".format(code))
+
+    def reject(token):
+        raise AssertionError("the response has the token {}, which is not JSON".format(token))
+
+    with open(request["response_path"]) as f:
+        return json.load(f, parse_constant=reject)
+
+
+SPEF_HEAD = '*SPEF "ieee 1481-1999"\n*DESIGN "two_nets"\n*T_UNIT 1 NS\n*C_UNIT 1 PF\n*R_UNIT 1 OHM\n*L_UNIT 1 HENRY\n\n'
+SPEF_NET = "*D_NET {name} {cap}\n*CONN\n*I u1:Y O\n*I u2:A I\n*CAP\n1 {name}:1 0.5\n*RES\n1 u1:Y {name}:1 {res}\n2 {name}:1 u2:A 7.5\n*END\n\n"
+
+
 class TimingAndSpefOperations(unittest.TestCase):
     def run_op(self, operation, inputs):
         with tempfile.TemporaryDirectory() as work:
@@ -1340,6 +1365,27 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertEqual(bad["report"][0], "spef check: invalid")
         self.assertIn("-lef_res", bad["diagnostics"][0]["message"])
         self.assertEqual(self.run_op("spef", {"spef": "none.spef"})["status"], "failed")
+
+    def test_a_net_without_a_capacitance_value_is_not_a_capacitance_of_zero(self):
+        """A *D_NET line whose total capacitance is not a number: the sum of the file is not measured, the net is
+        named, and the file is invalid. The resistance counts are still there."""
+        good = SPEF_NET.format(name="n1", cap="0.5", res="12.5")
+        with tempfile.TemporaryDirectory() as work:
+            response = run_files(work, "spef", {"spef": "bad.spef"}, {"bad.spef": SPEF_HEAD + good + SPEF_NET.format(name="n2", cap="?", res="3")})
+            m = response["measurements"]
+            self.assertEqual((m["cap_total_pf"]["value"], m["cap_total_pf"]["status"]), (None, "failed"))
+            self.assertIn("1 of 2 nets have no capacitance value in their *D_NET line (first: n2, line 19)", m["cap_total_pf"]["reason"])
+            self.assertEqual(m["cap_bad_nets"]["value"], 1)
+            self.assertEqual((response["status"], m["spef_check"]["status"]), ("failed", "failed"))
+            self.assertIn("n2, line 19", m["spef_check"]["reason"])
+            self.assertEqual((m["res_segments"]["value"], m["res_total_ohm"]["value"]), (4, 30.5))
+            # A *D_NET line that ends after the net name has no value either.
+            short = run_files(work, "spef", {"spef": "short.spef"}, {"short.spef": SPEF_HEAD + good.replace("*D_NET n1 0.5", "*D_NET n1")})
+            self.assertEqual((short["measurements"]["cap_total_pf"]["status"], short["measurements"]["cap_bad_nets"]["value"]), ("failed", 1))
+            # Control: the same file with a value in each *D_NET line. A capacitance of 0 is a value.
+            whole = run_files(work, "spef", {"spef": "good.spef"}, {"good.spef": SPEF_HEAD + good + SPEF_NET.format(name="n2", cap="0", res="3")})
+            m = whole["measurements"]
+            self.assertEqual((whole["status"], m["spef_check"]["value"], m["cap_total_pf"]["value"], m["cap_bad_nets"]["value"]), ("completed", 1, 0.5, 0))
 
     def test_spef_cut_inside_a_net(self):
         text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))
