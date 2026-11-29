@@ -250,3 +250,16 @@ test("the tool decisions takes the answer that it shows out of the inbox, and ke
 	const second = await s.emit("tool_result", bashResult);
 	assert.match(second.content.at(-1).text, new RegExp(`${d.id}: reversed by owner`));
 });
+
+test("a second answer at the same time of the clock is named too", async (t) => {
+	const s = session(t);
+	const d = recordDecision(s.root, longRun as Parameters<typeof recordDecision>[1]);
+	const at = new Date("2026-11-28T09:30:00.000Z");
+	answerDecision(s.root, d.id, { answer: "confirmed", by: "owner" }, at);
+	const first = await s.emit("tool_result", bashResult);
+	assert.match(first.content.at(-1).text, new RegExp(`${d.id}: confirmed by owner`));
+	await call(s, "decisions", { id: d.id });
+	answerDecision(s.root, d.id, { answer: "reversed", by: "owner" }, at);
+	const second = await s.emit("tool_result", bashResult);
+	assert.match(second.content.at(-1).text, new RegExp(`${d.id}: reversed by owner`));
+});

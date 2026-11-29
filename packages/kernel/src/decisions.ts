@@ -771,9 +771,13 @@ export function answerDecision(root: string, ref: string, input: AnswerInput, no
 	const path = decisionPath(root, id);
 	return withLock(path, (held) => {
 		const d = readRecord(root, id);
+		// The time identifies an answer (inbox note, ackAnswers). A second answer in the same millisecond, or with a
+		// clock that went back, gets the time of the answer before it plus 1 ms, so that it is a newer answer.
+		const before = Date.parse(lastAnswer(d)?.at ?? "");
+		const at = now.getTime() <= before ? new Date(before + 1) : now;
 		const answer: DecisionAnswer = {
 			answer: input.answer,
-			at: now.toISOString(),
+			at: at.toISOString(),
 			by: input.by.trim(),
 			via: input.via ?? "cli",
 			terminal: input.terminal === true,
