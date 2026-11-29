@@ -506,7 +506,8 @@ NO_NETWORK = re.compile(r"syntax error|is not a verilog module|no network has be
 VIOLATION_COUNT = re.compile(r"^\s*max (slew|fanout|cap(?:acitance)?) violation(?:s)? count\s+(\d+)", re.I)
 FOUND_VIOLATIONS = re.compile(r"Found (\d+) (slew|fanout|capacitance|long wire) violations")
 CHECK_HEADING = re.compile(r"^\s*max (slew|fanout|capacitance)\s*$")
-VIOLATOR_ROW = re.compile(r"\(VIOLATED\)\s*$")
+# The columns after the pin are limit, actual and (when printed) slack.
+VIOLATOR_ROW = re.compile(r"^\s*.+?\s+(?:" + NUMBER + r"\s+){2,3}\(VIOLATED\)\s*$")
 BUFFERS_INSERTED = re.compile(r"Inserted (\d+) buffers(?: in (\d+) nets)?")
 REPAIR_TABLE_HEAD = re.compile(r"^\s*Iteration\s*\|.*Nets repaired")
 KIND = {"cap": "capacitance", "capacitance": "capacitance", "slew": "slew", "fanout": "fanout"}
@@ -1015,10 +1016,13 @@ def design_violations(text):
         if heading is not None:
             if re.match(r"^-{5,}\s*$", line):
                 ruled = True
-            elif VIOLATOR_ROW.search(line):
+            elif VIOLATOR_ROW.match(line):
                 rows += 1
-            elif (ruled and not line.strip()) or line.startswith("[") or line.startswith("Startpoint:") or SUMMARY_LINE.match(line):
-                # The empty line after the rows is the end of a table.
+            elif ruled and not line.strip():
+                # OpenSTA can separate pin rows with blank lines. At EOF a final blank closes the table.
+                if number == len(lines) or (lines[number].strip() and not VIOLATOR_ROW.match(lines[number])):
+                    close()
+            elif line.startswith("[") or line.startswith("Startpoint:") or SUMMARY_LINE.match(line):
                 close()
     if heading is not None:
         # The log ends inside a table (or after its heading): the table was cut. Its rows are a lower limit.

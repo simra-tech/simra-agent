@@ -778,6 +778,32 @@ class TimingEvidence(unittest.TestCase):
                 "   4.000   clock k (rise edge)\n  -1.000   slack (VIOLATED)\n")
         self.assertAlmostEqual(self.check(None, text=text)[0]["window"], 4.0)
 
+    def test_spaced_capacitance_rows(self):
+        # Excerpt of report_check_types -max_slew -max_capacitance -max_fanout -violators.
+        table = """max slew
+
+Pin                                        Limit        Slew       Slack
+------------------------------------------------------------------------
+_116_/X                                 1.494935    3.202734   -1.707799 (VIOLATED)
+_052_/X                                 1.494935    2.832969   -1.338034 (VIOLATED)
+
+max capacitance
+
+Pin                                        Limit         Cap       Slack
+------------------------------------------------------------------------
+_116_/X                                 0.186778    0.405537   -0.218759 (VIOLATED)
+
+bus_w[14]                               0.353403    0.535444   -0.182041 (VIOLATED)
+
+_052_/X                                 0.186778    0.358230   -0.171452 (VIOLATED)
+
+"""
+        self.assertEqual(orlog.design_violations(table)["remaining"], {"slew": 2, "capacitance": 3})
+        following_slack = "   -0.250   slack (VIOLATED)\n"
+        self.assertEqual(orlog.design_violations(table + following_slack)["remaining"]["capacitance"], 3)
+        cut = orlog.design_violations(table.rstrip())
+        self.assertEqual((cut["remaining"]["capacitance"], cut["incomplete"][0]["rows"]), (3, 3))
+
     def test_a_table_that_is_cut_off_does_not_erase_a_count(self):
         table = "max fanout\n\nPin  Limit Fanout  Slack\n-----------------\nu1/X  8  12  -4 (VIOLATED)\n\n"
         self.assertEqual(orlog.design_violations(table)["remaining"], {"fanout": 1})
