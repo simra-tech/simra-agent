@@ -573,6 +573,9 @@ In pi, the extension replaces the first paragraph of pi's system prompt. pi's pa
 assistant. The extension's paragraph (`SIMRA_PREAMBLE` in `packages/pi-extension/index.ts`) describes a chip
 design assistant that reports only simulated numbers. The extension keeps pi's list of tools and the rules of the
 tools. It adds one rule for PDFs (see [PDF reader](#pdf-reader)). It removes pi's section about the pi documentation.
+pi's rule for file operations names `rg`. The extension names `rg` only when it is on `PATH`; in an environment
+without it (the environment image has no `rg`) the rule names `grep`, so a session does not lose a call on a
+command that is not there.
 
 A system prompt that you give to pi (`--system-prompt` or `.pi/SYSTEM.md`) stays as it is.
 
