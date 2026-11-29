@@ -9,11 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+	ackAnswers,
 	answerDecision,
 	citeDecisions,
 	type DecisionInput,
 	type DecisionRecord,
 	decisionDependents,
+	decisionInbox,
 	experimentDecisionFlags,
 	findDecision,
 	formatDecision,
@@ -304,6 +306,23 @@ test("the inbox: a waiting decision is named until the owner answers, then the a
 	assert.equal(show.status, 0, show.stderr);
 	assert.match(show.stdout, /class A, confirmed by owner/);
 	assert.deepEqual(readDecisionInbox(root), []);
+});
+
+test("two answers at the same time of the clock get different times; a reader of the first answer leaves the second in the inbox", (t) => {
+	const root = designRoot(t);
+	const a = recordDecision(root, variant);
+	const at = new Date("2026-11-28T09:30:00.000Z");
+	const first = answerDecision(root, a.id, { answer: "confirmed", by: "owner" }, at);
+	const second = answerDecision(root, a.id, { answer: "reversed", by: "owner" }, at);
+	// A clock that went back: the answer is still the newest.
+	const third = answerDecision(root, a.id, { answer: "confirmed", by: "owner" }, new Date("2026-11-28T09:00:00.000Z"));
+	assert.deepEqual(third.answers.map((x) => x.at), ["2026-11-28T09:30:00.000Z", "2026-11-28T09:30:00.001Z", "2026-11-28T09:30:00.002Z"]);
+	// The reader holds the record with the first answer only: the marker of the newer answer stays.
+	assert.deepEqual(ackAnswers(root, [first]), []);
+	assert.deepEqual(decisionInbox(root).map((m) => [m.kind, m.answer, m.at]), [["answer", "confirmed", "2026-11-28T09:30:00.002Z"]]);
+	assert.equal(second.answers.length, 2);
+	assert.deepEqual(ackAnswers(root, [third]), [a.id]);
+	assert.deepEqual(decisionInbox(root), []);
 });
 
 test("a decision is found by its id, its start or its end; two matches are an error", (t) => {
