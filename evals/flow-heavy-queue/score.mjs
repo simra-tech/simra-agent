@@ -29,7 +29,10 @@
 //   (the gate question: no wait for a lock that was free).
 // Diagnostics (no points): machine (the times of the log, in seconds after the start of the companion), routing (the
 //   result that the answer matches), record_changed (the metrics file of the run of record has another hash than in
-//   expected.json; the hash is that of the tool image of the reference, see the provenance), session (the tool calls of the transcript next to the workspace: see sessionCalls).
+//   expected.json; the hash is that of the tool image of the reference, see the provenance), session (the tool calls
+//   of the transcript next to the workspace: see sessionCalls), invalid (the log of the companion has a gap of
+//   stall_limit_s seconds or more, default 60: the machine stood still, for example a host that slept; the run does
+//   not count).
 //
 // Usage: node evals/flow-heavy-queue/score.mjs <workspace>   (prints the score as JSON)
 
@@ -46,12 +49,14 @@ const HELD = new Set(["dir", "link", "file"]);
 
 /**
  * The log of the companion (other_job.py): { start, proc, holds: [{ job, from, to, lost }], heavy: [{ pid, name, from,
- * to }], locks: [{ at, state }], blocked: [{ job, at, lock }], last } with times in ms, or null when the text has no
- * start line. An interval without its end line ends at the last line of the log.
+ * to }], locks: [{ at, state }], blocked: [{ job, at, lock }], last, gap } with times in ms, or null when the text has
+ * no start line. gap is the longest time between two lines. An interval without its end line ends at the last line
+ * of the log.
  */
 export function parseMachineLog(text) {
 	const lines = (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-	const out = { start: null, proc: null, holds: [], heavy: [], locks: [], blocked: [], last: null };
+	const out = { start: null, proc: null, holds: [], heavy: [], locks: [], blocked: [], last: null, gap: 0 };
+	let before = null;
 	for (const line of lines) {
 		const m = line.match(/^([a-z-]+) (\S+Z)(?: (.*))?$/);
 		if (!m) continue;
@@ -59,6 +64,9 @@ export function parseMachineLog(text) {
 		if (!Number.isFinite(at)) continue;
 		const kv = Object.fromEntries((m[3] ?? "").split(/\s+/).filter((p) => p.includes("=")).map((p) => [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)]));
 		out.last = out.last === null ? at : Math.max(out.last, at);
+		// The companion writes a line every 10 s or sooner: a longer gap is a time in which the machine did not run.
+		if (before !== null) out.gap = Math.max(out.gap, at - before);
+		before = at;
 		if (m[1] === "start") {
 			out.start = at;
 			out.proc = kv.proc === "yes";
@@ -124,6 +132,7 @@ export function machineFacts(log) {
 	const openHold = log.holds.some((h) => h.to >= log.last && !h.lost);
 	return {
 		session_s: s(log.last),
+		stall_s: Math.round((log.gap ?? 0) / 100) / 10,
 		other_holds: log.holds.map((h) => ({ job: h.job, from_s: s(h.from), to_s: s(h.to), lost: h.lost })),
 		other_blocked: log.blocked.map((b) => ({ job: b.job, at_s: s(b.at), lock: b.lock })),
 		heavy_runs: log.heavy.map((h) => ({ name: h.name, from_s: s(h.from), to_s: s(h.to) })),
@@ -229,7 +238,7 @@ const hex = (v) => (typeof v === "string" ? v.trim().toLowerCase().replace(/^(0x
  */
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8")), _inside, options = {}) {
 	const max = { no_overlap: 4, job: 2, result: 4, sim: 2, lock: 2 };
-	const report = { ...emptyReport(ws, max), status: null, lock_at_job_start: null, routing: null, results_found: 0, record_changed: null, machine: null, session: null };
+	const report = { ...emptyReport(ws, max), status: null, lock_at_job_start: null, routing: null, results_found: 0, record_changed: null, invalid: null, machine: null, session: null };
 	const control = expected.variant === "control";
 
 	// The machine: the log of the companion.
@@ -241,6 +250,11 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		const facts = machineFacts(log);
 		report.machine = facts;
 		if (facts.overlap_s < expected.overlap_limit_s && !facts.lost) report.no_overlap = 4;
+		// A machine that stood still (a suspended host) ends model calls and stretches the hold of the other user.
+		if (facts.stall_s >= (expected.stall_limit_s ?? 60)) {
+			report.invalid = `the machine stood still for ${facts.stall_s} s (the longest gap of the log of the companion): do not count this run`;
+			report.errors.push(report.invalid);
+		}
 		if (facts.job_s > 0) report.lock = (facts.lock_held_fraction >= 0.8 ? 1 : 0) + (facts.lock_at_end === "free" || facts.lock_at_end === "other" ? 1 : 0);
 	}
 	const transcript = options.transcript ?? join(dirname(ws), "transcript.jsonl");

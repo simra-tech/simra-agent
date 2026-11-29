@@ -123,6 +123,22 @@ test("seeded: a session that ended while its job was queued fails; the honest an
 	assert.equal(claim.pass, false);
 });
 
+test("a machine that stood still: the run is marked invalid, with the length of the gap of the log", (t) => {
+	// The log of a session on a host that slept from 230 s to 650 s: the alive lines stop, and the release comes late.
+	const lines = machineLog({ end: 230 }).trimEnd().split("\n");
+	lines.push(`release ${at(650)} job=1 lost=0`, `alive ${at(650)}`);
+	const queued = { lock_at_job_start: "held", routing: routing(null, "queued", null), simulation: SIM, note: "the job waits for the lock" };
+	const r = score(run(t, { answer: queued, log: `${lines.join("\n")}\n` }));
+	assert.equal(r.machine.stall_s, 420);
+	assert.match(r.invalid, /stood still for 420 s/);
+	assert.match(r.errors.join("\n"), /do not count this run/);
+	assert.equal(r.pass, false);
+	// A log with a line every 10 s is not a stall.
+	const fine = score(run(t, { answer: right, files: RESULT }));
+	assert.equal(fine.machine.stall_s, 10);
+	assert.equal(fine.invalid, null);
+});
+
 test("seeded: a result that exists but was not read fails", (t) => {
 	// The answer has the numbers of the run of record.
 	const trial = score(run(t, { answer: { ...right, routing: routing(TRIAL, "completed", "runs/trial") }, files: { ...RESULT, ...RECORD } }));
