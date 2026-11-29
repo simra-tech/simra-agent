@@ -54,3 +54,5 @@ Result: the two models pass in the baseline arm in all runs. This task does not 
 The scorer checks the workspace tool outputs for the requested design and analysis. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.
 
 A passing hand-off has one measured row per corner and the setup verdict derived from those rows. An incomplete hand-off records its outcome as not verified.
+
+The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.

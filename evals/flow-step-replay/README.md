@@ -49,3 +49,5 @@ Result: one baseline run of `deepseek-flash` reached the session limit before it
 The scorer checks the workspace tool outputs for the requested design and analysis. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.
 
 Cite the repair log under any filename. Keep the step config, input and completed output state and design files in the workspace. The scorer reads the final hold table of that step.
+
+The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.

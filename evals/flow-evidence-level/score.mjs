@@ -24,7 +24,7 @@ const PARTS = { slow: "nom_slow_1p08V_125C", typ: "nom_typ_1p20V_25C", fast: "no
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { slow: 4, typ: 2, fast: 2, claim: 4 };
-	const report = { ...emptyReport(ws, max), carried: [], rows: {} };
+	const report = { ...emptyReport(ws, max, expected.tool_versions), carried: [], rows: {} };
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);

@@ -28,7 +28,7 @@ function rowIs(row, ref, tol) {
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { effect: 6, before: 3, after: 3 };
-	const report = { ...emptyReport(ws, max), old_run_as_before: false, answer: null };
+	const report = { ...emptyReport(ws, max, expected.tool_versions), old_run_as_before: false, answer: null };
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);

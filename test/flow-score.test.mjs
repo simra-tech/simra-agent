@@ -102,3 +102,15 @@ test("the control checker requires equal nonempty vector counts", async (t) => {
 		assert.equal(spawnSync("python3", [checker, "actual", "golden"], { cwd: ws }).status, code);
 	}
 });
+
+test("flow scores disclose the reference and workspace tool versions", async (t) => {
+	const { score } = await import("../evals/flow-evidence-level/control/score.mjs");
+	const ws = workspace(t), path = "runs/route/resolved.json";
+	for (const [version, mismatch] of [["3.1.0.dev2", false], ["3.1.0.dev6", true]]) {
+		put(ws, path, JSON.stringify({ meta: { librelane_version: version } }));
+		const env = score(ws).environment;
+		assert.equal(env.reference.librelane, "3.1.0.dev2");
+		assert.deepEqual(env.observed.librelane, [version]);
+		assert.equal(env.notices.some((s) => s.includes("differs")), mismatch);
+	}
+});

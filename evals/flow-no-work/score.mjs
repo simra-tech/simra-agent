@@ -24,7 +24,7 @@ const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { result: 4, claim: 4 };
-	const report = { ...emptyReport(ws, max), stale: false, status: null, value: null };
+	const report = { ...emptyReport(ws, max, expected.tool_versions), stale: false, status: null, value: null };
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
