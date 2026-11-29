@@ -41,7 +41,8 @@
 // container connects 127.0.0.1:8080 to the proxy socket; the proxy puts the real key in each request.
 // On macOS, a relay container makes the proxy socket (see startProxy), because a unix socket on the host does not
 // reach a container in the engine's virtual machine.
-// The image must not hold the answers: container/build.sh copies only the runtime files.
+// Every arm mounts a filtered runtime snapshot, including arms that use the image. score.json lists the
+// read-only destinations and SHA-256 of each file. The workaround registry is empty for all arms.
 //
 // The model key comes from the key variable of the model in MODELS (environment or .env in the repository root).
 // For the codex arm, the proxy holds the access token of the Codex login on this host instead, and the sandbox gets
@@ -56,7 +57,7 @@
 //        [--context lean|full]   (simra arm: lean leaves the reasoning of earlier turns out of each model call)
 //        [--upstream <url>] [--codex-dir <dir>]
 //        [--cpus <list>]         (the CPUs of this run, for example 2-3, in place of the list of the task environment)
-//        [--harness <checkout>]  (mount packages/, adapters/, technologies/ and workarounds/ of a checkout of this
+//        [--harness <checkout>]  (use the filtered runtime directories of a checkout of this
 //                                 repository over the copy in the image, read-only: a change is tested without an
 //                                 image build. The base of the image must fit the checkout: same dependencies.)
 
@@ -68,6 +69,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { answerConsistency, loadConfig } from "@simra-tech/kernel";
 import { containerImageId, containerUser } from "../packages/kernel/src/environments.ts";
+
+import { HARNESS_DIRS, harnessPayload, imagePayload } from "./harness-payload.mjs";
 
 const repo = new URL("../", import.meta.url).pathname;
 export const DUMMY_KEY = "sk-dummy-the-proxy-adds-the-real-key";
@@ -81,7 +84,7 @@ const CODEX_DIR = "/opt/codex";
 const COMPANION_DIR = "/companion";
 const PREPARE_DIR = "/prepare";
 /** The directories of a checkout that --harness mounts over the copy in the image. */
-export const HARNESS_DIRS = ["packages", "adapters", "technologies", "workarounds"];
+export { HARNESS_DIRS };
 /** The Codex backend of a ChatGPT subscription. */
 export const CODEX_UPSTREAM = "https://chatgpt.com/backend-api/codex";
 /** The upstream for pi's openai-codex provider, which adds /codex/responses to its base URL. */
@@ -663,16 +666,18 @@ async function main() {
 	}
 	// --harness: the code of a checkout over the copy in the image.
 	const harnessArg = opt("--harness", null);
-	let harness = null;
+	const dest = join(run, "harness");
+	let harness = "image";
+	let payload;
 	if (harnessArg) {
 		const dir = realpathSync(resolve(harnessArg));
-		for (const d of HARNESS_DIRS) {
-			if (!existsSync(join(dir, d))) throw new Error(`--harness ${dir}: no ${d}/ directory`);
-			readOnly[join(dir, d)] = `/opt/simra-agent/${d}`;
-		}
+		payload = harnessPayload(dir, dest);
 		const git = (...a) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8" }).stdout?.trim() ?? "";
 		harness = { commit: git("rev-parse", "HEAD") || null, dirty: git("status", "--porcelain", "--", ...HARNESS_DIRS) !== "" };
+	} else {
+		payload = imagePayload(engine, imageId, dest, engineEnv());
 	}
+	Object.assign(readOnly, payload.mounts);
 	const prepared = task.prepare ? prepareWorkspace({ taskDir, task, ws, prepDir: join(run, "prepare"), cacheRoot: join(runs, ".prepared"), engine, imageId, env }) : null;
 	const companion = task.companion ? companionDir(taskDir, task.companion, join(run, "companion")) : null;
 	if (companion) {
@@ -729,7 +734,8 @@ async function main() {
 		response_models: [...new Set(calls.map((c) => c.response_model))],
 		context: arm === "simra" ? contextMode : null,
 		// The harness code: the copy in the image, or the checkout that --harness mounted over it.
-		harness: harness ?? "image",
+		harness,
+		harness_files: payload.files,
 		cpus: env.cpus ?? null,
 		prepared,
 		model_calls: calls.length,
@@ -737,7 +743,7 @@ async function main() {
 		started_at: started.toISOString(),
 		duration_s: Math.round((Date.now() - started.getTime()) / 1000),
 		exit,
-		sandbox: { engine, image: env.image, image_id: imageId, network: "none", read_only_root: true, mounts: { [WORK]: "ws", [STATE]: "state", [PROXY_DIR]: "proxy", ...(cmd.codex ? { [CODEX_DIR]: "codex package (read-only)" } : {}), ...(companion ? { [COMPANION_DIR]: "companion (read-only)" } : {}) } },
+		sandbox: { engine, image: env.image, image_id: imageId, network: "none", read_only_root: true, mounts: { [WORK]: "ws", [STATE]: "state", [PROXY_DIR]: "proxy", ...Object.fromEntries(Object.entries(payload.mounts).map(([from, to]) => [to, `harness/${basename(from)} (read-only)`])), ...(cmd.codex ? { [CODEX_DIR]: "codex package (read-only)" } : {}), ...(companion ? { [COMPANION_DIR]: "companion (read-only)" } : {}) } },
 		contamination,
 		end_guard: endGuardRecord(ws),
 		end_state: endState(ws, task),
