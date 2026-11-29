@@ -23,6 +23,15 @@ import { dirname, join, relative, resolve } from "node:path";
 import { adoptReference, attackerProtocol, claimVector, formatClaim, formatRuling, recordRepair, ruleVector } from "./vectorclaim.ts";
 import { clausesFromIds, clauseTable, formatVectors, loadClauses, readVectors } from "./vectors.ts";
 
+export const VECTOR_USAGE = [
+	"simra vectors <block dir> [--clauses <file or ids>] [--json]",
+	"simra vector adopt <block dir> --by <name> [--note <why>]",
+	"simra vector claim <claim.json> [--by <name>] [--environment <env>]",
+	"simra vector rule <block dir> <id> proven|not-proven|unclear --by <name> [--note <text>] [--statement <text>]",
+	"simra vector repaired <block dir> --experiment <id>",
+	"simra vector protocol [<block dir>]",
+].join(" | ");
+
 export interface VectorCommand {
 	root: string;
 	/** The words of the command line without the options: the command, then its arguments. */
@@ -99,5 +108,5 @@ export async function vectorsCommand(c: VectorCommand): Promise<number> {
 		else console.log([...outcome.recorded.map((v) => `${v}: passes on the repaired reference (experiment ${c.options.experiment})`), ...outcome.skipped.map((s) => `${s.id}: not recorded. ${s.reason}`), ...(outcome.recorded.length + outcome.skipped.length ? [] : ["The block has no proven vector."])].join("\n"));
 		return outcome.skipped.length ? 1 : 0;
 	}
-	throw new Error("usage: simra vectors <block dir> [--clauses <file or ids>] [--json] | simra vector adopt <block dir> --by <name> [--note <why>] | simra vector claim <claim.json> [--by <name>] [--environment <env>] | simra vector rule <block dir> <id> proven|not-proven|unclear --by <name> [--note <text>] [--statement <text>] | simra vector repaired <block dir> --experiment <id> | simra vector protocol [<block dir>]");
+	throw new Error("usage: " + VECTOR_USAGE);
 }
