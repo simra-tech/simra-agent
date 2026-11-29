@@ -24,6 +24,8 @@ const COMMANDS = `Simra commands:
   simra digest [--since <time>]     Show the decisions, the failed or changed pass rules and the checks that did not run
   simra record [<path>...]          Show the checks of each file of record
   simra check                       Check the design against requirements.json
+  simra vectors <block dir>         List the vectors of record of a block and the clauses without a vector
+  simra vector adopt|claim|...      Adopt a reference model, or record a claim against it and its outcome
   simra assumptions [<id>]          List the assumptions of requirements.json and the rows that depend on them
   simra query                       Search the measurements of the experiments or the rows of the checks
   simra probe --pdk <name>          Probe each device class of a technology pack in ngspice and Xyce
