@@ -167,6 +167,52 @@ class Reader(Design):
         self.assertEqual(len(found), 1)
         self.assertIn("the corner name says 1.08 V", found[0])
 
+    def test_record_has_the_files_behind_the_results(self):
+        # The slack comes from the timing step 55, which loaded the SPEF file of step 45. The corner name check read
+        # the library that the slow corner loaded.
+        run = make_run(self.design, "r1", mid_corners=CORNERS)
+        self.add_rcx(run, "acc_lef_res.spef")
+        self.add_post(run)
+        record = self.call("read", {"run": "runs/r1"})["input_files"]
+        files = {f["path"]: f for f in record["files"]}
+        self.assertEqual(len(files), len(record["files"]))  # each file once
+        self.assertTrue(record["complete"])
+        for path, role in (("runs/r1/45-openroad-rcx/nom/a.nom.spef", "parasitics"), ("runs/r1/45-openroad-rcx/max/a.max.spef", "parasitics"),
+                           ("runs/r1/55-openroad-stapostpnr/or_metrics_out.json", "metrics"),
+                           ("runs/r1/55-openroad-stapostpnr/{}/sta.log".format(SLOW), "log")):
+            self.assertEqual(files[path]["role"], role, path)
+            self.assertEqual(files[path]["sha256"], reader.sha256(os.path.join(self.design, path)))
+        self.assertEqual([os.path.basename(f["path"]) for f in record["files"] if f["role"] == "library"], ["slow.lib"])
+        # Negative control: a run without an extraction has no SPEF file in its record. Its slack comes from the
+        # steps 12 (no metric file: the two states) and 38, its clock buffer count from step 35.
+        make_run(self.design, "r2")
+        record = self.call("read", {"run": "runs/r2"})["input_files"]
+        self.assertEqual([f["path"] for f in record["files"] if f["role"] == "parasitics"], [])
+        for name in ("12-openroad-staprepnr/state_in.json", "12-openroad-staprepnr/state_out.json",
+                     "35-openroad-cts/or_metrics_out.json", "38-openroad-stamidpnr-2/or_metrics_out.json"):
+            self.assertIn(("runs/r2/" + name, "metrics"), [(f["path"], f["role"]) for f in record["files"]])
+        self.assertTrue(record["complete"])
+
+    def test_a_named_input_that_is_not_there_makes_the_record_incomplete(self):
+        # The run names a second source file and a launcher that are not there, and the slow corner loaded a library
+        # that is not there.
+        sources = [os.path.join(self.design, "src", name) for name in ("a.v", "absent.v")]
+        make_run(self.design, "r1", settings={"VERILOG_FILES": sources}, slow_lib="absent.lib")
+        response = self.call("read", {"run": "runs/r1", "launcher": ["flow.sh"]})
+        self.assertFalse(response["input_files"]["complete"])
+        self.assertIn("src/a.v", [f["path"] for f in response["input_files"]["files"]])
+        found = self.warnings(response)
+        for name, words in (("absent.v", "its hash is not in the record"), ("flow.sh", "its hash is not in the record"),
+                            ("absent.lib", "the check of the corner name against the header of the library did not run")):
+            self.assertEqual(len([w for w in found if name in w and "is not there" in w and words in w]), 1, name)
+        # Negative control: with all named files there, the record is complete and no warning names a missing file.
+        make_run(self.design, "r2")
+        write(os.path.join(self.design, "flow.sh"), "librelane config.json\n")
+        response = self.call("read", {"run": "runs/r2", "launcher": ["flow.sh"]})
+        self.assertTrue(response["input_files"]["complete"])
+        self.assertEqual([w for w in self.warnings(response) if "is not there" in w], [])
+        self.assertIn("launcher", [f.get("role") for f in response["input_files"]["files"]])
+
     def test_repair_pattern_and_unfinished_step(self):
         run = make_run(self.design, "r1", mid_corners=CORNERS, repair_log="hold_one_sweep.log")
         os.remove(os.path.join(run, "38-openroad-stamidpnr-2", "state_out.json"))
@@ -402,6 +448,22 @@ class Reader(Design):
         self.assertEqual(self.warnings(response), [])
         self.assertEqual(self.warnings(self.call("read", {"run": "runs/d5", "against": "auto"})), [])
 
+    def test_compare_record_has_the_files_of_the_steps_that_decide(self):
+        # The clock tree step reads the changed setting and gives another netlist and another buffer count.
+        make_run(self.design, "base", mid_corners=CORNERS)
+        make_run(self.design, "d5", settings={"CTS_X": 60}, buffers=21, mid_corners=CORNERS)
+        record = self.call("compare", {"run": "runs/d5", "against": "runs/base"})["input_files"]
+        paths = [f["path"] for f in record["files"]]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertTrue(record["complete"])
+        for tag in ("base", "d5"):
+            for name in ("resolved.json", "35-openroad-cts/config.json", "35-openroad-cts/or_metrics_out.json", "35-openroad-cts/a.nl.v"):
+                self.assertIn("runs/{}/{}".format(tag, name), paths)
+        # Negative control: two runs with the same settings and the same results: the record has the two configurations.
+        make_run(self.design, "same", mid_corners=CORNERS)
+        record = self.call("compare", {"run": "runs/same", "against": "runs/base"})["input_files"]
+        self.assertEqual([f["path"] for f in record["files"]], ["runs/same/resolved.json", "runs/base/resolved.json"])
+
     def test_compare_other_input(self):
         make_run(self.design, "base", mid_corners=CORNERS)
         make_run(self.design, "d4", settings={"CTS_X": 50}, netlist="module a; wire w; endmodule\n", mid_corners=CORNERS)
@@ -631,6 +693,22 @@ class Replay(Design):
         response = self.call("replay", {"run": "runs/r1", "step": 35, "set": {"CTS_X": 17}})
         self.assertEqual(response["measurements"]["views_changed"]["value"], 0)
         self.assertEqual(response["measurements"]["metrics_changed"]["value"], 0)
+
+    def test_replay_record_has_the_views_of_its_input_state(self):
+        # The input state names a netlist that is there and a database that is not there.
+        netlist = os.path.join(self.run_dir, "06-yosys-synthesis", "a.nl.v")
+        write(os.path.join(self.design, "state.json"), {"metrics": {}, "nl": netlist, "odb": os.path.join(self.run_dir, "35-openroad-cts", "a.odb"),
+                                                        "spef": {"nom_*": None}})
+        response = self.call("replay", {"run": "runs/r1", "step": 38, "state_in": "state.json"})
+        record = response["input_files"]
+        self.assertEqual([(f["path"], f["sha256"]) for f in record["files"] if f.get("role") == "view"],
+                         [("runs/r1/06-yosys-synthesis/a.nl.v", reader.sha256(netlist))])
+        self.assertFalse(record["complete"])
+        self.assertEqual(len([w for w in self.warnings(response) if "35-openroad-cts/a.odb" in w and "is not there" in w]), 1)
+        # Negative control: the input state of the step names no view.
+        response = self.call("replay", {"run": "runs/r1", "step": 38})
+        self.assertTrue(response["input_files"]["complete"])
+        self.assertEqual([f for f in response["input_files"]["files"] if f.get("role") == "view"], [])
 
     def test_replay_with_extracted_wires_needs_an_extraction_with_resistance(self):
         # Step 55 is the timing step with extracted wires; its input state names the SPEF file of the replay.

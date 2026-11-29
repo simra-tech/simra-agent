@@ -61,6 +61,23 @@ four operations:
 `read` also records the hashes of the design inputs that the run names (the RTL and the SDC files, as they are now)
 and of the launcher files that the request gives (input `launcher`).
 
+The record (`input_files`) of each operation has the files behind its results, each once:
+
+- `read`: `resolved.json`, the last state, the design inputs, the launcher files; for each step that gave a slack,
+  a count or the routing usage, its metric file (`or_metrics_out.json`, or the two state files when the step wrote
+  none; role `metrics`) and its corner logs; the routing log and each repair log with a finding (role `log`); each
+  SPEF file that the resistance check read (role `parasitics`); each library that a corner loaded (role `library`).
+- `compare`: the two `resolved.json`, and the `config.json`, the metric files and the netlists of the first common
+  step that reads a changed setting and of each step with a different result, in both runs.
+- `replay`: the `config.json` of the step, the input state, and each view that the input state names (role `view`).
+
+The record does not list every file of every step: a run has some hundred of them. A file that the run names and
+that is not there (a source file, a launcher file, a library that a corner loaded, a SPEF file that a timing step
+loaded, a view of the input state) sets `complete` to `false`, and a warning names it. A library that is not there
+also means that the check of the corner name against the library header did not run: the warning says so. A run
+that is read outside the tool container, without the PDK at the path of the run, gives this warning; read it in
+the container for a complete record.
+
 The inputs and measurements are in [adapter.json](adapter.json).
 
 `read` also checks each SPEF file that a step of the run wrote (the extraction step). It gives the measurements

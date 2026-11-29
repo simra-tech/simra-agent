@@ -10,7 +10,13 @@ Operation "read". Inputs:
   launcher  optional; a list of files that started the run (a flow script, a job list): their hashes go into the record
   max_spef_mb  optional; the largest SPEF file that the read checks, in MB (default 200)
 The record (input_files) has the hashes of resolved.json, of the last state, of the design inputs that the run names
-(VERILOG_FILES and the SDC files, as they are now) and of the launcher files.
+(VERILOG_FILES and the SDC files, as they are now) and of the launcher files. It also has the files behind each
+result: for each step that gave a slack, a count or the routing usage, its metric file (or_metrics_out.json, or the
+two state files when the step wrote none; role "metrics") and its corner logs; the routing log and each repair log
+with a finding; each SPEF file that the resistance check read (role "parasitics"); each library that a corner
+loaded (role "library"). It does not list every file of every step. A named file that is not there (a design
+input, a launcher file, a library, a SPEF file that a timing step loaded) sets "complete" to false, and a warning
+names it; for a library the warning says that the check of the corner name did not run.
 It reads the files of the run and runs no tool. Measurements: for each corner the worst setup and hold slack
 (setup_ws_ns@<corner>, hold_ws_ns@<corner>), each from the last step that computed it, with the evidence level of
 that step in "level" (no_wires, placement_estimate, global_route, extracted) and the step in "source"; steps,
@@ -37,6 +43,9 @@ and no step differs; failed: the runs differ before that step, so the comparison
 setting; missing: no step of the two runs reads a changed setting, or no step that reads one ended in both runs,
 so the comparison shows no effect and no absence of an effect).
 
+The record (input_files) has the two resolved.json and, for the first common step that reads a changed setting and
+for each step with a different result, the config.json, the metric files and the netlists of both runs.
+
 Operation "replay". Inputs:
   run       a run directory
   step      a step of the run: its number (37), its directory name, or its id when the id is used once
@@ -58,6 +67,8 @@ and out-<n> (the report names the state file).
 The metrics of a replay of the timing step with extracted wires have a value only when the SPEF files that the
 replay loaded passed the resistance check, as for "read": without that each metric is "failed" or "missing".
 A replay with "set" that changes no metric and no netlist gives a warning: the setting has no effect at this step.
+The record (input_files) has the config.json of the step, the input state and each view that the input state names
+(role "view"). A view that is not there sets "complete" to false, and a warning names it.
 A variable in "set" that the step does not read fails the request before the run, with the steps that read it.
 
 Operation "preflight". Inputs: tools (optional; a list of tool names, default all known), pdk_root and pdk (optional;
@@ -153,28 +164,46 @@ def run_dir(request, key="run"):
     return path, None
 
 
+class Inventory:
+    """The input files of a response: each file once with its hash, and the files that are named and not there."""
+
+    def __init__(self, root):
+        self.root, self.files, self.absent, self._seen = root, [], [], set()
+
+    def add(self, path, role):
+        """True when the file is there (its hash is in the record), else False (the record is not complete)."""
+        key = os.path.realpath(path)
+        if key in self._seen:
+            return os.path.isfile(key)
+        self._seen.add(key)
+        if os.path.isfile(key):
+            self.files.append(file_entry(path, self.root, role))
+            return True
+        self.absent.append(path)
+        return False
+
+    def record(self):
+        return {"complete": not self.absent, "files": self.files}
+
+
 def inputs_of(run, steps, root, launchers=None):
-    files = []
-    for name in ("resolved.json",):
-        if os.path.isfile(os.path.join(run, name)):
-            files.append(file_entry(os.path.join(run, name), root, "config"))
-    if steps:
-        last = [s for s in steps if s["done"]]
-        if last:
-            files.append(file_entry(os.path.join(last[-1]["dir"], "state_out.json"), root, "state"))
-    seen = set()
-    for role, path in run_reader.design_inputs(run):
-        if path not in seen:
-            seen.add(path)
-            files.append(file_entry(path, root, role))
-    complete = True
+    """The inventory of a read, with the files of the run itself, and the warnings about named files that are
+    not there: the configuration, the last state, the design inputs that the run names, the launcher files."""
+    inventory, diagnostics = Inventory(root), []
+    if os.path.isfile(os.path.join(run, "resolved.json")):
+        inventory.add(os.path.join(run, "resolved.json"), "config")
+    last = [s for s in steps if s["done"]]
+    if last:
+        inventory.add(os.path.join(last[-1]["dir"], "state_out.json"), "state")
+    for role, name, path in run_reader.design_input_names(run):
+        if not inventory.add(path or name, role):
+            diagnostics.append(warning(
+                ("the run names the design input {} ({}), and the file is not there: its hash is not in the record, and "
+                 "the check for an input that is newer than the run did not run for it.").format(name, role), display(run, root)))
     for name in launchers or []:
-        path = name if os.path.isabs(name) else os.path.join(root, name)
-        if os.path.isfile(path):
-            files.append(file_entry(path, root, "launcher"))
-        else:
-            complete = False
-    return {"complete": complete, "files": files}
+        if not inventory.add(name if os.path.isabs(name) else os.path.join(root, name), "launcher"):
+            diagnostics.append(warning("the launcher file {} is not there: its hash is not in the record.".format(name), name))
+    return inventory, diagnostics
 
 
 def compare_diagnostic(result, run, against, root, asked=True):
@@ -215,11 +244,14 @@ def read(request):
             measurements[name] = measured(round(row["value"], 6), "ns", source, level=row["level"])
     last = done[-1] if done else None
     state = ((run_reader.load(os.path.join(last["dir"], "state_out.json")) or {}).get("metrics") or {}) if last else {}
+    count_steps = []  # the steps that gave a count
     for name, key, unit in (("instances", "design__instance__count", ""), ("utilization", "design__instance__utilization", ""),
                             ("clock_buffers", "design__instance__count__class:clock_buffer", ""),
                             ("timing_repair_buffers", "design__instance__count__class:timing_repair_buffer", "")):
         source = next((s["name"] for s in reversed(done) if key in s["fresh"]), None)
         measurements[name] = measured(state[key], unit, source) if key in state and source else missing(unit, "not in the metrics of the run")
+        if key in state and source:
+            count_steps.append(source)
     route = run_reader.routing(steps)
     if route:
         measurements["route_usage_pct"] = measured(route["usage_pct"], "%", route["step"] + " (all routing resources of the die)")
@@ -241,9 +273,20 @@ def read(request):
         diagnostics.append(warning(finding["message"], "{}/{}/sta.log".format(finding["step"], finding["corner"])))
     for text in run_reader.carried(rows):
         diagnostics.append(warning(text, display(run, root)))
-    for text in run_reader.label_findings(run_reader.libraries(steps), run):
+    loaded = run_reader.libraries(steps)
+    for text in run_reader.label_findings(loaded, run):
         diagnostics.append(warning(text, display(run, root)))
-    for finding in run_reader.repair_findings(steps):
+    library_files = run_reader.library_files(loaded, run)
+    unread = [e for e in library_files if e["fault"]]
+    if unread:
+        diagnostics.append(warning(
+            ("the check of the corner name against the header of the library did not run for {} of the {} libraries "
+             "that the corners loaded: {}. Their hashes are not in the record. Read the run at a place where these "
+             "files are (for example in the tool container).").format(
+                 len(unread), len(library_files),
+                 "; ".join("{} ({}: {})".format(e["name"], e["corner"], e["fault"]) for e in unread)), display(run, root)))
+    repairs = run_reader.repair_findings(steps)
+    for finding in repairs:
         diagnostics.append(warning(finding["message"], "{}:{}".format(finding["step"], finding["line"])))
     if extracted:
         measurements["spef_files"] = measured(len(extracted), "", display(run, root))
@@ -285,7 +328,25 @@ def read(request):
             level += " (SPEF invalid: no result)" if row["extraction"]["status"] == "invalid" else " (SPEF not checked: no result)"
         report.append("{}  {}  {}  {}  {}".format(
             row["corner"], row["check"], "-" if row["value"] is None else "{:+.4f}".format(row["value"]), level, row["step"] or "-"))
-    return {"contract": CONTRACT, "status": "completed", "tool": tool(), "input_files": inputs_of(run, steps, root, (request.get("inputs") or {}).get("launcher")),
+    # The record: the files of the run itself, then the files behind each measurement and each finding.
+    inventory, absent = inputs_of(run, steps, root, (request.get("inputs") or {}).get("launcher"))
+    diagnostics += absent
+    by_name = {s["name"]: s for s in steps}
+    used = [r["step"] for r in rows if r["step"]] + count_steps + ([route["step"]] if route else [])
+    for name in sorted(set(used), key=lambda n: by_name[n]["index"]):
+        for role, path in run_reader.evidence(by_name[name]):
+            inventory.add(path, role)
+    for name in sorted({route["step"]} if route else set()) + sorted({f["step"] for f in repairs}):
+        if by_name[name]["log"]:
+            inventory.add(by_name[name]["log"], "log")
+    for entry in extracted:
+        inventory.add(entry["path"], "parasitics")
+    for row in rows:
+        for path in (row.get("extraction") or {}).get("paths", []) + (row.get("extraction") or {}).get("absent", []):
+            inventory.add(path, "parasitics")  # a file that is not there has its warning from the extraction check
+    for entry in library_files:
+        inventory.add(entry["path"] or entry["name"], "library")
+    return {"contract": CONTRACT, "status": "completed", "tool": tool(), "input_files": inventory.record(),
             "outputs": [], "measurements": measurements, "diagnostics": diagnostics, "report": report}
 
 
@@ -323,8 +384,11 @@ def compare(request):
             report.append("{}  {}: {} -> {}".format(difference["step"], key, old, new))
         if difference["views"]:
             report.append("{}  different netlist views: {}".format(difference["step"], ", ".join(difference["views"])))
-    files = [file_entry(os.path.join(d, "resolved.json"), root, "config") for d in (run, against)]
-    return {"contract": CONTRACT, "status": "completed", "tool": tool(), "input_files": {"complete": True, "files": files},
+    # The record: the two configurations, then the files of the steps that decide the verdict.
+    inventory = Inventory(root)
+    for role, path in [("config", os.path.join(d, "resolved.json")) for d in (run, against)] + result["evidence"]:
+        inventory.add(path, role)
+    return {"contract": CONTRACT, "status": "completed", "tool": tool(), "input_files": inventory.record(),
             "outputs": [], "measurements": measurements, "diagnostics": [compare_diagnostic(result, run, against, root)],
             "report": report}
 
@@ -468,7 +532,17 @@ def replay(request):
         for name in sorted(names):
             if name.endswith((".log", ".json", ".rpt", ".v", ".sdc")):
                 outputs.append(file_entry(os.path.join(base, name), root))
-    files = {"complete": True, "files": [file_entry(config_path, root, "config"), file_entry(state_path, root, "state")]}
+    # The record: the configuration and the input state of the step, and the views that the input state names (the
+    # step reads them).
+    inventory = Inventory(root)
+    inventory.add(config_path, "config")
+    inventory.add(state_path, "state")
+    for key, name in run_reader.state_views(run_reader.load(state_path)):
+        if not inventory.add(run_reader.local_path(name, run) or name, "view"):
+            diagnostics.append(warning(
+                "the input state names the view {} at {}, and the file is not there: its hash is not in the record.".format(key, name),
+                display(state_path, root)))
+    files = inventory.record()
     if new_metrics is None:
         tail = [l for l in text.splitlines() if l.strip()][-4:]
         diagnostics.insert(0, {"severity": "error", "source": display(log_path, root), "message":

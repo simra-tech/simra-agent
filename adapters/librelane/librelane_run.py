@@ -75,6 +75,19 @@ def local_path(path, run):
     return None
 
 
+def state_views(state):
+    """The files that a state names: [(key, path)]. A view is a path, or an object of paths (one for each corner);
+    "metrics" is no view."""
+    out = []
+    for key, value in sorted((state or {}).items()) if isinstance(state, dict) else []:
+        if key == "metrics":
+            continue
+        for name, path in sorted(value.items()) if isinstance(value, dict) else [(None, value)]:
+            if isinstance(path, str) and path:
+                out.append((key if name is None else "{} ({})".format(key, name), path))
+    return out
+
+
 def is_run(path):
     return os.path.isfile(os.path.join(path, "resolved.json")) and any(
         re.match(r"\d+-", n) for n in os.listdir(path))
@@ -147,6 +160,19 @@ def _fresh(directory):
             if key in after:
                 fresh[key] = after[key]
     return fresh
+
+
+def evidence(step):
+    """The files that give the metrics of a step: [(role, path)]. With or_metrics_out.json, this file. Without it,
+    the two states (the metrics of the step are their difference); they have the role "metrics" too. The corner
+    logs come with both: they have the metric lines, and they name the library and the SPEF file of the corner."""
+    own = os.path.join(step["dir"], "or_metrics_out.json")
+    if isinstance(load(own), dict):
+        files = [("metrics", own)]
+    else:
+        files = [("metrics", os.path.join(step["dir"], name)) for name in ("state_in.json", "state_out.json")
+                 if os.path.isfile(os.path.join(step["dir"], name))]
+    return files + [("log", path) for path in corner_logs(step["dir"]).values()]
 
 
 def corners_not_run(steps):
@@ -284,13 +310,36 @@ def label_findings(loaded, run):
                 continue
             try:
                 header = orlog.liberty_conditions(real)
-            except OSError:
-                continue
+            except (OSError, EOFError, ValueError):
+                continue  # library_files gives the message
             wrong = orlog.label_mismatch(corner, header)
             if wrong:
                 out.append(("corner {} loaded {}, and the header of this file (library {}) gives {}. The numbers of "
                             "this corner are numbers at the conditions of the file, not of the corner name.").format(
                                 corner, path, header.get("library"), " and ".join(wrong)))
+    return out
+
+
+def library_files(loaded, run):
+    """The Liberty files that the corners loaded, each once: [{corner, name, path, fault}]. path is the file on
+    this machine, or None. fault is set when the check of the corner name against the header of the file did not
+    run: the file is not there, or it cannot be read."""
+    out, seen = [], set()
+    for corner, paths in sorted(loaded.items()):
+        for name in paths:
+            if name in seen:
+                continue
+            seen.add(name)
+            real = local_path(name, run)
+            fault = None
+            if real is None:
+                fault = "the file is not there"
+            else:
+                try:
+                    orlog.liberty_conditions(real)
+                except (OSError, EOFError, ValueError) as e:
+                    fault = "the file cannot be read: {}: {}".format(type(e).__name__, e)
+            out.append({"corner": corner, "name": name, "path": real, "fault": fault})
     return out
 
 
@@ -384,7 +433,7 @@ def spef_loads(step):
 
 def extraction(step, corners, run, findings, max_zero_fraction=None, max_bytes=None):
     """The extraction behind the numbers of a timing step with the level "extracted", for each corner:
-    {corner: {status, file, message, listed}}.
+    {corner: {status, file, message, listed, paths, absent}}.
 
     status is "valid" (each SPEF file that the step loaded for the corner passed the resistance check), "invalid"
     (one of them has no wire resistance) or "not run" (the check of one of them did not run, or no file is known).
@@ -392,6 +441,8 @@ def extraction(step, corners, run, findings, max_zero_fraction=None, max_bytes=N
     the corner names. When the log names none, they are the SPEF files that the earlier steps of the run wrote.
     findings is the list of spef_findings of the run; listed is true when the message is the message of an entry
     of this list.
+    paths are the files of the check on this machine; absent are the files that the log names and that
+    are not there.
     """
     by_path = {os.path.realpath(f["path"]): f for f in findings}
     loads = spef_loads(step)
@@ -401,7 +452,7 @@ def extraction(step, corners, run, findings, max_zero_fraction=None, max_bytes=N
         for recorded in loads.get(corner, []):
             local = local_path(recorded, run)
             if local is None:
-                checks.append({"file": recorded, "status": "not run", "listed": False, "message": (
+                checks.append({"file": recorded, "path": None, "status": "not run", "listed": False, "message": (
                     "the SPEF file {} that step {} loaded for the corner {} is not there: its resistance check did "
                     "not run.").format(recorded, step["name"], corner)})
                 continue
@@ -418,7 +469,9 @@ def extraction(step, corners, run, findings, max_zero_fraction=None, max_bytes=N
         worst = next((c for c in checks if c["status"] == "invalid"), None) or next(
             (c for c in checks if c["status"] != "valid"), None)
         out[corner] = {"status": worst["status"] if worst else "valid", "file": (worst or checks[0])["file"],
-                       "message": worst["message"] if worst else None, "listed": (worst or {}).get("listed", True)}
+                       "message": worst["message"] if worst else None, "listed": (worst or {}).get("listed", True),
+                       "paths": [c["path"] for c in checks if c.get("path")],
+                       "absent": [c["file"] for c in checks if c["file"] and not c.get("path")]}
     return out
 
 
@@ -485,9 +538,9 @@ def start_time(steps):
     return min(times) if times else None
 
 
-def design_inputs(run):
-    """The design inputs that the run names (VERILOG_FILES and the SDC files), as files on this machine:
-    [(role, path)]. An input that is not there is left out."""
+def design_input_names(run):
+    """The design inputs that the run names (VERILOG_FILES and the SDC files): [(role, name, path)]. path is the
+    file on this machine, or None when it is not there."""
     resolved = load(os.path.join(run, "resolved.json")) or {}
     design_dir = resolved.get("DESIGN_DIR") or design_dir_of(run)
     names = [("source", n) for n in (resolved.get("VERILOG_FILES") or [])]
@@ -496,7 +549,17 @@ def design_inputs(run):
     for role, name in names:
         if not isinstance(name, str):
             continue
-        path = local_path(name if os.path.isabs(name) else os.path.join(design_dir, name), run)
+        entry = (role, name, local_path(name if os.path.isabs(name) else os.path.join(design_dir, name), run))
+        if entry not in out:
+            out.append(entry)
+    return out
+
+
+def design_inputs(run):
+    """The design inputs that the run names (VERILOG_FILES and the SDC files), as files on this machine:
+    [(role, path)]. An input that is not there is left out (see design_input_names)."""
+    out = []
+    for role, _, path in design_input_names(run):
         if path is not None and (role, path) not in out:
             out.append((role, path))
     return out
@@ -514,7 +577,8 @@ def changed_sources(run, steps):
 
 # ------------------------------------------------------------------ comparison of two runs
 
-def _signature(step):
+def _views(step):
+    """The netlist views that a step wrote into its directory: {key: path}."""
     state = load(os.path.join(step["dir"], "state_out.json")) or {}
     files = {}
     for key in NETLIST_KEYS:
@@ -522,9 +586,19 @@ def _signature(step):
         if isinstance(path, str):
             local = os.path.join(step["dir"], os.path.basename(path))
             if os.path.dirname(path).endswith(step["name"]) and os.path.isfile(local):
-                files[key] = sha256(local)
+                files[key] = local
+    return files
+
+
+def _signature(step):
+    files = {key: sha256(path) for key, path in _views(step).items()}
     metrics = {k: v for k, v in step["fresh"].items() if not VOLATILE.search(k)}
     return files, metrics
+
+
+def _step_evidence(step):
+    return ([("config", os.path.join(step["dir"], "config.json"))] + evidence(step)
+            + [("netlist", path) for path in _views(step).values()])
 
 
 def settings_diff(a, b):
@@ -535,7 +609,9 @@ def settings_diff(a, b):
 
 def compare(run, against):
     """Compare two runs: {settings, first_reader, first_difference, differences, common_steps, unmatched_steps,
-    unread, verdict, message}.
+    unread, verdict, message, evidence}. evidence is [(role, path)]: the configuration, the metric files and the
+    netlists of the first common step that reads a changed setting and of each step with a different result, in
+    both runs.
 
     The common steps are the steps with the same number and id that ended in both runs. verdict: "same_settings";
     "other_input" (the first difference is before the first step that reads a changed setting: something else
@@ -551,6 +627,7 @@ def compare(run, against):
     readers = sorted([s for s in b if reads(s)] + [s for s in a if reads(s)], key=lambda s: s["index"])
     first_reader = readers[0] if readers else None
     differences = []
+    files = []  # the files of the steps that decide the verdict
     common = 0
     common_reader = None
     for step in b:
@@ -560,11 +637,13 @@ def compare(run, against):
         common += 1
         if common_reader is None and (reads(step) or reads(other)):
             common_reader = step
+            files += _step_evidence(step) + _step_evidence(other)
         files_b, metrics_b = _signature(step)
         files_a, metrics_a = _signature(other)
         keys = [k for k in sorted(set(metrics_a) | set(metrics_b)) if metrics_a.get(k) != metrics_b.get(k)]
         views = [k for k in sorted(set(files_a) | set(files_b)) if files_a.get(k) != files_b.get(k)]
         if keys or views:
+            files += _step_evidence(step) + _step_evidence(other)
             differences.append({"step": step["name"], "index": step["index"], "views": views,
                                 "metrics": {k: (metrics_a.get(k), metrics_b.get(k)) for k in keys}})
     first = differences[0] if differences else None
@@ -601,7 +680,7 @@ def compare(run, against):
     return {"settings": settings, "first_reader": first_reader["name"] if first_reader else None,
             "first_difference": first["step"] if first else None, "differences": differences, "common_steps": common,
             "unmatched_steps": len(a) + len(b) - 2 * common, "unread": bool(settings) and first_reader is None,
-            "verdict": verdict, "message": message}
+            "verdict": verdict, "message": message, "evidence": files}
 
 
 def sibling_runs(run):
