@@ -609,6 +609,16 @@ for `rshunt`, `cshunt` and a `gmin` above 1e-12:
 - in the response of each `simulate` run;
 - from the operation `lint` (input `files`), which runs no simulation.
 
+The operation `lint` reads each named file and the files that it includes from the design root. It looks for an
+include as ngspice does: in the directory of the including file, then in the design root. It does not read a file
+outside the design root, for example a PDK library.
+
+1. `input_files` lists the files that `lint` read, with their hashes.
+2. When a named file or an include is not found, the status is `failed`, `input_files.complete` is `false`, and an
+   error names the file and the line of the include. A `lint` that did not read each file cannot say that the
+   netlists have no warning. Before, such a run was `completed`.
+3. A library that ngspice finds through the `sourcepath` of `.spiceinit` is not a missing include.
+
 In pi, the extension adds these warnings to the result of a `read`, `write`, `edit` or `bash` call that names a
 netlist. It adds each warning one time per session.
 

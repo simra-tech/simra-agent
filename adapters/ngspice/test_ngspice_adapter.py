@@ -196,9 +196,18 @@ class ClosureTest(unittest.TestCase):
 class LintTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
+        # No .spiceinit of the machine: HOME and SPICE_USERINIT_DIR are an empty directory.
+        self.saved = {k: os.environ.get(k) for k in ("HOME", "SPICE_USERINIT_DIR")}
+        os.environ["HOME"] = self.root
+        os.environ.pop("SPICE_USERINIT_DIR", None)
 
     def tearDown(self):
         shutil.rmtree(self.root)
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def write(self, name, text):
         os.makedirs(os.path.dirname(os.path.join(self.root, name)) or self.root, exist_ok=True)
@@ -226,10 +235,53 @@ class LintTest(unittest.TestCase):
     def test_lint_follows_design_includes(self):
         self.write("tb.spice", '* tb\n.include "sub/opts.inc"\n.lib /pdk/models.lib tt\n')
         self.write("sub/opts.inc", "* opts\n.option rshunt=1meg\n")
-        r = self.lint(["tb.spice", "nope.spice"])
+        r = self.lint(["tb.spice"])
         self.assertEqual(r["status"], "completed")
         self.assertEqual([(x["severity"], x["source"]) for x in r["diagnostics"]],
-                         [("warning", os.path.join("sub", "opts.inc") + ":2"), ("error", "adapter")])
+                         [("warning", os.path.join("sub", "opts.inc") + ":2")])
+        # The files that lint read, with their hashes. A library outside the design root is not read.
+        self.assertTrue(r["input_files"]["complete"])
+        self.assertEqual([(f["path"], f["role"]) for f in r["input_files"]["files"]],
+                         [("tb.spice", "deck"), (os.path.join("sub", "opts.inc"), "include")])
+        self.assertEqual(r["input_files"]["files"][0]["sha256"], adapter.sha256(os.path.join(self.root, "tb.spice")))
+
+    def test_lint_fails_when_a_file_is_not_found(self):
+        # A named file that is not there: lint cannot say that the netlists have no warning.
+        self.write("tb.spice", '* tb\n.option rshunt=5e5\n')
+        r = self.lint(["tb.spice", "nope.spice"])
+        self.assertEqual(r["status"], "failed")
+        self.assertFalse(r["input_files"]["complete"])
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], ["tb.spice"])
+        self.assertEqual([(x["severity"], x["source"]) for x in r["diagnostics"]], [("warning", "tb.spice:2"), ("error", "adapter")])
+        self.assertIn("file not found: nope.spice", r["diagnostics"][1]["message"])
+
+    def test_lint_fails_when_an_include_is_not_found(self):
+        self.write("top.spice", '* top\n.include "absent.inc"\n.include "sub/there.inc"\n')
+        self.write("sub/there.inc", "* there\n")
+        r = self.lint(["top.spice"])
+        self.assertEqual(r["status"], "failed")
+        self.assertFalse(r["input_files"]["complete"])
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], ["top.spice", os.path.join("sub", "there.inc")])
+        errors = [x for x in r["diagnostics"] if x["severity"] == "error"]
+        self.assertEqual([x["source"] for x in errors], ["top.spice:2"])
+        self.assertIn("absent.inc", errors[0]["message"])
+
+    def test_lint_finds_an_include_as_ngspice_does(self):
+        # The controls: a name relative to the design root (ngspice reads it through NGSPICE_INPUT_DIR), and a library
+        # in a directory that .spiceinit adds to sourcepath (a PDK file: found, not read).
+        self.write("tb/tb.spice", '* tb\n.include "lib/opts.inc"\n.lib models.lib tt\n')
+        self.write("lib/opts.inc", "* opts\n.option cshunt=1f\n")
+        pdk = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, pdk)
+        with open(os.path.join(pdk, "models.lib"), "w") as f:
+            f.write("* models\n.option rshunt=1\n")
+        with open(os.path.join(pdk, ".spiceinit"), "w") as f:
+            f.write("setcs sourcepath = ( $sourcepath {} )\n".format(pdk))
+        os.environ["SPICE_USERINIT_DIR"] = pdk
+        r = self.lint([os.path.join("tb", "tb.spice")])
+        self.assertEqual((r["status"], r["input_files"]["complete"]), ("completed", True))
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], [os.path.join("tb", "tb.spice"), os.path.join("lib", "opts.inc")])
+        self.assertEqual([x["source"] for x in r["diagnostics"]], [os.path.join("lib", "opts.inc") + ":2"])
 
     def test_lint_needs_files(self):
         self.assertEqual(self.lint("tb.spice")["status"], "failed")

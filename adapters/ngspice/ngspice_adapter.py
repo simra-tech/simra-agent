@@ -55,6 +55,10 @@ has the same data with the region of each device.
 Operation "lint". Inputs:
   files         list of netlist paths, relative to the design root. The adapter reads each file and the files
                 that it includes from the design root, and gives the same option warnings. It runs no simulation.
+                input_files lists the files that it read, with their hashes. An include is looked for in the
+                directory of the including file and in the design root; a file outside the design root (a PDK
+                library) is not read. When a named file or an include is not found (also not in the sourcepath of
+                .spiceinit), the status is "failed", input_files.complete is false and an error names the file.
 
 Operation "probe_devices" (device_probe.py). One small DC deck per device class of the technology pack (section
 device_probe); a row per class: simulates, parses, fails or not run, with the reason.
@@ -141,8 +145,16 @@ def lint_lines(lines, source):
     return diagnostics
 
 
-def design_netlists(path, root, seen=None):
-    """The netlist path and, recursively, the files that it includes from the design root (not the PDK)."""
+def inside(path, root):
+    return not os.path.relpath(os.path.realpath(path), os.path.realpath(root)).startswith("..")
+
+
+def design_netlists(path, root, seen=None, missing=None, search=()):
+    """The netlist path and, recursively, the files that it includes from the design root (not the PDK).
+
+    An include is looked for as ngspice does: in the directory of the including file, then in the design root. A file
+    outside the design root is not read. missing, when given, gets (name, file, line) for each include that is in none
+    of these places and in none of the search directories (the sourcepath of .spiceinit)."""
     seen = set() if seen is None else seen
     real = os.path.realpath(path)
     if real in seen or not os.path.isfile(real):
@@ -150,15 +162,20 @@ def design_netlists(path, root, seen=None):
     seen.add(real)
     files = [real]
     with open(real, errors="replace") as f:
-        for line in f:
+        for number, line in enumerate(f, 1):
             m = INCLUDE_LINE.match(line)
             words = split_args(m.group(2)) if m else []
             if not words or (m.group(1).lower() == "lib" and len(words) < 2):
                 continue
             name = os.path.expandvars(words[0])
-            target = name if os.path.isabs(name) else os.path.join(os.path.dirname(real), name)
-            if not os.path.relpath(os.path.realpath(target), os.path.realpath(root)).startswith(".."):
-                files.extend(design_netlists(target, root, seen))
+            places = [name] if os.path.isabs(name) else [os.path.join(os.path.dirname(real), name), os.path.join(root, name)]
+            target = next((p for p in places if os.path.isfile(p)), None)
+            if target is not None:
+                if inside(target, root):
+                    files.extend(design_netlists(target, root, seen, missing, search))
+            elif missing is not None and (inside(places[0], root) or not os.path.isabs(name)) \
+                    and not any(os.path.isfile(os.path.join(d, name)) for d in search):
+                missing.append((words[0], real, number))
     return files
 
 
@@ -747,19 +764,36 @@ def operating_point(request):
 
 
 def lint(request):
+    """Option warnings of the named netlists and of the files that they include from the design root.
+
+    The status is "failed" when a named file or an include of the design is not found: lint did not read each file,
+    so it cannot say that the netlists have no warning. input_files lists the files that it read."""
     root = request["root"]
     files = (request.get("inputs") or {}).get("files")
     if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
         return failure(None, "input 'files' is required (list of netlist paths, relative to the design root)")
-    diagnostics = []
+    spiceinit = find_spiceinit(request.get("work_dir"))
+    search = sourcepath(spiceinit) if spiceinit else ()
+    diagnostics, entries, seen, missing, not_found = [], [], set(), [], False
     for name in files:
         path = os.path.join(root, name)
         if not os.path.isfile(path):
             diagnostics.append({"severity": "error", "message": "file not found: " + name, "source": "adapter"})
+            not_found = True
             continue
-        diagnostics.extend(lint_netlist(path, root))
-    return {"contract": CONTRACT, "status": "completed", "tool": None, "input_files": None, "outputs": [],
-            "measurements": {}, "diagnostics": diagnostics}
+        for f in design_netlists(path, root, seen, missing, search):
+            entries.append({"path": display_path(f, root), "sha256": sha256(f), "bytes": os.path.getsize(f),
+                            "role": "deck" if f == os.path.realpath(path) else "include"})
+            with open(f, errors="replace") as handle:
+                diagnostics.extend(lint_lines(handle.read().splitlines(), display_path(f, root)))
+    for name, source, number in missing:
+        diagnostics.append({"severity": "error", "source": "{}:{}".format(display_path(source, root), number), "message": (
+            "include not found: {}. lint looked in the directory of the file, in the design root and in the sourcepath "
+            "of .spiceinit, and did not read it").format(name)})
+    complete = not (not_found or missing)
+    return {"contract": CONTRACT, "status": "completed" if complete else "failed", "tool": None,
+            "input_files": {"files": entries, "complete": complete}, "outputs": [], "measurements": {},
+            "diagnostics": diagnostics}
 
 
 def failure(tool, message):
