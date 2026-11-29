@@ -1652,7 +1652,9 @@ The pi extension has three checks on a shell command of the agent:
   result gets the note `Simra timing check: not run`. For a log that the command appended to, only the new part
   counts. Such a step is not passed. `SIMRA_FLOW_CHECK=off` stops it too.
 - Command check: after a command with exit code 0, the result gets the logs with error lines and the empty result
-  files that the command wrote. It is off by default. `SIMRA_COMMAND_CHECK=on` starts it. A line that only states a
+  files that the command wrote. It is off by default. `SIMRA_COMMAND_CHECK=on` starts it. For a log that the command
+  appended to, only the new part counts: an error line of an earlier command is not a finding of this command. A log
+  that the command wrote again is read from the start, also when it has the same lines as before. A line that only states a
   count of zero (`0 errors, 2 warnings`, `Error: 0`) is not an error line. A line that states an error is one, also
   when it has a count of zero (`ERROR: cannot open extracted.spef (0 errors before extraction)`).
 

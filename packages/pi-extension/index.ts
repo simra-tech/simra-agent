@@ -77,6 +77,8 @@ import {
 	commandFindings,
 	formatCommandFindings,
 	timingLogSizes,
+	logMarks,
+	type LogMark,
 	timingStepFinding,
 	formatTimingStepFinding,
 	queryAdapter,
@@ -625,13 +627,14 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// A command that ended with exit code 0: the logs with error lines and the empty result files that it wrote. A finding
-	// is shown at most two times. Off by default: set SIMRA_COMMAND_CHECK=on.
+	// is shown at most two times. Off by default: set SIMRA_COMMAND_CHECK=on. With the state of the logs from before the
+	// command (marks), an error line that an earlier command wrote into a log is not a finding of this command.
 	const commandShown = new Map<string, number>();
-	function commandNote(event: ToolResultEvent, cwd: string, sinceMs: number | null): string | null {
+	function commandNote(event: ToolResultEvent, cwd: string, sinceMs: number | null, marks?: Map<string, LogMark>): string | null {
 		if (event.toolName !== "bash" || event.isError || sinceMs === null) return null;
 		let findings: ReturnType<typeof commandFindings>;
 		try {
-			findings = commandFindings(cwd, sinceMs);
+			findings = commandFindings(cwd, sinceMs, marks);
 		} catch {
 			return null;
 		}
@@ -739,14 +742,16 @@ export default function (pi: ExtensionAPI) {
 		chipDesignPrompt(event.systemPromptOptions);
 	});
 
-	// The sizes of the logs before a command: the timing step check reads only what the command appended.
-	const callSizes = new Map<string, Map<string, number>>();
+	// The state of the logs before a command: the timing step check and the command check read only what the command
+	// appended. The command check reads every log, the timing step check not the logs of the step directories of a flow.
+	const callSizes = new Map<string, Map<string, LogMark>>();
 	pi.on("tool_call", (event, ctx) => {
 		if (event.toolName !== "bash") return;
 		callStarts.set(event.toolCallId, Date.now() - 5);
-		if (process.env.SIMRA_FLOW_CHECK === "off" || !ctx?.cwd) return;
+		const commandCheck = process.env.SIMRA_COMMAND_CHECK === "on";
+		if ((process.env.SIMRA_FLOW_CHECK === "off" && !commandCheck) || !ctx?.cwd) return;
 		try {
-			callSizes.set(event.toolCallId, timingLogSizes(ctx.cwd));
+			callSizes.set(event.toolCallId, commandCheck ? logMarks(ctx.cwd) : timingLogSizes(ctx.cwd));
 		} catch {
 			// without the sizes the check reads the whole log
 		}
@@ -803,7 +808,7 @@ export default function (pi: ExtensionAPI) {
 		// The flow check is on by default (SIMRA_FLOW_CHECK=off turns it off). The command check is off by default
 		// (SIMRA_COMMAND_CHECK=on turns it on): in the pilots it did not change a result and it added tokens.
 		const flowNotes = [
-			process.env.SIMRA_COMMAND_CHECK === "on" ? commandNote(event, ctx.cwd, since) : null,
+			process.env.SIMRA_COMMAND_CHECK === "on" ? commandNote(event, ctx.cwd, since, sizes) : null,
 			process.env.SIMRA_FLOW_CHECK === "off" ? null : await flowNote(event, ctx.cwd, since),
 			process.env.SIMRA_FLOW_CHECK === "off" ? null : timingNote(event, ctx.cwd, since, sizes),
 		];

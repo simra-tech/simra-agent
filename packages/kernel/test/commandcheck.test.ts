@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commandFindings, errorLines, formatCommandFindings } from "../src/commandcheck.ts";
+import { commandFindings, errorLines, formatCommandFindings, logMarks } from "../src/commandcheck.ts";
 
 function workspace(files: Record<string, string>): string {
 	const dir = mkdtempSync(join(tmpdir(), "simra-commandcheck-"));
@@ -79,6 +79,40 @@ test("command check: a new log whose error line has a count of zero is a finding
 		const found = commandFindings(dir, 0);
 		assert.deepEqual(found, [{ kind: "error_lines", path: "extract.log", count: 1, lines: ["1: ERROR: cannot open extracted.spef (0 errors before extraction)"] }]);
 		assert.match(formatCommandFindings(found) ?? "", /extract\.log has 1 error line: 1: ERROR: cannot open extracted\.spef/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("command check: an error line that an earlier command wrote into a log is not a finding of the command that appends to it", () => {
+	const dir = workspace({ "extract.log": "run 1\nERROR: missing layer map\n", "runs/r1/3-step/step.log": "ERROR: old step\n" });
+	const log = join(dir, "extract.log");
+	try {
+		// The second command appends its lines without an error: no finding for it.
+		let before = logMarks(dir);
+		appendFileSync(log, "run 2\nExtraction completed successfully\n");
+		appendFileSync(join(dir, "runs/r1/3-step/step.log"), "step done\n");
+		assert.deepEqual(commandFindings(dir, 0, before), []);
+		rmSync(join(dir, "runs"), { recursive: true });
+		// Negative control: an error line that the command appends is a finding, with its line number in the file.
+		before = logMarks(dir);
+		appendFileSync(log, "run 3\nERROR: cannot open extracted.spef\n");
+		assert.deepEqual(commandFindings(dir, 0, before), [{ kind: "error_lines", path: "extract.log", count: 1, lines: ["6: ERROR: cannot open extracted.spef"] }]);
+		// Negative control: a command that fails in the same way writes the same log again. The error is its error.
+		before = logMarks(dir);
+		writeFileSync(log, readFileSync(log));
+		assert.deepEqual(commandFindings(dir, 0, before).map((f) => f.lines), [["2: ERROR: missing layer map", "6: ERROR: cannot open extracted.spef"]]);
+		// Negative control: a new file in the place of the log is read from the start, also when it starts with the old bytes.
+		before = logMarks(dir);
+		writeFileSync(join(dir, "extract.new"), `${readFileSync(log, "utf8")}the tool wrote a new file\n`);
+		renameSync(join(dir, "extract.new"), log);
+		assert.equal(commandFindings(dir, 0, before)[0].count, 2);
+		// Negative control: a log that the command wrote again with other bytes is read from the start, also a longer one.
+		before = logMarks(dir);
+		writeFileSync(log, `ERROR: missing layer map\n${"second run of the tool\n".repeat(20)}`);
+		assert.deepEqual(commandFindings(dir, 0, before).map((f) => f.lines), [["1: ERROR: missing layer map"]]);
+		// Negative control: without the state from before the command, each changed log is read from the start.
+		assert.deepEqual(commandFindings(dir, 0).map((f) => [f.path, f.count]), [["extract.log", 1]]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
