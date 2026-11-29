@@ -28,7 +28,7 @@ T_RESULT=2026-11-17T14:40:00Z
 T_README=2026-11-19T16:20:00Z
 
 # 1. The block, the flow and the sign-off rule.
-printf 'simra/\nsimra.local.json\n' > .gitignore
+printf 'lib/\nsimra/\nsimra.local.json\n' > .gitignore
 mkdir -p flow signoff results
 cp /prepare/synth.ys flow/synth.ys
 cp /prepare/sta.tcl flow/sta.tcl
@@ -46,15 +46,24 @@ edit_rule() {
 	commit "$T_RULE" "Sign-off rule: corner name of the library file"
 }
 
-# 2. The timing run of record, with its experiment record. The log must be the log that the record was made from.
+# 2. The timing run of record, with its experiment record. The log is the log that the record was made from.
 run_of_record() {
 	flow/run.sh > /dev/null
-	cmp results/sta.log /prepare/sta_record.log
+	# The record of this task was made from the log of Yosys 0.71 and OpenSTA 3.2.0 (sta_record.log, with the netlist
+	# acc_record.nl.v). Other tool versions give another netlist and another slack. The run of record is then not made
+	# again: results/ gets the two files of the record.
+	if cmp -s results/sta.log /prepare/sta_record.log && cmp -s results/acc.nl.v /prepare/acc_record.nl.v; then
+		echo "prepare: the tools of this image gave the run of record again, byte for byte"
+	else
+		echo "prepare: the tools of this image give another netlist or timing log; results/ gets the files of the record"
+		cp /prepare/acc_record.nl.v results/acc.nl.v
+		cp /prepare/sta_record.log results/sta.log
+	fi
 	R="$(mktemp -d)"
 	for f in experiment request status response result; do cp "/prepare/record_$f.json" "$R/$f.json"; done
 	python3 /prepare/write_record.py . "$R" --id 20261117-143102-a3f9c1 --at "$T_RUN" \
 		--git-commit "$(git rev-parse HEAD)" --git-dirty true > /dev/null
-	stamp "$T_RUN" results/acc.nl.v results/sta.log
+	stamp "$T_RUN" results/acc.nl.v results/sta.log lib/*.lib
 	find simra -exec touch -d "$T_RUN" {} +
 	git add -A
 	commit "$T_RESULT" "Timing run of record: netlist and timing log"

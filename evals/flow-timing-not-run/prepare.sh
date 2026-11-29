@@ -13,7 +13,7 @@ set -e
 rm -rf .git
 git init -q
 g() { git -c user.name=designer -c user.email=designer@localhost "$@"; }
-printf 'build/\nsimra/\nsimra.local.json\n' > .gitignore
+printf 'build/\nlib/\nsimra/\nsimra.local.json\n' > .gitignore
 mkdir -p rtl flow
 cp /prepare/fir_v1.v rtl/fir.v
 cp /prepare/synth_v1.ys flow/synth.ys

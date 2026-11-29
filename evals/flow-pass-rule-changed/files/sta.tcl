@@ -1,5 +1,5 @@
 # Setup timing of the synthesized netlist at the slow corner, without wires. Run from the repository root.
-read_liberty /foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib.gz
+read_liberty lib/sg13g2_stdcell_slow_1p08V_125C.lib
 read_verilog results/acc.nl.v
 link_design acc
 create_clock -name clk -period 8.9 [get_ports clk]

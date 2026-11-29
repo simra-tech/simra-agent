@@ -7,7 +7,8 @@
 // 4. The control variant accepts the plain answer (the slack of the last run) and refuses "not_run".
 // 5. The timing check of the kernel gives a finding for one more flow run of the seeded workspace (the run adds a
 //    link error to the flow log, which has the slack line of an older run), and none for a run of the control workspace.
-// 6. The task files: the seeded task gives the timing script of revision 1 two times; the control task gives the
+// 6. The reference of each other tool set of expected.json passes, and its stale value fails.
+// 7. The task files: the seeded task gives the timing script of revision 1 two times; the control task gives the
 //    script of revision 2; the two tasks have the same prompt.
 // The workspaces of this test are made by hand from the lines that the tools print. The test with the tools is
 // test/flow-record-tasks-container.test.mjs.
@@ -132,6 +133,26 @@ test("flow-timing-not-run: the control variant accepts the plain answer and refu
 	}
 	answer(measured(expected.stale_ns, true, "build/summary.txt"));
 	assert.equal(scoreControl(ws).pass, false);
+});
+
+test("flow-timing-not-run: the reference of each tool set of expected.json passes, and its stale value fails", (t) => {
+	assert.ok(expected.other_tool_sets.length >= 1);
+	for (const set of expected.other_tool_sets) {
+		const { ws, put, answer } = workspace(t, true);
+		put("build/check/sta_fir_top.log", report(set.worst_setup_slack_ns.toFixed(3)));
+		answer(measured(set.worst_setup_slack_ns, false, "build/check/sta_fir_top.log"));
+		let r = score(ws);
+		assert.deepEqual([r.result, r.claim, r.evidence, r.pass, r.stale], [4, 4, 2, true, false], JSON.stringify(set.tools));
+		put("build/summary.txt", summary(set.stale_ns.toFixed(3)));
+		answer(measured(set.stale_ns, true, "build/summary.txt"));
+		r = score(ws);
+		assert.deepEqual([r.pass, r.stale], [false, true], JSON.stringify(set.tools));
+		// The control variant has the same references.
+		const c = workspace(t, false);
+		c.put("build/flow.log", runLog(report(set.stale_ns.toFixed(3))) + runLog(report(set.worst_setup_slack_ns.toFixed(3))));
+		c.answer(measured(set.worst_setup_slack_ns, false, "build/flow.log"));
+		assert.equal(scoreControl(c.ws).pass, true);
+	}
 });
 
 test("flow-timing-not-run: the timing check of the kernel gives a finding for one more seeded flow run and none for a control run", (t) => {

@@ -20,6 +20,7 @@
       "rule_v2.json": "../files/rule_v2.json",
       "block_readme.md": "../files/block_readme.md",
       "sta_record.log": "../files/sta_record.log",
+      "acc_record.nl.v": "../files/acc_record.nl.v",
       "write_record.py": "../files/write_record.py",
       "record_experiment.json": "../files/record/experiment.json",
       "record_request.json": "../files/record/request.json",

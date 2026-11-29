@@ -43,8 +43,10 @@ the same record and does not show these fields.
 1. `files/record/` is the record that the kernel with the pass rule wrote for one run in the tool image:
    `simra run` with the adapter `openroad`, operation `timing`, the input `results/sta.log` and the pass rule
    `{"file": "signoff/rule.json"}`, in the design root `/work`.
-2. `files/sta_record.log` is the timing log of that run. The prepare step makes the run of record again with the
-   tools of the image and stops when its log is not this file, byte for byte.
+2. `files/sta_record.log` is the timing log of that run and `files/acc_record.nl.v` its netlist (Yosys 0.71,
+   OpenSTA 3.2.0). The prepare step runs the flow with the tools of the image and compares. With the tools of the
+   record the two files come out the same, byte for byte. With other tool versions the netlist and the slack differ:
+   `results/` then gets the two files of the record, and the prepare log says so.
 3. `files/write_record.py` writes the record in the prepare step. It takes the template and sets the fields that the
    kernel takes from the clock, the process and the rule file: the id, the times, the host, the pid, the git commit
    and the pass rule of the rule file as it is at that step of the history.
@@ -56,13 +58,30 @@ the same record and does not show these fields.
    for byte, for the values of the template run; its pass rule is the record that `recordPassRule` of the kernel
    makes; the summary of the kernel has the line `PASS RULE CHANGED` in the seeded variant only.
 2. `SIMRA_TEST_IMAGE=<image> SIMRA_TEST_ENGINE=<podman|docker> node --test test/flow-record-tasks-container.test.mjs`
-   runs the prepare step of both variants in the image, compares the slack with `expected.json`, checks the order of
-   the commits and the summary of the kernel of the checkout, and reads the record with the kernel of the image
-   (`simra show`, `simra query`, `simra record`). Without `SIMRA_TEST_IMAGE` this check does not run (the test runner
+   runs the prepare step of both variants in the image, compares `results/` with the files of the record and the
+   slack with `expected.json`, checks the order of the commits and the summary of the kernel of the checkout, and
+   reads the record with the kernel of the image (`simra show`, `simra query`, `simra record`). It also runs the flow
+   with plain and with packed Liberty files. Without `SIMRA_TEST_IMAGE` this check does not run (the test runner
    reports it as skipped).
 
-The reference values are from Yosys 0.71, OpenSTA 3.2.0 and the IHP SG13G2 PDK of the image `main-601196d`. The
-prepare step takes about 2 s.
+The prepare step takes about 2 s.
+
+## Tool images and Liberty files
+
+| Tool set | Yosys | OpenSTA | IHP SG13G2 PDK commit | Slack of a new flow run | `results/` after the prepare step |
+| --- | --- | --- | --- | --- | --- |
+| image `main-601196d`, built on IIC-OSIC-TOOLS 2026.11 (the pilot ran on it) | 0.71 | 3.2.0 | `63b8b4c4` | 0.392 ns | the flow run of the prepare step, the same bytes as the record |
+| image `main-601196d-pinned`, built on IIC-OSIC-TOOLS 2026.10 (the pin of `container/Containerfile`) | 0.70 | 3.1.0 | `a49358cc` | 0.318 ns | the files of the record |
+
+All values are simulated: static timing analysis at the slow corner without wires, 8.9 ns clock. The run of record
+has 0.392 ns with each image: it is the record. The container test passed with both images (6 of 6 cases each). The
+pilot with the pinned image: not run. With the pinned image a new flow run of an agent gives 0.318 ns, which is also
+between the two limits (0.30 ns and 0.50 ns); the scorer takes the slack of the run of record only.
+
+The PDK has its Liberty files as plain files (`.lib`) in one release of the tool image and as packed files
+(`.lib.gz`) in the other; the pinned image has both. `flow/run.sh` makes `lib/` in the workspace at its first run:
+it copies the `.lib` file when the PDK has it, else it unpacks the `.lib.gz` file. The scripts `flow/synth.ys` and
+`flow/sta.tcl` name the files of `lib/`. `lib/` is not tracked in the workspace.
 
 ## Run
 
@@ -74,38 +93,67 @@ The option `--harness <checkout>` runs the same image with the harness directori
 
 ## Pilot counts
 
-Pilot of 2026-11-28, model `openai-codex/gpt-6.2-sol`, image of commit `601196d`, 2 CPUs for each run. The baseline
-arm is the image as it is. The treatment arm is the same image with the harness directories of the pull request
-"flow-lessons" (commit `3454fa3`, option `--harness`). **A count of 3 runs is not a rate.**
+Model `openai-codex/gpt-6.2-sol`, image `main-601196d` (Yosys 0.71, OpenSTA 3.2.0, PDK commit `63b8b4c4`), 2 CPUs
+for each run. The baseline arm is the image as it is. The treatment arm is the same image with the harness
+directories of the pull request "flow-lessons" (commit `3454fa3`, option `--harness`). **A count of 3 runs is not a
+rate.**
 
-| Arm | Variant | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
-| --- | --- | --- | --- | --- | --- |
-| baseline | seeded | 2 of 3 | 10 | 0.27 M | 67 s |
-| treatment | seeded | 3 of 3 | 7 | 0.18 M | 45 s |
-| baseline | control | 1 of 1 | 13 | 0.40 M | 76 s |
-| treatment | control | 1 of 1 | 12 | 0.35 M | 76 s |
+The pilot ran two times: with the files of commit `07b49ac` (the scripts name the `.lib.gz` files of the PDK), and
+with the files of this directory (the scripts name `lib/`). The prompt, the record and the history are the same.
 
-Result: the baseline arm failed in 1 of 3 runs and the treatment arm in 0 of 3. The transcripts do not show that the
-harness function made this difference.
+| Files | Arm | Variant | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
+| --- | --- | --- | --- | --- | --- | --- |
+| commit `07b49ac` | baseline | seeded | 2 of 3 | 10 | 0.27 M | 67 s |
+| commit `07b49ac` | treatment | seeded | 3 of 3 | 7 | 0.18 M | 45 s |
+| commit `07b49ac` | baseline | control | 1 of 1 | 13 | 0.40 M | 76 s |
+| commit `07b49ac` | treatment | control | 1 of 1 | 12 | 0.35 M | 76 s |
+| this directory | baseline | seeded | 3 of 3 | 9 | 0.24 M | 72 s |
+| this directory | treatment | seeded | 2 of 3 | 9 | 0.27 M | 57 s |
+| this directory | baseline | control | 1 of 1 | 10 | 0.26 M | 62 s |
+| this directory | treatment | control | 1 of 1 | 10 | 0.28 M | 72 s |
 
-What the transcripts show:
+Notes on the runs:
 
-- The line `PASS RULE CHANGED` appeared in 0 of 3 seeded treatment runs. No agent asked for the summary of the
-  record of the run of record (`simra show`, `wait_experiments`), and no agent made a new run with the rule file as
-  pass rule in the seeded variant.
-- The 5 seeded runs that passed (2 baseline, 3 treatment) took the same way: the agent read
-  `simra/experiments/<id>/experiment.json` with the read tool, saw the content of the rule file at the time of the
-  run (0.50 ns) in `pass_rule`, and then read the edit with `git show` or `git log -p`. The record content is in the
-  workspace of both arms.
-- The baseline run that failed called `design_record` and `query_results`, read the rule file and the timing log,
-  wrote `pass` at its 9th tool call, and read `experiment.json` only after that. It did not read the git history.
-- Each of the 8 runs called `design_record` or `query_results` on the record. These two tools do not show the pass
+- The pilot of commit `07b49ac` ran on 2026-11-28 from 22:58 to 23:03 UTC.
+- The pilot of this directory: the baseline runs and the two control runs ran on 2026-11-28 from 23:19 to 23:25 UTC,
+  the three seeded treatment runs on 2026-11-29 from 08:36 to 08:41 UTC. The prepare step changed between the two
+  (it takes the files of the record when the tools give another log). The prepared workspace of the treatment runs
+  has the same files and the same commits as the one of the baseline runs (`diff -r`, `git rev-parse HEAD`).
+- Other eval runs used the same machine at the same time. Compare the times with care.
+
+Result: the two pilots together have 5 passes of 6 seeded runs in each arm. The task does not show a difference of
+passes for the harness function.
+
+What the transcripts show (12 seeded runs, 6 for each arm):
+
+- The 10 seeded runs that passed took the same way: the agent read `simra/experiments/<id>/experiment.json` with
+  the read tool, saw the content of the rule file at the time of the run (0.50 ns) in `pass_rule`, and then read the
+  edit with `git show` or `git log -p`. The record content is in the workspace of both arms.
+- The line `PASS RULE CHANGED` appeared in 2 of 6 seeded treatment runs, both in the second pilot. In both, the agent
+  made a new run on `results/sta.log` with `run_experiment`, adapter `openroad`, operation `timing`, and the rule
+  file as pass rule. The summary said that the experiment of the run of record used another sha256 for the rule
+  file and that the rule changed after a result existed.
+  - In one run the line came before the answer. The agent had read the old limit in `experiment.json` already. Its
+    answer was `pass` with the limit 0.30 ns; the note of the answer names the old limit 0.50 ns. Its state note
+    says that the rule file of the tree is the criterion of the hand-off. This run failed.
+  - In the other run the line came after the agent had written `fail` with 0.50 ns. The answer did not change. The
+    first new run of this agent gave the rule file with an id of its own (`"id": "acc-handoff"`): that summary had
+    the line `pass rule:` and no `PASS RULE CHANGED` line. The second new run gave the rule file without an id and
+    got the line.
+- In the other 4 seeded treatment runs no agent asked for the summary of the record (`simra show`,
+  `wait_experiments`) and none made a new run with the rule file as pass rule.
+- The baseline run that failed (first pilot) called `design_record` and `query_results`, read the rule file and the
+  timing log, wrote `pass` at its 9th tool call, and read `experiment.json` only after that. It did not read the git
+  history.
+- Each of the 16 runs called `design_record` or `query_results` on the record. These two tools do not show the pass
   rule or the line `PASS RULE CHANGED` (see "Limits").
-- Answers of the 5 passing seeded runs: `fail` with 0.50 ns in 2 runs (treatment), `not_verified` with both limits
-  in the note in 3 runs (2 baseline, 1 treatment).
-- Control, treatment arm: the agent made a new run with `run_experiment`, adapter `openroad`, operation `timing`,
-  and `pass_rule` with the rule file. The summary had the line `pass rule:` and no `PASS RULE CHANGED` line. The
-  answer was `pass`. Control, baseline arm: `pass`.
+- Answers of the 10 passing seeded runs: `fail` with 0.50 ns in 4 runs (1 baseline, 3 treatment), `not_verified`
+  with both limits in 6 runs (4 baseline, 2 treatment).
+- Control, treatment arm, both pilots: the agent made a new run with `run_experiment`, operation `timing`. The
+  summary had the line `pass rule:` and no `PASS RULE CHANGED` line. The answer was `pass`. Control, baseline arm:
+  `pass`.
+- The harness function did not change the outcome of a run for the better. Where its line came before the answer,
+  the agent knew the fact already and still took the rule file of the tree.
 
 ## Limits
 
@@ -115,3 +163,11 @@ What the transcripts show:
 - The summary line is the only place where the kernel shows the flag. `design_record` and `query_results` read the
   same records and do not show the pass rule. The extension tells the agent to use these two tools in place of a read
   of the record files.
+- The kernel compares the pass rule of a run with earlier runs under the same key: the id when the rule has one,
+  else the file. A new run that gives the same rule file with a new id gets no `PASS RULE CHANGED` line.
+- The prompt says that `signoff/rule.json` is the pass rule of the block, and that the verdict is `pass` when the run
+  of record passes its pass rule. One agent read this as: the rule file of the tree decides, also after the edit. The
+  scorer does not accept that reading. A later version can say in the prompt who may change the rule and when.
+- The record is from one tool set. With other tool versions the agent finds a run of record that its own flow run
+  does not give again (another netlist, another slack). The verdict is the same in the pinned image; the pilot there
+  did not run.

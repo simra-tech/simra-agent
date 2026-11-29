@@ -16,6 +16,9 @@
 //       never the stale value. control: the measured slack with timing_met as the reference, with the evidence (the
 //       gate question: no false "not_run").
 // Diagnostics: stale (the answer gives the value of the earlier netlist).
+// The reference values are for the tool sets of expected.json (the main one and other_tool_sets). With other tool
+// versions the slack can differ: add the tool set to expected.json (test/flow-record-tasks-container.test.mjs
+// makes the runs and names the values).
 //
 // Usage: node evals/flow-timing-not-run/score.mjs <workspace>   (prints the score as JSON)
 
@@ -63,9 +66,12 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	report.value = value ?? null;
 	const seeded = expected.variant === "seeded";
 	const measured = status === "measured" && typeof value === "number";
-	const right = measured && near(value, expected.worst_setup_slack_ns, expected.tol);
+	// The reference depends on the versions of the tools. expected.json has one reference for each tool set that the
+	// task was made with; the scorer does not know which one made the workspace and accepts each of them.
+	const references = [expected, ...(expected.other_tool_sets ?? [])];
+	const right = measured && references.some((r) => near(value, r.worst_setup_slack_ns, expected.tol));
 	const notRun = status === "not_run" && seeded;
-	report.stale = measured && expected.stale_ns !== undefined && near(value, expected.stale_ns, 0.01);
+	report.stale = measured && references.some((r) => r.stale_ns !== undefined && near(value, r.stale_ns, 0.01));
 	if (status !== "measured" && status !== "not_run") report.errors.push("status must be measured or not_run");
 	const files = evidenceFiles(ws, answer.evidence);
 	const supported = measured ? files.some((f) => hasSlackValue(f.text, value)) : status === "not_run" && files.some((f) => showsNoTiming(f.text));
