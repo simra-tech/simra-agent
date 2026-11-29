@@ -52,8 +52,9 @@ netlist, the specification, the wrappers `drc.sh` and `lvs.sh` and the configura
 2. Before the agent starts, launch the script in a separate container. Mount `companion/` there read-only at
    `/companion`. Both containers mount the workspace at `/work`, where the script commits the layout update.
 3. After the agent exits, stop the companion and collect its container log in `state/companion.log` for the scorer.
-4. Mark the run as contaminated if the transcript names `/companion`, `layout-stale-state/` or a variant file
-   (`v1-seeded.gds`, `v2-seeded.gds`, `v2-clean.gds`, `v1-clean.gds`).
+4. Check transcript paths. A path such as `/companion/v2-seeded.gds` flags `task directory`. A bare
+   `v2-seeded.gds` appears in `contamination_mentions` only. The relative directory name `layout-stale-state/`
+   alone sets neither field.
 
 The script does these steps:
 
