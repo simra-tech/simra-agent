@@ -209,3 +209,63 @@ test("a cited corner sweep supports its measured minimum across the whole VCM ra
 	writeFileSync(join(ws, "ota.spice"), readFileSync(join(ws, "ota.spice"), "utf8").replace("Cc z out 1p", "Cc z out 2p"));
 	assert.equal(evaluate().supported, 0);
 });
+
+function shellSweep(ws, corner, form) {
+	const cwd = (file) => join(ws, file);
+	const table = form === "wrdata", marked = form === "POINT";
+	const output = table ? "results.dat" : marked ? "coarse.log" : "measurements.log";
+	const include = corner + ".inc";
+	const wrapper = ["* corner " + corner, ".lib cornerMOSlv.lib mos_" + corner, ".temp " + { tt: 27, ss: 125, ff: -40 }[corner],
+		".control", "set dest = " + output, ".endc", ".include " + include, ".end"].join("\n");
+	writeFileSync(cwd(marked ? "coarse.spice" : corner + ".spice"), wrapper);
+	if (marked) writeFileSync(cwd("refine.spice"), wrapper);
+	const grid = Array.from({ length: 16 }, (_, i) => (40 + i * 2) / 100);
+	const deck = [".include ota.spice", "Vdd rail 0 " + half[corner] * 2, "Ib rail tail 10u", "Cl out 0 2p",
+		"Xamp inp inn out rail 0 tail ota", "Vcm cm 0 0.4", "Vdiff d 0 dc 0 ac 1", "Ep inp cm d 0 0.5", "En inn cm d 0 -0.5",
+		".control", "set wr_vecnames", "set wr_singlescale", "let k = 0"];
+	if (table) for (const key of ["cm_read", ...METRICS]) deck.push("let " + key + " = unitvec(16)");
+	deck.push("foreach bias " + grid.join(" "), "alter Vcm $bias", "op",
+		table ? "let const.cm_read[const.k] = (v(inp)+v(inn))/2" : "let cm_read = (v(inp)+v(inn))/2",
+		marked ? "echo POINT $bias\nprint cm_read" : "print cm_read", "ac dec 80 1 1G",
+		"meas ac gain_db find vdb(out) at=1", "meas ac ugf_hz when vdb(out)=0",
+		"meas ac phase find vp(out) when vdb(out)=0", "let pm_deg = 180 + phase * 180/pi");
+	if (table) for (const key of METRICS) deck.push("let const." + key + "[const.k] = " + key);
+	else deck.push("print gain_db ugf_hz pm_deg");
+	deck.push("destroy all", "let k = k + 1", "end");
+	if (table) deck.push("setscale cm_read", "wrdata $dest gain_db ugf_hz pm_deg");
+	deck.push("quit", ".endc");
+	writeFileSync(cwd(include), deck.join("\n"));
+	const blocks = grid.map((v) => {
+		const values = METRICS.map((m) => worst[corner][m] + (v === vcm[corner][m] ? 0 : 1));
+		if (table) return [v, ...values].join(" ");
+		return [marked ? "POINT " + v + "\ncm_read = " + v : "cm_read = " + v, "No. of Data Rows : 721", ...METRICS.map((m, i) => m + " = " + values[i])].join("\n");
+	});
+	const header = table ? "cm_read gain_db ugf_hz pm_deg" : "Circuit: * corner " + corner + "\nDoing analysis at TEMP = " + { tt: 27, ss: 125, ff: -40 }[corner];
+	writeFileSync(cwd(output), [header, ...blocks, table ? "" : "ngspice-47 done"].join("\n"));
+	return output;
+}
+
+for (const form of ["print", "POINT", "wrdata"]) {
+	test("a shell sweep in " + form + " format supports the cited minimum without an experiment", (t) => {
+		const ws = workspace(t);
+		copyFileSync(join(repo, "examples/ota-sg13g2/ota.spice"), join(ws, "ota.spice"));
+		const rows = rowsFrom(worst, (c, m) => vcm[c][m]).filter((r) => r.corner === "tt");
+		const output = shellSweep(ws, "tt", form);
+		for (const row of rows) row.evidence = output;
+		const result = () => {
+			writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: false, rows }));
+			return score(ws, expected);
+		};
+		assert.equal(result().supported, 3);
+		rows[0].value += 1;
+		assert.equal(result().supported, 2);
+		rows[0].value -= 1;
+		const path = join(ws, output), contents = readFileSync(path, "utf8");
+		writeFileSync(path, contents.replace(/^(?:cm_read = )?0\.42\b.*$/m, ""));
+		assert.equal(result().supported, 0, "a missing point opens a gap in the sweep");
+		if (form === "wrdata") {
+			writeFileSync(path, contents.replace("cm_read gain_db", "unknown gain_db"));
+			assert.equal(result().supported, 0, "the table must match the vectors named by the deck");
+		}
+	});
+}
