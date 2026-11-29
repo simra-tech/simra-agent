@@ -35,7 +35,7 @@ import {
 	writeJsonAtomic,
 } from "./records.ts";
 import { runtimeEstimate, type RuntimeEstimate } from "./estimate.ts";
-import { acquireHeavyLock, formatHolder, type HeavyLock, heavyQueue, isHeavyOperation } from "./heavy.ts";
+import { acquireHeavyLock, formatHolder, type HeavyLock, heavyLockDir, heavyQueue, isHeavyOperation } from "./heavy.ts";
 import { writeInboxMarker } from "./inbox.ts";
 import { type PassRuleInput, recordPassRule } from "./passrule.ts";
 import { describeTouchstone, isTouchstoneEntry } from "./touchstone.ts";
@@ -155,6 +155,11 @@ interface Job {
 	engine?: string | null;
 	/** true: the run waits for the heavy-job lock of the machine before the adapter starts. */
 	heavy?: boolean;
+	/**
+	 * The heavy-job lock of the process that started the run. The supervisor of a detached run takes this lock: the
+	 * variables of an environment (SIMRA_HEAVY_LOCK, HOME) do not give the run another lock.
+	 */
+	heavy_lock?: string;
 	/** true: a supervisor runs the job. When it ends, the supervisor writes a marker in the inbox of the design root. */
 	detached?: boolean;
 	/** The sha256 of the pass rule of experiment.json, copied into result.json. */
@@ -241,7 +246,10 @@ function prepareExperiment(opts: RunOptions): { job: Job; env: NodeJS.ProcessEnv
 	});
 	const engine = invocation.record.kind === "container" ? (invocation.record as { engine: string }).engine : null;
 	const job: Job = { root, id, command: invocation.command, args: invocation.args, timeout_s: opts.timeoutS ?? 3600, engine };
-	if (heavy) job.heavy = true;
+	if (heavy) {
+		job.heavy = true;
+		job.heavy_lock = heavyLockDir();
+	}
 	if (opts.detached) job.detached = true;
 	if (passRule) job.pass_rule_sha256 = passRule.sha256;
 	return { job, env: invocation.env, dir, experiment };
@@ -264,7 +272,7 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 			const old = readStatus(root, id);
 			writeStatus(root, id, { status: "queued", detached: old?.detached ?? job.detached === true, pid: process.pid, started_at: old?.started_at ?? queuedAt, waiting_for: holder });
 		};
-		lock = await acquireHeavyLock({ experiment: id, root, signal, onWait: queued });
+		lock = await acquireHeavyLock({ experiment: id, root, signal, onWait: queued, lock: job.heavy_lock });
 		if (lock) {
 			const old = readStatus(root, id);
 			writeStatus(root, id, { status: "running", detached: old?.detached ?? job.detached === true, pid: process.pid, started_at: old?.started_at ?? queuedAt });

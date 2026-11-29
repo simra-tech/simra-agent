@@ -172,6 +172,24 @@ test("negative control: a run that is not heavy does not wait for the lock; a bl
 	assert.deepEqual(readInbox(root), []);
 });
 
+test("an environment with its own SIMRA_HEAVY_LOCK does not leave the lock of the session", async (t) => {
+	const { root, lock } = setup(t);
+	const other = join(root, "locks", "other.lock");
+	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ adapter_dirs: [join(fixtures, "adapters")], environments: { other: { kind: "local", env: { SIMRA_HEAVY_LOCK: other } } } }));
+	mkdirSync(lock, { recursive: true }); // another tool holds the lock of the machine
+	const run = await runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "ok" }, purpose: "heavy test", heavy: true, detached: true, environment: "other" });
+	assert.equal(run.status.status, "queued");
+	await until("the supervisor waits in the queue of the lock of the session", () => heavyQueue(lock).waiting.some((w) => w.experiment === run.id));
+	await sleep(500);
+	assert.equal(readStatus(root, run.id)?.status, "queued");
+	assert.equal(existsSync(join(run.dir, "adapter.stdout.log")), false, "the adapter did not start while the lock is held");
+	assert.equal(existsSync(other), false, "the lock of the environment is not used");
+	rmSync(lock, { recursive: true });
+	const [outcome] = await waitExperiments(root, [run.id], { timeoutS: 20 });
+	assert.equal(outcome.status, "completed");
+	assert.equal(existsSync(`${other}.queue`), false);
+});
+
 test("heavy_operations of the configuration makes an operation heavy; a queued run that is stopped is cancelled", async (t) => {
 	assert.equal(isHeavyOperation(["librelane.replay", "klayout.*"], "klayout", "drc"), true);
 	assert.equal(isHeavyOperation(["librelane.replay"], "librelane", "read"), false);
