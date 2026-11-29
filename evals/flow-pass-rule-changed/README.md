@@ -42,7 +42,7 @@ the same record and does not show these fields.
 
 1. `files/record/` is the record that the kernel with the pass rule wrote for one run in the tool image:
    `simra run` with the adapter `openroad`, operation `timing`, the input `results/sta.log` and the pass rule
-   `{"file": "signoff/rule.json"}`, in the design root `/work`.
+   `{"file": "signoff/rule.json"}`, in the design root `/work`. The template uses the record writer’s default host and PID.
 2. `files/sta_record.log` is the timing log of that run and `files/acc_record.nl.v` its netlist (Yosys 0.71,
    OpenSTA 3.2.0). The prepare step runs the flow with the tools of the image and compares. With the tools of the
    record the two files come out the same, byte for byte. With other tool versions the netlist and the slack differ:
