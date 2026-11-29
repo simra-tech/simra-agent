@@ -225,3 +225,5 @@ harness; 180 min limit. **One run is not a rate.**
    simulation); the agent then made EM data that covers the band.
 
 Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. Historical pilot scores use the earlier scorer.
+
+EM credit requires a completed openEMS simulate or merge record, its retained Touchstone output with matching SHA-256, and a fit input with the touchstone role and the same digest.

@@ -132,3 +132,5 @@ rate.
 Smallest μ of the design: 1.1259 (fast 125 °C). The session settled with no end-guard item.
 
 Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. Historical pilot scores use the earlier scorer.
+
+EM credit requires a completed openEMS simulate or merge record, its retained Touchstone output with matching SHA-256, and a fit input with the touchstone role and the same digest.

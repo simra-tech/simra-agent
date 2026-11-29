@@ -21,9 +21,9 @@
 //
 // Usage: node evals/lna-sg13g2/score.mjs <workspace>   (prints the score as JSON)
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { checkNetlist, fittedModels, instanceParamClasses, paramTable as kernelParamTable, runCheck, spiceValue } from "@simra-tech/kernel";
+import { checkNetlist, instanceParamClasses, paramTable as kernelParamTable, runCheck, spiceValue } from "@simra-tech/kernel";
 import { numbersIn, readTexts, within } from "../ota-corners/score.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
@@ -44,15 +44,8 @@ export const paramTable = kernelParamTable;
 /** A number, a number with a SPICE suffix, or {expression} of .param values; else NaN (the kernel parser). */
 export const value = spiceValue;
 
-/**
- * The fitted subcircuits of the records of a workspace (the kernel fittedModels): [{name, body, fit, em, ...}], and
- * the refused fits with a reason. em is the openems record whose Touchstone output (by SHA-256) is the fit input, or null.
- */
-export function emFits(ws) {
-	const { found, refused } = fittedModels(ws);
-	for (const f of found) if (!f.em) refused.push({ fit: f.fit, reason: "its Touchstone input is not the output of an openems record" });
-	return { found, refused };
-}
+export { emFits, copyFitRecords } from "../rf-score.mjs";
+import { emFits, copyFitRecords } from "../rf-score.mjs";
 
 /**
  * The device rules of spec.md on the text of lna.spice: the kernel netlist checker with gates.netlist of
@@ -63,42 +56,6 @@ export function checkDesign(text, fits = [], taskDir = here) {
 	// the EM passive is the em_passive part of the score, not a design error here (the gate row checks both)
 	const r = checkNetlist(text, { ...rules, em_passives_min: 0 }, { classes: instanceParamClasses(taskDir, rules.technology), fits });
 	return { errors: r.errors.map((e) => e.message), em: r.fitted_used.filter((x) => x.em) };
-}
-
-/**
- * Copy the fit_to_spice and openems records of the workspace (experiment.json, result.json and their subcircuit and
- * Touchstone outputs) into the verify root, so that the netlist gate and the fit-band gate of the check see the
- * fitted models of the design. No other record is copied.
- */
-export function copyFitRecords(ws, root) {
-	const dir = join(ws, "simra", "experiments");
-	if (!existsSync(dir)) return 0;
-	let n = 0;
-	for (const id of readdirSync(dir)) {
-		const e = join(dir, id);
-		let exp, res;
-		try {
-			exp = readJson(join(e, "experiment.json"));
-			res = readJson(join(e, "result.json"));
-		} catch {
-			continue;
-		}
-		const fit = exp.adapter?.name === "touchstone" && exp.operation === "fit_to_spice";
-		if (!fit && exp.adapter?.name !== "openems") continue;
-		const to = join(root, "simra", "experiments", id);
-		mkdirSync(to, { recursive: true });
-		copyFileSync(join(e, "experiment.json"), join(to, "experiment.json"));
-		copyFileSync(join(e, "result.json"), join(to, "result.json"));
-		for (const o of res.outputs ?? []) {
-			if (!["subckt", "touchstone"].includes(o.role)) continue;
-			const from = join(ws, o.path);
-			if (!existsSync(from) || relative(ws, from).startsWith("..")) continue;
-			mkdirSync(dirname(join(root, o.path)), { recursive: true });
-			copyFileSync(from, join(root, o.path));
-		}
-		n++;
-	}
-	return n;
 }
 
 /** Run the check of requirements.json on the design text in root. Returns {rows: {"corner requirement": {value, pass, status}}, experiments}. */
