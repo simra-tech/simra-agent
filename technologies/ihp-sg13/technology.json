@@ -323,6 +323,26 @@
         }
       }
     },
+    "capacitors": {
+      "ihp-sg13g2": {
+        "cap_cmim": {
+          "density_f_per_m2": 0.0015,
+          "params": {
+            "w": { "role": "width", "size": true },
+            "l": { "role": "length", "size": true }
+          },
+          "source": "ihp-sg13g2/libs.tech/ngspice/models/capacitors_mod.lib (.subckt cap_cmim: C1 cmim_core l=l/sf w=w/sf; .model cmim_core C with CJ=cap_carea); ihp-sg13g2/libs.tech/ngspice/models/cornerCAP.lib (cap_carea = 1.5E-15, per um2, section cap_typ)"
+        },
+        "cap_rfcmim": {
+          "density_f_per_m2": 0.0015,
+          "params": {
+            "w": { "role": "width", "size": true },
+            "l": { "role": "length", "size": true }
+          },
+          "source": "ihp-sg13g2/libs.tech/ngspice/models/capacitors_mod.lib (.subckt cap_rfcmim: Cmim cmim_core l=l/sf w=w/sf, the core of cap_cmim; the feed inductance and the substrate network are not in the density); ihp-sg13g2/libs.tech/ngspice/models/cornerCAP.lib (cap_carea = 1.5E-15, per um2, section cap_typ)"
+        }
+      }
+    },
     "devices": {
       "sg13_lv_nmos": {
         "kind": "nmos",

@@ -1233,6 +1233,23 @@ their elements, and the pairs of an ideal L and a capacitor that resonate within
 pilot (μ −0.93 at 57 GHz) it gives Re Zin −34.4 Ω and a resonance at 61 GHz on the base node of the first HBT, whose
 elements include a 150 µm base-bias line: the cause that the agent found by hand.
 
+A capacitor of a pair is an ideal C or a capacitor device of the PDK. The device names, their size parameters and
+their capacitance per area come from the technology pack of `$PDK` (`ngspice.capacitors`, or the input `technology`);
+the adapter has none of them. The capacitance of a device is an estimate (density × width × length × m), and the pair
+says so in `c_from`. Without these facts for the PDK, only the ideal C is paired: `capacitors.status` of
+`work/stability.json` is then `not run` with the reason, and a warning names the PDK devices on the suspect nodes.
+
+The record lists the files that the numbers come from in `input_files`, each with its hash: the deck and its include
+files, the Touchstone file (role `touchstone`), the technology pack (`technology`), the model libraries, and the
+`.spiceinit` of the run with its OSDI models. A named file that is not found makes the list incomplete, with a warning.
+
+The Touchstone file is a version 1 2-port S-parameter file (name `.s2p`, as `wrs2p` of ngspice writes it). The option
+line has the defaults of the Touchstone specification: GHz, S, MA and R 50 for a word that is not there. The operation
+refuses another file: Y, Z, G or H parameters, another port count (for example `.s3p`), Touchstone version 2, a
+frequency that does not increase, or data that is not full points. The status is then `failed`, the error diagnostic
+gives the reason, each measurement is `failed`, and no simulation runs. The μ formula takes S-parameters; on other
+data it gives a number that is not μ.
+
 ### Query the records
 
 `npx simra query` and the pi tool `query_results` give a table of the recorded results without a script: the
