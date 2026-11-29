@@ -8,7 +8,7 @@
 
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { currentStatement, type DecisionRecord, type DecisionScan, decisionDependents, readDecisions, scanRecords, shortId, waitsForOwner } from "./decisions.ts";
+import { answerOrigin, currentStatement, type DecisionRecord, type DecisionScan, decisionDependents, readDecisions, scanRecords, shortId, waitsForOwner } from "./decisions.ts";
 import { passRuleFlags } from "./passrule.ts";
 import { experimentDir } from "./records.ts";
 
@@ -240,7 +240,7 @@ function answeredLine(x: DecisionRecord): string {
 	const last = x.answers[x.answers.length - 1];
 	const results = last ? last.marked.filter((m) => !m.no_result).length : 0;
 	const marked = last && last.answer !== "confirmed" ? `; marked ${results} result${results === 1 ? "" : "s"}` : "";
-	return `  ${x.class} ${shortId(x.id)} ${last?.answer ?? x.status} by ${cut(last?.by ?? "?", 40)} ${day(last?.at ?? x.created_at)}${marked}: ${cut(currentStatement(x), 100)}`;
+	return `  ${x.class} ${shortId(x.id)} ${last?.answer ?? x.status} by ${cut(last?.by ?? "?", 40)}${answerOrigin(last)} ${day(last?.at ?? x.created_at)}${marked}: ${cut(currentStatement(x), 100)}`;
 }
 
 /** The digest as text: short lines, the items that need the owner first. */
@@ -276,7 +276,7 @@ export function formatDigest(d: Digest, max = 5): string {
 			d.listed,
 			max,
 			({ decision: x, dependents }) => [
-				`  B ${shortId(x.id)} ${x.answers.length ? `${x.answers[x.answers.length - 1].answer} by ${cut(x.answers[x.answers.length - 1].by, 40)}` : "not confirmed"}: ${cut(currentStatement(x), 110)}`,
+				`  B ${shortId(x.id)} ${x.answers.length ? `${x.answers[x.answers.length - 1].answer} by ${cut(x.answers[x.answers.length - 1].by, 40)}${answerOrigin(x.answers[x.answers.length - 1])}` : "not confirmed"}: ${cut(currentStatement(x), 110)}`,
 				`    reverse: ${cut(x.reverse ?? "-", 90)}; results: ${dependents}`,
 			],
 			"simra decision list --class B",

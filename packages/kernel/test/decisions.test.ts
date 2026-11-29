@@ -325,6 +325,17 @@ test("two answers at the same time of the clock get different times; a reader of
 	assert.deepEqual(decisionInbox(root), []);
 });
 
+test("a requirement or an assumption that requirements.json does not have gets a note in the text of the decision", (t) => {
+	const root = designRoot(t);
+	writeFileSync(join(root, "requirements.json"), JSON.stringify({ schema: "simra.requirements/0", assumptions: { load: { statement: "the load is 2 pF" } }, requirements: [{ id: "gain" }] }));
+	const d = recordDecision(root, { ...variant, affects: ["requirement:gain", "requirement:no_such_requirement", "assumption:load", "assumption:supply"] });
+	const text = formatDecision(root, d);
+	assert.match(text, /^ {2}affects: requirement gain; requirement no_such_requirement \(requirements\.json has no such id: this entry marks no row of a check\); assumption load; assumption supply \(requirements\.json has no such id: this entry marks no row of a check\)$/m);
+	// Without the file there is nothing to compare with: no note.
+	rmSync(join(root, "requirements.json"));
+	assert.doesNotMatch(formatDecision(root, d), /no such id/);
+});
+
 test("a decision is found by its id, its start or its end; two matches are an error", (t) => {
 	const root = designRoot(t);
 	const first = recordDecision(root, routine, new Date("2026-11-28T08:00:00.000Z"));
@@ -367,7 +378,7 @@ test("simra decide: class A exits with 3 and says STOP; class B exits with 0; an
 	// The command did not run in a terminal: the record says so.
 	assert.match(answer.stdout, /answer: changed by owner, .* \(command line, not from a terminal\): see the review\n\s+statement of the owner: Keep both adders/);
 	const list = simra("decision", "list", "--class", "a");
-	assert.match(list.stdout, new RegExp(`^A ${id} changed \\(owner\\): "Keep both adders"$`, "m"));
+	assert.match(list.stdout, new RegExp(`^A ${id} changed \\(owner\\) \\(command line, not from a terminal\\): "Keep both adders"$`, "m"));
 	assert.doesNotMatch(list.stdout, /^B /m);
 	assert.match(simra("decision", "list", "--status", "waiting").stdout, /^no decision is recorded/);
 });

@@ -188,7 +188,7 @@ test("an idle session starts a turn when a class A decision waits, and again whe
 	// The agent reads the decision: the marker of the answer leaves the inbox.
 	assert.match(await call(s, "decisions", { id: d.id.slice(-6) }), /class A, reversed by owner/);
 	assert.deepEqual(readDecisionInbox(s.root), []);
-	assert.match(await call(s, "decisions", {}), new RegExp(`^A ${d.id} reversed \\(owner\\): `));
+	assert.match(await call(s, "decisions", {}), new RegExp(`^A ${d.id} reversed \\(owner\\) \\(command line, not from a terminal\\): `));
 	assert.equal(await call(s, "decisions", { waiting: true }), "no decision is recorded in simra/decisions");
 });
 

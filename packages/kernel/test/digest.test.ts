@@ -67,8 +67,8 @@ test("an answer since the time brings an older decision back into the digest; a 
 	const root = mkdtempSync(join(tmpdir(), "simra-digest-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	cpSync(fixture, root, { recursive: true });
-	answerDecision(root, "112233", { answer: "confirmed", by: "owner" }, new Date("2026-11-28T06:00:00Z"));
-	answerDecision(root, "a1b2c3", { answer: "changed", by: "owner", statement: "State the clock rate as an estimate of the global route" }, new Date("2026-11-28T06:10:00Z"));
+	answerDecision(root, "112233", { answer: "confirmed", by: "owner", terminal: true }, new Date("2026-11-28T06:00:00Z"));
+	answerDecision(root, "a1b2c3", { answer: "changed", by: "owner", statement: "State the clock rate as an estimate of the global route", terminal: true }, new Date("2026-11-28T06:10:00Z"));
 	const digest = buildDigest(root, new Date("2026-11-28T00:00:00Z"), now);
 	assert.deepEqual(digest.waiting, []);
 	assert.deepEqual(digest.listed.map((w) => w.decision.id), ["20261110-080000-112233"]);
@@ -171,11 +171,12 @@ test("the digest gives the full name of who answered, names a class C decision t
 	const root = designRoot(t);
 	const b = recordDecision(root, { class: "B", statement: "Use a two-stage pipeline", alternative: "one stage", why: "setup fails", reverse: "remove the register", affects: ["file:rtl/mul.v"] });
 	const c = recordDecision(root, { class: "C", statement: "Use the run tag try3", why: "try2 exists" });
-	answerDecision(root, b.id, { answer: "confirmed", by: "Ada Owner" });
+	answerDecision(root, b.id, { answer: "confirmed", by: "Ada Owner", terminal: true });
+	// This answer came from a command line without a terminal: the digest says so.
 	answerDecision(root, c.id, { answer: "reversed", by: "Ada Owner" });
 	const text = formatDigest(buildDigest(root, hourAgo()));
 	assert.match(text, new RegExp(`^  B ${b.id.slice(-6)} confirmed by Ada Owner: Use a two-stage pipeline$`, "m"));
-	assert.match(text, new RegExp(`^CLASS C: 1 logged, 1 answered by the owner\\n  C ${c.id.slice(-6)} reversed by Ada Owner \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d; marked 0 results: Use the run tag try3$`, "m"));
+	assert.match(text, new RegExp(`^CLASS C: 1 logged, 1 answered by the owner\\n  C ${c.id.slice(-6)} reversed by Ada Owner \\(command line, not from a terminal\\) \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d; marked 0 results: Use the run tag try3$`, "m"));
 	assert.throws(() => parseSince("999999999999999d"), /since "999999999999999d": give an ISO date or time/);
 	assert.throws(() => parseSince("2026-13-45"), /since "2026-13-45": give an ISO date or time/);
 });
