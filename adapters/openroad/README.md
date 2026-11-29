@@ -211,9 +211,8 @@ check of the same response is not a pass, and the status is `failed`.
 
 The adapter has no PDK facts. It needs only the Python standard library (Python 3.6 or later).
 
-The fixtures in `fixtures/` are outputs of tool runs on public designs with IHP SG13G2; one is a run with the
-public PDK ASAP7.
-[fixtures/README.md](fixtures/README.md) states the run and the changes of each one.
+The fixtures include tool output from public designs on IHP SG13G2 and ASAP7, hand-written SPEF inputs and
+synthetic Liberty headers. The [fixture inventory](fixtures/README.md) gives their origins and any edits to the output.
 
 Test: `python3 -m unittest discover -s adapters/openroad -p "test_*.py"`.
 

@@ -1,6 +1,7 @@
 # Fixtures of the openroad adapter
 
-Each fixture is the output of a tool run on a public design with the public PDK IHP SG13G2 (one fixture: ASAP7). The sources of the
+The captured logs and extraction results come from tool runs on public designs with IHP SG13G2 or ASAP7.
+The collection also includes hand-written SPEF inputs and synthetic Liberty headers for parser tests. The sources of the
 runs that are not in `examples/` are in `make/`. The scripts in `make/` read the Liberty files from `/work/lib/`
 (unpacked copies of the PDK files) and the LEF files from the PDK directory of the tool image.
 
