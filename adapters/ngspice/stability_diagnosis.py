@@ -35,6 +35,12 @@ input of the active device itself; the element pairs come from the ideal L and t
 Output work/stability.json (role "stability_diagnosis"). Measurements: mu_min, f_mu_min_hz, bands_mu_below_1,
 negative_resistance_nodes, resonant_nodes, element_pairs.
 
+input_files lists each file that the numbers come from, with its hash: the deck (role "deck") and its include files
+("include"), the Touchstone file ("touchstone"), the technology pack ("technology"), the model libraries and their
+include files ("model"), and the .spiceinit of the run with its OSDI models ("init", "model"). A named file that is not
+found makes "complete" false, with a warning. A refused run starts no simulation: it lists the deck, the Touchstone
+file and the pack, as far as the adapter came.
+
 The run is refused (status "failed", an error diagnostic with the reason, every measurement failed, no simulation)
 when the mu formula cannot use the Touchstone file: Y, Z, G or H parameters, a file that is not a 2-port (for example
 .s3p), a Touchstone version 2 file, a frequency that does not increase, or data that is not full points. The formula
@@ -401,12 +407,40 @@ def port_lines(circuit):
     return out, ports
 
 
-def refusal(tool, message):
-    """A failed response of the operation. Each measurement is there, failed and without a value, never left out."""
+def refusal(tool, message, read=None):
+    """A failed response of the operation. Each measurement is there, failed and without a value, never left out.
+    read: the (input_files, diagnostics) of the files that the adapter read before it refused, from inventory()."""
     response = na.failure(tool, message)
     response["measurements"] = {name: {"value": None, "unit": unit, "status": "failed", "reason": message}
                                 for name, unit in MEASUREMENTS}
+    if read:
+        response["input_files"] = read[0]
+        response["diagnostics"] += read[1]
     return response
+
+
+def inventory(root, work, deck_path, libs, touchstone=None, pack_path=None, simulated=False):
+    """(input_files, diagnostics): each file that the operation reads, with its hash and role. Before the simulation:
+    the deck, the Touchstone file and the technology pack, the files that the adapter itself reads. With simulated:
+    also what ngspice reads, the include files of the deck, the model libraries with their include files, and the
+    .spiceinit of the run with its OSDI models. A file that is named and not found makes the list incomplete, with a
+    warning."""
+    spiceinit = na.find_spiceinit(work) if simulated else None
+    closure = na.Closure(root, na.sourcepath(spiceinit) if spiceinit else ())
+    if simulated:
+        closure.add_netlist(deck_path, "deck", "include")
+    else:
+        closure.add(deck_path, "deck")
+    if touchstone:
+        closure.add(touchstone, "touchstone")
+    if pack_path:
+        closure.add(pack_path, "technology")
+    for path, _ in libs if simulated else ():
+        closure.add_netlist(path, "model", "model")
+    if spiceinit:
+        na.add_spiceinit(closure, spiceinit)
+    return ({"files": closure.files, "complete": not closure.missing},
+            [{"severity": "warning", "message": "not hashed, file not found: " + item, "source": "adapter"} for item in closure.missing])
 
 
 def stability_diagnosis(request):
@@ -418,31 +452,36 @@ def stability_diagnosis(request):
         return refusal(tool, error)
     settings, error = na.condition_lines(inputs)
     if error:
-        return refusal(tool, error)
+        return refusal(tool, error, inventory(root, work, deck_path, libs))
     ts = inputs.get("touchstone")
     if not isinstance(ts, str) or not os.path.isfile(os.path.join(root, ts)):
-        return refusal(tool, "input 'touchstone' is required: the 2-port that the bench wrote (path relative to the design root; run the bench first)")
-    try:
-        f, s, z0 = read_touchstone(os.path.join(root, ts))
-    except (ValueError, OverflowError) as e:
-        return refusal(tool, "refused: mu is not computed from {}: {}".format(ts, e))
-    if not f:
-        return refusal(tool, "no 2-port data in {}".format(ts))
+        return refusal(tool, "input 'touchstone' is required: the 2-port that the bench wrote (path relative to the design root; run the bench first)",
+                       inventory(root, work, deck_path, libs))
+    ts_path = os.path.join(root, ts)
     technology = inputs.get("technology")
     if technology is not None and not isinstance(technology, str):
-        return refusal(tool, "input 'technology' must be the name of a technology pack or of a PDK")
+        return refusal(tool, "input 'technology' must be the name of a technology pack or of a PDK", inventory(root, work, deck_path, libs, ts_path))
     pack_path, caps = capacitor_facts(technology, os.environ.get("PDK"))
+    read = inventory(root, work, deck_path, libs, ts_path, pack_path)
     if technology and caps["status"] != "read":
-        return refusal(tool, caps["reason"])
+        return refusal(tool, caps["reason"], read)
     tool["technology"] = caps["technology"]
+    try:
+        f, s, z0 = read_touchstone(ts_path)
+    except (ValueError, OverflowError) as e:
+        return refusal(tool, "refused: mu is not computed from {}: {}".format(ts, e), read)
+    if not f:
+        return refusal(tool, "no 2-port data in {}".format(ts), read)
     band = inputs.get("band_hz") or [f[0], f[-1]]
     window = float(inputs.get("window", 0.15))
     points = int(inputs.get("points", 31))
     max_nodes = int(inputs.get("max_nodes", 200))
     summary = mu_summary(f, s, z0, band)
     if summary is None:
-        return refusal(tool, "no data point of {} in the band {} Hz to {} Hz".format(ts, band[0], band[1]))
+        return refusal(tool, "no data point of {} in the band {} Hz to {} Hz".format(ts, band[0], band[1]), read)
 
+    # The inventory is made before the run: the hashes are those of the files that the numbers come from.
+    read = inventory(root, work, deck_path, libs, ts_path, pack_path, simulated=True)
     lines = inline_deck(deck_path, root)
     subs = subckt_table(lines)
     elements, counted = walk(lines, subs)
@@ -514,7 +553,7 @@ def stability_diagnosis(request):
         json.dump(result, fh, indent=1)
         fh.write("\n")
     status = "completed" if code == 0 and any(r["status"] == "measured" for r in node_rows) else "failed"
-    diagnostics = []
+    diagnostics = list(read[1])
     if status == "failed":
         diagnostics.append({"severity": "error", "source": "work/stability.log", "message": "the impedance run gave no node impedance (exit code {})".format(code)})
     if nports != 2:
@@ -543,7 +582,7 @@ def stability_diagnosis(request):
         head_msg += "; L-C pairs near f_mu: {}".format("; ".join("{} with {} ({:.4g} GHz{})".format(
             p["l"], p["c"], p["f_res_hz"] / 1e9, "" if p["c_from"] == "value" else ", C from the area") for p in pairs[:5]))
     diagnostics.append({"severity": "info", "source": "work/stability.json", "message": head_msg})
-    return {"contract": na.CONTRACT, "status": status, "tool": tool, "input_files": None,
+    return {"contract": na.CONTRACT, "status": status, "tool": tool, "input_files": read[0],
             "outputs": [{"path": na.display_path(path, root), "sha256": na.sha256(path), "bytes": os.path.getsize(path), "role": "stability_diagnosis"},
                         {"path": na.display_path(deck, root), "sha256": na.sha256(deck), "bytes": os.path.getsize(deck), "role": "deck"},
                         {"path": na.display_path(log_path, root), "sha256": na.sha256(log_path), "bytes": os.path.getsize(log_path), "role": "log"}],

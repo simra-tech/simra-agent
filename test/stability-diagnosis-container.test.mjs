@@ -5,7 +5,9 @@
 // resonance, so it has no density of its own. What the test shows, for ihp-sg13g2 and for sky130A:
 // 1. simulate writes the 2-port of the bench with wrs2p (real ngspice, the model library of the PDK);
 // 2. stability_diagnosis finds the resonance on node a in the simulation, and pairs the inductor with the MIM device
-//    at the frequency that the pack facts give (within 5 % of the simulated resonance).
+//    at the frequency that the pack facts give (within 5 % of the simulated resonance);
+// 3. input_files of the record has the deck, the Touchstone file, the pack (role "technology") and the model
+//    library of the PDK, and is complete.
 // It runs only with SIMRA_TEST_IMAGE, an image with ngspice, python3 and both PDKs under /foss/pdks (optional:
 // SIMRA_TEST_ENGINE, SIMRA_TEST_CPUS). A skipped case is reported as skipped: that check did not run.
 
@@ -84,6 +86,11 @@ for (const c of cases) {
 		// The simulation with the model of the PDK agrees with the estimate: the area capacitance without the perimeter part.
 		const node = out.nodes.find((n) => n.node === "a");
 		assert.ok(Math.abs(node.resonance_hz / pair.f_res_hz - 1) < 0.05, `simulated ${node.resonance_hz} Hz, pair ${pair.f_res_hz} Hz`);
+		const roles = new Set(result.input_files.files.map((f) => f.role));
+		for (const role of ["deck", "touchstone", "technology", "model"]) assert.ok(roles.has(role), `no input file with the role ${role}: ${JSON.stringify([...roles])}`);
+		assert.equal(result.input_files.complete, true, why(result));
+		assert.ok(result.input_files.files.some((f) => f.role === "technology" && f.path.endsWith(`${c.pack}/technology.json`)));
+		assert.equal(result.input_files.files.find((f) => f.role === "touchstone").sha256, s2p.sha256);
 		t.diagnostic(`${c.pdk}: pair ${(pair.f_res_hz / 1e9).toFixed(3)} GHz (${(farad * 1e15).toFixed(1)} fF from the pack), simulated resonance ${(node.resonance_hz / 1e9).toFixed(3)} GHz`);
 	});
 }

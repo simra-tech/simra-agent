@@ -1239,6 +1239,10 @@ the adapter has none of them. The capacitance of a device is an estimate (densit
 says so in `c_from`. Without these facts for the PDK, only the ideal C is paired: `capacitors.status` of
 `work/stability.json` is then `not run` with the reason, and a warning names the PDK devices on the suspect nodes.
 
+The record lists the files that the numbers come from in `input_files`, each with its hash: the deck and its include
+files, the Touchstone file (role `touchstone`), the technology pack (`technology`), the model libraries, and the
+`.spiceinit` of the run with its OSDI models. A named file that is not found makes the list incomplete, with a warning.
+
 The Touchstone file is a version 1 2-port S-parameter file (name `.s2p`, as `wrs2p` of ngspice writes it). The option
 line has the defaults of the Touchstone specification: GHz, S, MA and R 50 for a word that is not there. The operation
 refuses another file: Y, Z, G or H parameters, another port count (for example `.s3p`), Touchstone version 2, a

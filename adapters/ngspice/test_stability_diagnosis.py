@@ -1,6 +1,7 @@
 """Tests of the stability_diagnosis operation. The mu and netlist parts need no simulator; the node impedance run
 needs ngspice (no PDK: the circuit has ideal elements only)."""
 
+import hashlib
 import json
 import math
 import os
@@ -136,15 +137,24 @@ class Unit(unittest.TestCase):
                 os.mkdir(os.path.join(root, "work"))
                 with open(os.path.join(root, name), "w") as fh:
                     fh.write(text)
-                resp = sd.stability_diagnosis({"contract": na.CONTRACT, "root": root, "work_dir": os.path.join(root, "work"),
-                                               "experiment": "t", "operation": "stability_diagnosis",
-                                               "inputs": {"deck": "bench.spice", "touchstone": name, "band_hz": [1e9, 1e9]}})
+                with mock.patch.dict(os.environ):
+                    os.environ.pop("PDK", None)  # no technology pack: the bench has ideal elements only
+                    resp = sd.stability_diagnosis({"contract": na.CONTRACT, "root": root, "work_dir": os.path.join(root, "work"),
+                                                   "experiment": "t", "operation": "stability_diagnosis",
+                                                   "inputs": {"deck": "bench.spice", "touchstone": name, "band_hz": [1e9, 1e9]}})
                 self.assertEqual(resp["status"], "failed")
                 self.assertIn(reason, resp["diagnostics"][0]["message"])
                 self.assertEqual(sorted(resp["measurements"]), sorted(n for n, _ in sd.MEASUREMENTS))
                 for m in resp["measurements"].values():
                     self.assertEqual((m["value"], m["status"]), (None, "failed"))
                 self.assertEqual(os.listdir(os.path.join(root, "work")), [])
+                # The record names the files that the refusal comes from, with their hashes.
+                self.assertIsNotNone(resp["input_files"])
+                files = {f["role"]: f for f in resp["input_files"]["files"]}
+                self.assertEqual((sorted(files), resp["input_files"]["complete"]), (["deck", "touchstone"], True))
+                self.assertEqual((files["touchstone"]["path"], files["touchstone"]["sha256"], files["touchstone"]["bytes"]),
+                                 (name, hashlib.sha256(text.encode()).hexdigest(), len(text)))
+                self.assertEqual(files["deck"]["sha256"], hashlib.sha256(DECK.encode()).hexdigest())
 
     def pairs(self, cap_line, caps, c_expected):
         """The pairs of the tank with this capacitor line at the resonance of 1 nH and c_expected."""
@@ -254,12 +264,41 @@ class WithNgspice(unittest.TestCase):
         self.assertIn("mu min", resp["diagnostics"][-1]["message"])
         self.assertEqual(out["element_pairs"][0]["c_from"], "value")
 
-    def run_tank(self, cap_line, env):
+    def test_input_files_list_what_the_run_read(self):
+        """A completed diagnosis names the deck, its include file, the Touchstone file, the technology pack and the
+        model library, each with the hash of the file. Before, input_files was null."""
+        packs = demo_technology_dir(self)
+        bench = TANK.format(cap="Xc a 0 plate_cap wid=20 len=10 m=3") + '.include "load.inc"\n.end\n'
+        resp, out, _ = self.run_tank(None, {"SIMRA_TECHNOLOGY_DIR": packs, "PDK": "demo1"}, bench=bench, extra={"load.inc": "Rload p2 0 1k\n"})
+        self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+        self.assertIsNotNone(resp["input_files"])
+        self.assertTrue(resp["input_files"]["complete"])
+        files = {f["role"]: f for f in resp["input_files"]["files"]}
+        self.assertEqual(sorted(files), ["deck", "include", "model", "technology", "touchstone"])
+        self.assertEqual([files[r]["path"] for r in ("deck", "include", "model", "touchstone")], ["bench.spice", "load.inc", "demo.lib", "t.s2p"])
+        self.assertEqual(os.path.realpath(files["technology"]["path"]), os.path.realpath(os.path.join(packs, "demo", "technology.json")))
+        self.assertEqual(files["deck"]["sha256"], hashlib.sha256(bench.encode()).hexdigest())
+        self.assertEqual(files["model"]["sha256"], hashlib.sha256(DEMO_LIB.encode()).hexdigest())
+        with open(os.path.join(packs, "demo", "technology.json"), "rb") as fh:
+            self.assertEqual(files["technology"]["sha256"], hashlib.sha256(fh.read()).hexdigest())
+        self.assertIn("rload 1k", " ".join(" ".join(s["elements"]) for s in out["suspects"]))  # the include file is in the circuit
+        # Control: a run without a pack and without a library lists the deck and the Touchstone file, and is complete.
+        resp, _, _ = self.run_tank("Ctank a 0 600f", {"SIMRA_TECHNOLOGY_DIR": packs}, libs=[])
+        self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+        self.assertEqual(sorted(f["role"] for f in resp["input_files"]["files"]), ["deck", "touchstone"])
+        self.assertTrue(resp["input_files"]["complete"])
+        # An include file that is not there: the list is not complete, and a warning names the file.
+        resp, _, _ = self.run_tank(None, {"SIMRA_TECHNOLOGY_DIR": packs}, libs=[], bench=TANK.format(cap="Ctank a 0 600f") + '.include "gone.inc"\n.end\n')
+        self.assertFalse(resp["input_files"]["complete"])
+        self.assertTrue(any("not hashed, file not found: gone.inc" in d["message"] for d in resp["diagnostics"]), resp["diagnostics"])
+
+    def run_tank(self, cap_line, env, bench=None, extra=None, libs=None):
         """The diagnosis of the tank bench with a PDK capacitor of the demo library, at the resonance of 600 fF."""
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
         os.mkdir(os.path.join(root, "work"))
-        for name, text in (("bench.spice", TANK.format(cap=cap_line) + ".end\n"), ("demo.lib", DEMO_LIB)):
+        texts = dict({"bench.spice": bench or TANK.format(cap=cap_line or "") + ".end\n", "demo.lib": DEMO_LIB}, **(extra or {}))
+        for name, text in texts.items():
             with open(os.path.join(root, name), "w") as fh:
                 fh.write(text)
         f0 = 1 / (2 * math.pi * math.sqrt(1e-9 * 600e-15))
@@ -267,12 +306,17 @@ class WithNgspice(unittest.TestCase):
             fh.write(s2p([(0.98 * f0, 0.8, 0.2, 0.2, 0.8), (f0, 0.8, 0.19, 0.19, 0.8), (1.02 * f0, 0.8, 0.2, 0.2, 0.8)]))
         request = {"contract": na.CONTRACT, "root": root, "work_dir": os.path.join(root, "work"), "experiment": "t",
                    "operation": "stability_diagnosis", "response_path": os.path.join(root, "response.json"),
-                   "inputs": {"deck": "bench.spice", "libs": [{"path": "demo.lib", "section": "tt"}], "touchstone": "t.s2p", "window": 0.3}}
-        with mock.patch.dict(os.environ, env):
+                   "inputs": {"deck": "bench.spice", "libs": [{"path": "demo.lib", "section": "tt"}] if libs is None else libs,
+                              "touchstone": "t.s2p", "window": 0.3}}
+        # The run has its own environment: no .spiceinit of the machine (it can name model files of a PDK).
+        with mock.patch.dict(os.environ, dict(env, SPICE_USERINIT_DIR=root, HOME=root)):
             if "PDK" not in env:
                 os.environ.pop("PDK", None)
             resp = sd.stability_diagnosis(request)
-        with open(os.path.join(root, "work", "stability.json")) as fh:
+        path = os.path.join(root, "work", "stability.json")
+        if not os.path.isfile(path):
+            return resp, None, f0
+        with open(path) as fh:
             return resp, json.load(fh), f0
 
     def test_pdk_capacitor_of_the_pack_is_paired(self):
@@ -295,7 +339,7 @@ class WithNgspice(unittest.TestCase):
         self.assertEqual(resp["status"], "completed", resp["diagnostics"])
         self.assertEqual((resp["measurements"]["element_pairs"]["value"], out["capacitors"]["status"]), (0, "not run"))
         warning = [d["message"] for d in resp["diagnostics"] if d["severity"] == "warning"]
-        self.assertTrue(warning and "xc plate_cap" in warning[0] and "PDK is not set" in warning[0], warning)
+        self.assertTrue(any("xc plate_cap" in w and "PDK is not set" in w for w in warning), warning)
 
 
 if __name__ == "__main__":
