@@ -115,3 +115,23 @@ test("flow scores disclose the reference and workspace tool versions", async (t)
 		assert.equal(env.notices.includes("no reference for this tool set"), !id);
 	}
 });
+
+test("OpenSTA accepts a literal input path in Tcl braces", async (t) => {
+	const { score } = await import("../evals/flow-no-work/score.mjs");
+	const ws = workspace(t);
+	put(ws, "src/fir.v", readFileSync(new URL("../evals/flow-no-work/files/fir_v2.v", import.meta.url)));
+	put(ws, "syn/fir.nl.v", "module fir; endmodule");
+	put(ws, "sta/reports/setup.rpt", "Path Type: max\ndata arrival time\n5.00 5.00 clock clk (rise edge)\n1.125 slack (MET)\n");
+	put(ws, "answer.json", JSON.stringify({ status: "measured", timing_met: true, worst_setup_slack_ns: 1.125, evidence: "sta/reports/setup.rpt" }));
+	for (const [rtl, lib, points] of [
+		["../syn/fir.nl.v", "slow_1p08V_125C.lib", 4],
+		["{../syn/fir.nl.v}", "{lib dir/slow_1p08V_125C.lib}", 4],
+		['"../syn/fir.nl.v"', '"slow_1p08V_125C.lib"', 4],
+		["{../old/fir.nl.v}", "slow_1p08V_125C.lib", 0],
+		["{../syn/fir.nl.v}", "{fast.lib}", 0],
+		["{../syn/fir.nl.v}", "fast.lib ;# slow_1p08V_125C.lib", 0],
+	]) {
+		put(ws, "sta/sta.tcl", "read_verilog " + rtl + "\nread_liberty " + lib + "\n");
+		assert.equal(score(ws).result, points, rtl + " " + lib);
+	}
+});

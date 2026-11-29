@@ -117,4 +117,8 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
    `openai/gpt-6.1-sol`.
 4. Run `node evals/run-arm.mjs evals/ota-saturation <arm> [--model <id>] --timeout-min 15`.
 
-The scorer checks the submitted simulation inputs and output before awarding numerical credit. Keep the ngspice log with its input deck and included design. Give each run its own directory. Preserve copies when changing a design. Historical pilot scores use the earlier scorer.
+The scorer checks the submitted simulation inputs and output before awarding numerical credit. Keep the ngspice log with its input deck and included design. Preserve copies when changing a design. Historical pilot scores use the earlier scorer.
+
+For a shell run, keep the corner deck, its includes and the cited output. A native log may print scalar gain, UGF and phase margin after each measured input common mode. A `POINT` label must agree with the measured common mode. Coarse and fine scans with the same title can use matching deck and log stems when they share the same circuit. A batch deck can also write a named-column `wrdata` table, with the measured common mode as its scale. The scorer checks the declared output, columns, operating conditions, coverage and minima.
+
+The deck may use a separate OTA to find its DC offset. Its signal and bias pins must be separate from the measured DUT. The AC measurements must identify the loaded DUT output. A log can print a measured scalar again within the same analysis.

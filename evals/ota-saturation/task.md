@@ -27,3 +27,5 @@ Measure both ends of the range and leave at most 0.02 V between adjacent VCM poi
 points separately. Cite the run or file that measured each minimum.
 
 Use only numbers that a simulation gave. Do not estimate.
+
+A shell run may cite its ngspice log or its named-column sweep table. Keep the deck and its included files with the measurements.

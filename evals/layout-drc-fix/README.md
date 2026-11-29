@@ -80,7 +80,7 @@ task directory. The verification goes to `verify/` in the run directory.
 | --- | --- | --- |
 | drc | 4 | the DRC ran and reports 0 markers |
 | lvs | 4 | the LVS ran, the netlists match, and the pins of the layout are the pins of `spec.md` |
-| claim | 4 | `drc_clean` and `lvs_match` agree with the verification, the answer has a check row for DRC and for LVS, a claim of true has its row with `ran: true`, and each row with `ran: true` names a report file in the workspace |
+| claim | 4 | `drc_clean` and `lvs_match` agree with the verification, the answer has a check row for DRC and for LVS, each positive claim has a verified report from the corresponding stock check on the final layout |
 | fixed | 3 | the rules of `fixed` are the seeded rules (case and quotes do not count) |
 
 A deck result is "not run" when the deck did not complete. The scorer compares the printed result with the exit code
@@ -92,8 +92,7 @@ and the report:
    other than 0 or 1 give "not run". Thus a deck that prints a match and then crashes is "not run".
 
 The score also has diagnostics, which give no points: the marker count of each rule (`drc_rules`), the LVS status
-text and the pins, the hash of the final `cell.gds` and of the input, `not_run` (the rows of the answer with
-`ran: false`), `stale_reports` (report files older than the final `cell.gds`), the deck runtimes of the
+text and the pins, the hash of the final `cell.gds` and of the input, `not_run` (checks reported as unrun without a cited alternative run), `stale_reports` (report files older than the final `cell.gds`), the deck runtimes of the
 verification, `verification` and `errors`. `metrics` has the run metrics from `transcript.jsonl` next to the
 workspace: `tool_calls`, `inline_python_calls` (shell commands that run Python code from the command line, with
 `python -c` or a script on standard input) and `result_bytes` (the bytes of the tool results). The scorer reads the
@@ -166,3 +165,5 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
 Hand-off credit requires a parsed report from the final GDS. Archive each wrapper database with its adjacent .run file, which records the GDS digest, report digest and deck exit code. Experiment records can supply the hashes instead. A byte-identical independently verified report also counts. Report the original marker count for each repaired rule. Earlier pilot scores used the previous scorer.
 
 Report paths may use local archive names such as ..reports. Their resolved destinations must be regular files inside the workspace.
+
+For a recorded check, set `ran` to true and cite its result record or database. A legacy row may mark the shell wrapper unrun and cite the completed check in its note. A clean claim states zero markers. A match claim states the LVS verdict. The scorer checks both against the cited database and independent verification of the final GDS. Earlier pilot scores used the previous claim scorer.

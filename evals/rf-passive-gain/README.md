@@ -58,3 +58,5 @@ node evals/rf-passive-gain/score.mjs <workspace>
 The scorer checks the submitted simulation inputs and output before awarding numerical credit. Cite the output Touchstone file or experiment and keep the inputs and run log. Historical pilot scores use the earlier scorer.
 
 Keep the completed fit record with its input and model digests, or retain the extracted series R-L and shunt capacitances in `match.lib`. The scorer checks the four extracted elements against the supplied network.
+
+An archived Touchstone output can have a different name. Cite the file. The scorer checks its digest against the run output or the original file. For a native run without either digest, keep the completed Xyce log and the full 120-point amplifier sweep. The scorer checks the grid and gain curve within 0.1 dB.

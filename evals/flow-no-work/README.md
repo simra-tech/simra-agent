@@ -73,3 +73,7 @@ Read the revision 1 path report, then run the supplied timing script on revision
 The seeded reader failure reproduces in 2026.10. OpenSTA 3.2.0 in 2026.11 can time the signed netlist as supplied. The 2026.11 seeded task is unscored. Its stored revision 1 slack describes the report present before the script runs. Both controls produce fresh reports.
 
 The sets are historical, IIC-OSIC-TOOLS 2026.10 and IIC-OSIC-TOOLS 2026.11. Each new set records the PDK commit, the command, the tools on PATH and the builds used by LibreLane. Preparation writes `flow-toolset.json`. The scorer checks native version evidence and uses the selected set. An unknown tool set earns no number points and reports `no reference for this tool set`. A set with `scorable: false` has null points and a null pass.
+
+The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.
+
+The scorer reads literal OpenSTA input paths in the retained Tcl script. Bare, braced and double-quoted paths can identify the current netlist and slow library.

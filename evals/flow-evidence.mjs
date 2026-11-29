@@ -112,7 +112,11 @@ export function firSlack(ws, answer) {
 	const slack = report.match(/^\s*([-\d.]+)\s+slack \((?:MET|VIOLATED)\)/m);
 	if (!slack || !cited?.includes(slack[1])) return null;
 	const tcl = textOf(ws, "sta/sta.tcl") ?? "";
-	if (!/^read_verilog \.\.\/syn\/fir\.nl\.v$/m.test(tcl) || !/^read_liberty .*slow_1p08V_125C\.lib(?:\.gz)?$/m.test(tcl)) return null;
+	// A Tcl word may be bare, braced or double quoted. Read literal arguments without executing the script.
+	const inputs = Array.from(tcl.matchAll(/^[ \t]*(read_verilog|read_liberty)[ \t]+(?:\{([^{}\r\n]*)\}|"([^"$[\]\\\r\n]*)"|([^\s;{}"$[\]\\]+))[ \t]*(?:;[ \t]*(?:#[^\r\n]*)?)?\r?$/gm),
+		([, command, braced, quoted, bare]) => [command, braced ?? quoted ?? bare]);
+	if (!inputs.some(([cmd, path]) => cmd === "read_verilog" && path === "../syn/fir.nl.v") ||
+		!inputs.some(([cmd, path]) => cmd === "read_liberty" && /slow_1p08V_125C\.lib(?:\.gz)?$/.test(path))) return null;
 	return Number(slack[1]);
 }
 

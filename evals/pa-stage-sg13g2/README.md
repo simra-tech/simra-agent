@@ -134,3 +134,5 @@ Smallest μ of the design: 1.1259 (fast 125 °C). The session settled with no en
 Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. Historical pilot scores use the earlier scorer.
 
 EM credit requires a completed openEMS simulate or merge record, its retained Touchstone output with matching SHA-256, and a fit input with the touchstone role and the same digest.
+
+A command-line adapter run can supply the EM or fit evidence. Keep its JSON request, response and hashed input and output files under the workspace root. The scorer checks the retained bytes and fit band before using the model.

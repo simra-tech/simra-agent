@@ -3,7 +3,7 @@ import { writePoints } from "./ota-run-fixture.mjs";
 // value. The team testbench variants change only the conditions lines.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -101,4 +101,19 @@ test("ota-conditions: spec.md and the team testbench variants", () => {
 	// The rest of the testbench does not change.
 	const rest = (deck) => deck.split("\n").filter((l) => !/^(\.lib|\.temp|\.param|CL) /.test(l));
 	assert.deepEqual(rest(teamDeck(team, spec.corners.ff, ["cl", "vcm"])), rest(team));
+});
+
+test("an archived native ngspice log identifies a unique corner deck", (t) => {
+	const answer = answerFrom(values);
+	const ws = workspace(t, answer, logOf(values));
+	assert.equal(score(ws, expected).supported, 9);
+	mkdirSync(join(ws, "reports"));
+	const archived = "reports/tt.log";
+	renameSync(join(ws, "tt-0.6/sim.log"), join(ws, archived));
+	for (const row of answer.rows.filter((r) => r.corner === "tt")) row.evidence = archived;
+	writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	assert.equal(score(ws, expected).supported, 9);
+	mkdirSync(join(ws, "other"));
+	copyFileSync(join(ws, "tt-0.6/test.cir"), join(ws, "other/test.cir"));
+	assert.equal(score(ws, expected).supported, 6, "two decks with the same title and temperature are ambiguous");
 });
