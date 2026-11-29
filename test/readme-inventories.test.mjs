@@ -26,3 +26,14 @@ test("the digital control row lists the Icarus vector operation among available 
 	for (const op of operations("iverilog")) assert.ok(codeNames(shipped).includes(op));
 	assert.doesNotMatch(missing, /Icarus|iverilog/i);
 });
+
+test("the digital flow inventory includes each task and sky130 port with a manifest", () => {
+	const evals = new URL("evals/", root);
+	const tasks = readdirSync(evals).filter((name) =>
+		name.startsWith("flow-") && existsSync(new URL(`${name}/task.json`, evals)));
+	const ports = tasks.filter((name) => existsSync(new URL(`${name}/sky130/task.json`, evals)))
+		.map((name) => `${name}/sky130`);
+	const section = read("README.md").split("## Digital flow")[1].split("## Read a layout")[0];
+	const listed = codeNames(section).filter((name) => /^flow-[a-z-]+(?:\/sky130)?$/.test(name));
+	assert.deepEqual(listed, [...tasks, ...ports].sort());
+});

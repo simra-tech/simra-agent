@@ -2095,12 +2095,19 @@ The pi extension has three checks on a shell command of the agent:
 Yosys and Verilator have no adapter. Each has entries in the [workaround registry](#workaround-registry).
 `preflight` reads their versions.
 
-Eight demo tasks are in `evals/flow-*`: `flow-setting-effect`, `flow-evidence-level`, `flow-no-work`,
-`flow-vacuous-checker`, `flow-corner-label`, `flow-repair-progress`, `flow-step-replay` and `flow-handoff`. The first
-five have a control variant. All of them use IHP SG13G2; no task uses a second PDK. They are not decision benchmarks.
-The README of each task has the pilot counts of 2026-11-20 (3 to 5 runs for each arm and model, 1 run for each model
-in a control variant; a count is not a rate). In six tasks, the harness without the digital adapters passes all runs
-too.
+The demo tasks in `evals/` are:
+
+- `flow-setting-effect`, `flow-evidence-level`, `flow-no-work`, `flow-vacuous-checker`, `flow-corner-label`,
+  `flow-repair-progress`, `flow-step-replay` and `flow-handoff`.
+- `flow-heavy-queue`, `flow-invalid-slack`, `flow-owner-decision`, `flow-pass-rule-changed`,
+  `flow-required-corners`, `flow-spef-no-resistance` and `flow-timing-not-run`.
+
+Two tasks also have sky130A ports: `flow-invalid-slack/sky130` and `flow-spef-no-resistance/sky130`.
+
+The 2026-11-20 pilot covered the eight IHP SG13G2 tasks in the first bullet. The first five had control
+variants. Each task README gives the counts (3 to 5 runs per arm and model, one run per model in a control
+variant). In six of those tasks, the harness without the digital adapters also passed every run. These demo
+pilots are not decision benchmarks.
 
 ## Read a layout
 
