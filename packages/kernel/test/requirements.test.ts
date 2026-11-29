@@ -583,3 +583,12 @@ test("requirements: experiment_inputs of a condition apply to one experiment onl
 	const bad = { ...file, conditions: { hot: { experiment_inputs: { nope: {} } } } } as unknown as RequirementsFile;
 	assert.match(validateRequirements(bad).join("\n"), /experiment_inputs.nope: experiment "nope" is not defined/);
 });
+
+test("a requirements template with pass_rule is rejected before launch", async (t) => {
+	const file = structuredClone(amplifier) as RequirementsFile;
+	Object.assign(file.experiments.ac, { pass_rule: { file: "rule.txt" } });
+	assert.match(validateRequirements(file).join("\n"), /experiment "ac".*pass_rule/);
+	const root = designRoot(t, file);
+	await assert.rejects(runCheck({ root }), /pass_rule/);
+	assert.equal(listExperiments(root).length, 0);
+});

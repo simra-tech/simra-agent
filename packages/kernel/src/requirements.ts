@@ -364,6 +364,7 @@ export function validateRequirements(file: RequirementsFile): string[] {
 	};
 	for (const [name, e] of Object.entries(experiments)) {
 		if (!e.adapter || !e.operation) errors.push(`experiment "${name}": adapter and operation are required`);
+		if ("pass_rule" in e) errors.push(`experiment "${name}": pass_rule is supported by run and jobs. Define the check limits in requirements.`);
 		cites(`experiment "${name}"`, e.assumptions);
 		if (e.decisions !== undefined && !(Array.isArray(e.decisions) && e.decisions.every((x) => typeof x === "string" && x))) errors.push(`experiment "${name}": decisions must be a list of decision ids (simra/decisions)`);
 	}
