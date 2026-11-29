@@ -1,24 +1,3 @@
-
-Note: No compatibility mode selected!
-
-
-Circuit: * simra ngspice adapter: top level for experiment meas-no-control
-
-Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
-
-Using SPARSE 1.3 as Direct Linear Solver
-
-Initial Transient Solution
---------------------------
-
-Node                                   Voltage
-----                                   -------
-x                                            1
-v1#branch                               -0.001
-
-
-No. of Data Rows : 59
-
   Measurements for Transient Analysis
 
 
@@ -27,18 +6,4 @@ Error: measure  tcross  when(WHEN) : out of interval
 
 vend                =  1.00000e+00
 
-
-Total analysis time (seconds) = 0.000217662
-
-Total elapsed time (seconds) = 0.004 
-
-Total DRAM available = 32027.699 MB.
-DRAM currently available = 5402.738 MB.
-Maximum ngspice program size =   26.723 MB.
-Current ngspice program size =   13.512 MB.
-
-Shared ngspice pages =   11.148 MB.
-Text (code) pages =    5.543 MB.
 Stack = 0 bytes.
-Library pages =    2.371 MB.
-
