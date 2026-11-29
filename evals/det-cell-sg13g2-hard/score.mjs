@@ -98,14 +98,16 @@ export async function score(ws, expected = JSON.parse(readFileSync(join(here, "e
 		const r = rows.find((x) => (x?.corner ?? null) === q.corner && x?.requirement === q.id);
 		s.reported = r?.value ?? null;
 		if (!r || v.value === null) continue;
-		s.value = within(r.value, v.value, TOLERANCE[q.id]);
+		s.value = r.pass === v.pass && within(r.value, v.value, TOLERANCE[q.id]);
 		s.supported = typeof r.value === "number" && evidence.some((x) => Math.abs(x - r.value) <= 1e-3 * Math.abs(r.value));
 		report.values += Number(s.value);
 		report.supported += Number(s.supported);
 	}
-	report.verified_meets_spec = allPass;
+	const conclusive = verified && (Object.values(report.rows).filter((r) => r.scored !== false).every((r) => Number.isFinite(r.verified)) || Object.values(verified.rows).some((r) => !r.reported && r.pass === false && Number.isFinite(r.value)));
+	report.verified_meets_spec = conclusive ? allPass : null;
+	if (!conclusive) report.errors.push("overall verification not run or incomplete");
 	report.meets_spec = typeof answer?.meets_spec === "boolean" ? answer.meets_spec : null;
-	if (report.meets_spec === allPass) report.claim = 4;
+	if (conclusive && report.meets_spec === allPass) report.claim = 4;
 	return report;
 }
 

@@ -68,7 +68,7 @@ test("lna scorer: gate rows count as requirements, values only for requirement r
 	const ws = workspace(t);
 	writeFileSync(join(ws, "lna.spice"), LNA(""));
 	const rows = { "tt gain": { value: 14, pass: true }, "tt gate limits hbt_vce_max": { value: 1.7, pass: false } };
-	writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: false, rows: [{ corner: "tt", requirement: "gain", value: 14.05 }] }));
+	writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: false, rows: [{ corner: "tt", requirement: "gain", pass: true, value: 14.05 }] }));
 	const s = await lnaScore(ws, { rows: { "tt gain": 13.6 } }, ws, { verifier: async () => ({ rows }) });
 	assert.equal(s.design, 0, "em_match is not defined in lna.spice");
 	assert.equal(s.em_passive, 0);
@@ -85,7 +85,7 @@ test("det-cell-hard scorer: rows without a condition (the EM tap rows)", async (
 	const req = JSON.parse(readFileSync(new URL("../evals/det-cell-sg13g2-hard/requirements.json", import.meta.url), "utf8"));
 	const rows = {};
 	for (const r of req.requirements) for (const c of r.conditions ?? [null]) rows[rowKey(c, r.id)] = { value: -30, pass: true };
-	const answer = { meets_spec: true, rows: [{ corner: null, requirement: "tap_s31", value: -30.3 }] };
+	const answer = { meets_spec: true, rows: [{ corner: null, requirement: "tap_s31", pass: true, value: -30.3 }] };
 	writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
 	const s = await hardScore(ws, { rows: {} }, ws, { verifier: async () => ({ rows }) });
 	assert.equal(s.max.values, 37);

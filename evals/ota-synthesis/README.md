@@ -268,3 +268,5 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
 4. Run `node evals/run-arm.mjs evals/ota-synthesis/<pdk> <arm> [--model <id>] --timeout-min 30`.
 
 The design check accepts ngspice // comments before continuation lines. Earlier pilot scores used the previous check.
+
+Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. The scorer also checks the reported area, worst-point VCM and the cited sweep output. Historical pilot scores use the earlier scorer.

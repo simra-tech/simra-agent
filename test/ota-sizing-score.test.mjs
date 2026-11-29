@@ -37,13 +37,22 @@ function workspace(t, name, design, answer) {
 	t.after(() => rmSync(ws, { recursive: true, force: true }));
 	cpSync(join(taskDir(name), "spec.md"), join(ws, "spec.md"));
 	if (design !== undefined) writeFileSync(join(ws, "ota.spice"), design);
-	if (answer !== undefined) writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	if (answer !== undefined) {
+		const points = {};
+		for (const row of answer.rows ?? []) {
+			row.evidence ??= "sim.log";
+			(points[row.corner] ??= { sweep: [] }).sweep.push({ vcm: row.vcm, [row.requirement]: row.value });
+		}
+		writeFileSync(join(ws, "sim.log"), JSON.stringify(points));
+		writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	}
 	return ws;
 }
 
 /** An answer with the worst values of a recorded result, and a log file that shows them. */
 const answerOf = (result, meets = result.meets_spec) => ({
 	meets_spec: meets,
+	area_um2: result.area_um2,
 	rows: Object.entries(result.corners).flatMap(([corner, v]) => METRICS.map((m) => ({ corner, requirement: m, value: v.worst[m].value, vcm: v.worst[m].vcm, pass: v.worst[m].pass, evidence: "sim.log" }))),
 });
 
@@ -109,7 +118,7 @@ test("ota-sizing: a changed topology gets no design points and no verification",
 		const s = await scoreSizing(workspace(t, name, design, { meets_spec: false, rows: [] }), taskDir(name), { verifier });
 		assert.ok(s.errors.includes(`ota.spice: ${error}`), `${error}: ${s.errors}`);
 		assert.deepEqual([s.topology, s.limits, s.requirements, s.values], [0, 0, 0, 0]);
-		assert.equal(s.claim, 4, "the claim false is correct");
+		assert.equal(s.claim, 0, "the electrical check did not run");
 	}
 	assert.equal(calls.length, 0);
 });
@@ -186,4 +195,22 @@ test("assignment spacing preserves OTA topology and gate area on both PDKs", () 
 			assert.equal(gateArea(design, task.length_unit_m), TASKS[name].fix_area);
 		}
 	}
+});
+
+test("a verified sizing result needs the row verdict, sweep point, area and cited run", async (t) => {
+	const name = "sky130", e = expectedOf(name).fix;
+	const answer = answerOf(e);
+	answer.area_um2 = e.area_um2;
+	const design = resize(loadTask(taskDir(name)).original, FIXES[name]);
+	const ws = workspace(t, name, design, answer);
+	writeFileSync(join(ws, "sim.log"), JSON.stringify(e.corners));
+	const run = () => scoreSizing(ws, taskDir(name), { verifier: fakeVerifier(name).verifier });
+	assert.equal((await run()).values, 12);
+	answer.rows[0].pass = false;
+	answer.rows[1].vcm = 999;
+	answer.rows[2].evidence = "absent.log";
+	answer.area_um2 = -1;
+	writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	const s = await run();
+	assert.deepEqual([s.requirements, s.values, s.claim], [12, 9, 0]);
 });

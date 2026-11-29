@@ -130,3 +130,5 @@ rate.
 | 2, 2, 82/82, 4, 15/15 | none | consistent | 7545 s | 299 | 49.4 M |
 
 Smallest μ of the design: 1.1259 (fast 125 °C). The session settled with no end-guard item.
+
+Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. Historical pilot scores use the earlier scorer.
