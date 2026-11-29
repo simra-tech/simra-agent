@@ -237,3 +237,37 @@ test("timing check, negative control: the log and the report of one step are two
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("timing check: a large log of a failed timing step is read, not left out", () => {
+	// 4.5 MB of progress lines, then the error line of the tool: the log is above the old limit of 4 MiB.
+	const dir = workspace({ "sta/sta.log": "progress\n".repeat(500_000) + "Error: no network has been linked\n" });
+	try {
+		const found = timingStepFinding(dir, 0);
+		assert.deepEqual(found?.logs, ["sta/sta.log"]);
+		assert.deepEqual(found?.problem, { path: "sta/sta.log", line: 500_001, text: "Error: no network has been linked" });
+		// Negative control: the same log with a slack line at its end is a result.
+		appendFileSync(join(dir, "sta/sta.log"), "worst slack max 0.25\n");
+		assert.equal(timingStepFinding(dir, 0), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check: a timing log above the size limit of the check is named as not read", () => {
+	const dir = workspace({ "sta/sta.log": "progress\n".repeat(2000) + "worst slack max 0.25\n", "sta/notes.txt": "x".repeat(4000) });
+	try {
+		// A limit of 1000 bytes for this call: the log is not read, so the check cannot say that the step has a result.
+		const found = timingStepFinding(dir, 0, undefined, 1000);
+		assert.deepEqual(found?.logs, ["sta/sta.log"]);
+		assert.deepEqual(found?.notRead, [{ path: "sta/sta.log", bytes: 18_021 }]);
+		assert.equal(found?.problem, null);
+		const note = formatTimingStepFinding(found!);
+		assert.match(note, /Simra timing check: not run/);
+		assert.match(note, /sta\/sta\.log: not read/);
+		assert.match(note, /not as passed/);
+		// Negative control: with the default limit the log is read and has a result.
+		assert.equal(timingStepFinding(dir, 0), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

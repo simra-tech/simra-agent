@@ -78,7 +78,9 @@ paths is a result. One command can run more than one timing step, for example on
 last run says that the tool had no design (`no network has been linked`, `is not a verilog module`, a syntax error)
 gets the note `Simra timing check: not run for <log>` also when another file of the command has a slack line: that
 line is the result of another step. A log without such a line gives no note then, because the log and the report of
-one step can be two files. The step directories of a LibreLane run are not part of this check.
+one step can be two files. The check reads a log in pieces, up to 64 MB. A file above 64 MB with the name of a
+timing log is not read: the note names it with `not read` and its size, because the check does not know if this step
+has a result. The step directories of a LibreLane run are not part of this check.
 
 The command check is another hook, off by default (`SIMRA_COMMAND_CHECK=on`): after a shell command with exit code
 0, it adds the logs with error lines and the empty result files that the command wrote. In the pilots of
