@@ -743,6 +743,28 @@ By default (`SIMRA_CONTEXT=lean`) the pi extension changes the messages before e
 `SIMRA_CONTEXT=full` keeps every message as pi sends it (the earlier mode). `evals/run-arm.mjs --context lean|full`
 sets the variable in the sandbox and writes the mode to `score.json`.
 
+## Adapter list
+
+A model call carries the description of every tool. The description of `run_experiment` lists the adapters. By
+default (`SIMRA_ADAPTER_CATALOG` not set) the list is short: one line per operation, with the first sentence of
+its description in `adapter.json`. The inputs, the measurements and the limits of an operation are not in the list.
+
+1. The tool `adapter_help` (pi extension) and the command `npx simra adapters <adapter> [<operation>]` (plain CLI)
+   give the full description of one operation, or of every operation of an adapter. `npx simra adapters` prints
+   the short list. Both include the adapters of `adapter_dirs` in `simra.config.json`.
+2. The prompt rules tell the agent to read the description with `adapter_help` before the first call of an
+   operation.
+3. When the agent calls an operation that it did not read, the run is done as asked, and the full description
+   comes after the summary of the result, once per operation in a session (`run_experiment`, `run_jobs`). The agent
+   can then compare the inputs of its call with the description.
+
+`SIMRA_ADAPTER_CATALOG=full` puts the full description of every operation in the description of `run_experiment`
+(the earlier form). The tool `adapter_help` is then not registered.
+
+Size with the adapters of this repository: the tool definitions of the extension have 74 183 characters in the full
+form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
+8 472).
+
 ## Read an output
 
 The pi tool `read_output` reads one output file of an experiment (`file`: a path in the design root, or

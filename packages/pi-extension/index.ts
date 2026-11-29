@@ -39,7 +39,9 @@ import {
 	VERSION as PI_VERSION,
 } from "@earendil-works/pi-coding-agent";
 import {
-	BUILTIN_ADAPTER_DIR,
+	adapterCatalog,
+	adapterDirs,
+	operationHelp,
 	designRecord,
 	formatWorkarounds,
 	runPdk,
@@ -122,19 +124,21 @@ export function imageParts(root: string, result: Pick<ResultRecord, "outputs">):
 	return parts;
 }
 
-/** One line per built-in adapter operation, for the tool description. */
-function adapterCatalog(): string {
-	const lines: string[] = [];
-	for (const name of existsSync(BUILTIN_ADAPTER_DIR) ? readdirSync(BUILTIN_ADAPTER_DIR).sort() : []) {
-		const path = join(BUILTIN_ADAPTER_DIR, name, "adapter.json");
-		if (!existsSync(path)) continue;
-		const manifest = JSON.parse(readFileSync(path, "utf8")) as AdapterManifest;
-		for (const [op, { description }] of Object.entries(manifest.operations)) {
-			lines.push(`- adapter "${manifest.name}", operation "${op}": ${description}`);
-		}
-	}
-	return lines.join("\n");
+/**
+ * The form of the adapter list in the description of run_experiment. "short" (default): one line per operation with the
+ * first sentence of its description; the tool adapter_help gives the full text. "full" (SIMRA_ADAPTER_CATALOG=full): the
+ * whole description of every operation in the tool description, as before; adapter_help is not registered.
+ */
+export function catalogForm(env: NodeJS.ProcessEnv = process.env): "short" | "full" {
+	return env.SIMRA_ADAPTER_CATALOG === "full" ? "full" : "short";
 }
+
+/** The lines of run_experiment's description that introduce the adapter list, for each form. */
+export const CATALOG_HEAD = {
+	full: "Available adapters:",
+	short:
+		"Available adapters (one line per operation). The inputs, the measurements and the limits of an operation are not in this list: read them with adapter_help before the first call of the operation.",
+};
 
 /** The example in the check_requirements description: two corners, one AC experiment (one deck per corner), two requirements. */
 export const REQUIREMENTS_EXAMPLE = JSON.stringify({
@@ -503,6 +507,24 @@ export default function (pi: ExtensionAPI) {
 				notes.push(`workaround registry: ${(e as Error).message}`);
 			}
 			if (list.length) notes.push(formatWorkarounds(list, `known gaps of ${adapter}${pdk ? ` with ${pdk}` : ""} (workaround registry; shown once per session; tool workarounds lists them again)`));
+		}
+		return notes.length ? `\n\n${notes.join("\n\n")}` : "";
+	};
+
+	// The adapter list in the description of run_experiment (see catalogForm). With the short list, the full description of
+	// an operation reaches the session through adapter_help, or with the first result of the operation: a run whose
+	// operation the session did not read gets the description after its summary, once per session.
+	const form = catalogForm();
+	const shownOps = new Set<string>();
+	const helpNote = (root: string, calls: { adapter: string; operation: string }[]): string => {
+		if (form === "full") return "";
+		const notes: string[] = [];
+		for (const { adapter, operation } of calls) {
+			const key = `${adapter}|${operation}`;
+			if (shownOps.has(key)) continue;
+			shownOps.add(key);
+			const help = operationHelp(adapterDirs(root), adapter, operation);
+			if (help.found) notes.push(`first call of this operation in the session, without adapter_help. Check the inputs of the call against its description:\n${help.text}`);
 		}
 		return notes.length ? `\n\n${notes.join("\n\n")}` : "";
 	};
@@ -890,8 +912,8 @@ export default function (pi: ExtensionAPI) {
 			"time on a machine: the run waits in a queue with the status queued until the heavy-job lock is free. Start a heavy job",
 			"detached. When it ends, the session gets a note (Simra inbox) with its id.",
 			"Environments are defined in simra.config.json in the design root ('local' always exists).",
-			"Available adapters:",
-			adapterCatalog(),
+			CATALOG_HEAD[form],
+			adapterCatalog(adapterDirs(), form),
 		].join("\n"),
 		promptSnippet: "run and record one simulation through a Simra adapter",
 		promptGuidelines: [
@@ -908,7 +930,7 @@ export default function (pi: ExtensionAPI) {
 		parameters: Type.Object({
 			adapter: Type.String({ description: 'Adapter name, for example "ngspice"' }),
 			operation: Type.String({ description: 'Adapter operation, for example "simulate"' }),
-			inputs: Type.Record(Type.String(), Type.Unknown(), { description: "Adapter inputs (see the adapter list)" }),
+			inputs: Type.Record(Type.String(), Type.Unknown(), { description: form === "full" ? "Adapter inputs (see the adapter list)" : "Adapter inputs (adapter_help gives them for an operation)" }),
 			purpose: Type.String({ description: "Why you run this experiment, in one sentence" }),
 			environment: Type.Optional(Type.String({ description: 'Environment name from simra.config.json (default "local")' })),
 			timeout_s: Type.Optional(Type.Number({ description: "Stop the run after this many seconds (default 3600)" })),
@@ -934,16 +956,41 @@ export default function (pi: ExtensionAPI) {
 			if (params.detached) {
 				const started = await runExperiment({ ...opts, detached: true });
 				const queued = started.status.status === "queued" ? (started.status.waiting_for ?? "nobody") : null;
-				const text = `${formatStarted(root, started.experiment, started.estimate, queued)}\nwait: wait_experiments with ids ["${started.id}"]${gapNote(root, [params.adapter], params.environment, params.inputs)}`;
+				const text = `${formatStarted(root, started.experiment, started.estimate, queued)}\nwait: wait_experiments with ids ["${started.id}"]${gapNote(root, [params.adapter], params.environment, params.inputs)}${helpNote(root, [params])}`;
 				return { content: [{ type: "text", text }], details: { id: started.id, status: started.status.status } };
 			}
 			const outcome = await runExperiment({ ...opts, signal });
 			return {
-				content: [{ type: "text", text: formatOutcome(root, outcome.experiment, outcome.result, outcome.estimate) + gapNote(root, [params.adapter], params.environment, params.inputs) }, ...imageParts(root, outcome.result)],
+				content: [{ type: "text", text: formatOutcome(root, outcome.experiment, outcome.result, outcome.estimate) + gapNote(root, [params.adapter], params.environment, params.inputs) + helpNote(root, [params]) }, ...imageParts(root, outcome.result)],
 				details: { id: outcome.id, status: outcome.result.status, measurements: outcome.result.measurements },
 			};
 		},
 	});
+	if (form === "short") {
+		pi.registerTool({
+			name: "adapter_help",
+			label: "Adapter help",
+			description: [
+				"Give the full description of an adapter operation: its inputs (with defaults), its measurements, the files that it",
+				"writes and the cases in which it reports 'not run' or 'failed'. Without operation, it gives every operation of the",
+				"adapter. It runs no tool and writes no record. The adapters of simra.config.json (adapter_dirs) are included.",
+			].join("\n"),
+			promptSnippet: "read the inputs and measurements of an adapter operation",
+			promptGuidelines: [
+				"Before the first call of an adapter operation with run_experiment or run_jobs, read its inputs with adapter_help. The adapter list of run_experiment gives one line per operation only.",
+			],
+			parameters: Type.Object({
+				adapter: Type.String({ description: 'Adapter name, for example "ngspice"' }),
+				operation: Type.Optional(Type.String({ description: "Operation name (default: every operation of the adapter)" })),
+			}),
+			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+				const root = findRoot(ctx.cwd) ?? ctx.cwd;
+				const help = operationHelp(adapterDirs(root), params.adapter, params.operation);
+				for (const key of help.shown) shownOps.add(key);
+				return { content: [{ type: "text", text: help.text }], details: { found: help.found, operations: help.shown.map((key) => key.split("|")[1]) } };
+			},
+		});
+	}
 	pi.registerTool({
 		name: "wait_experiments",
 		label: "Wait for experiments",
@@ -1013,7 +1060,7 @@ export default function (pi: ExtensionAPI) {
 			const root = findRoot(ctx.cwd) ?? ctx.cwd;
 			const outcome = await runJobs({ root, jobs: params.jobs, cpus: params.cpus, parallel: params.parallel, waitTimeoutS: params.wait_timeout_s, signal });
 			return {
-				content: [{ type: "text", text: formatJobs(outcome) + params.jobs.map((j) => gapNote(root, [j.adapter], j.environment, j.inputs)).join("") }],
+				content: [{ type: "text", text: formatJobs(outcome) + params.jobs.map((j) => gapNote(root, [j.adapter], j.environment, j.inputs)).join("") + helpNote(root, params.jobs) }],
 				details: { jobs: outcome.jobs.map((o) => ({ index: o.index, id: o.id, status: o.status, exit_code: o.exit_code, cpus: o.cpus })), counts: outcome.counts },
 			};
 		},
