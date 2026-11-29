@@ -475,41 +475,100 @@ def vectors(request):
     files, complete, diagnostics, commands = [], True, [], []
 
     def add(path, role):
-        files.append({"path": display(path, root), "sha256": sha256(path), "bytes": os.path.getsize(path), "role": role})
+        entry = {"path": display(path, root), "sha256": sha256(path), "bytes": os.path.getsize(path), "role": role}
+        files.append(entry)
+        return entry
+
+    model = inputs.get("model", "reference")
+    outputs, compile_files = [], []
+
+    paths, missing = vector_files(root, inputs.get("vectors", []))
+    rows = []
+    for name in missing:
+        complete = False
+        rows.append({"id": os.path.splitext(os.path.basename(name))[0], "file": name, "sha256": None, "clause": None, "status": "not_run",
+                     "reason": "the vector file {} is not there".format(name)})
+    records = []
+    for path in paths:
+        shown = display(path, root)
+        row = {"id": os.path.splitext(os.path.basename(path))[0], "file": shown, "sha256": None, "clause": None, "status": "not_run", "reason": None}
+        rows.append(row)
+        try:
+            row["sha256"] = add(path, "vector")["sha256"]
+            record = read_record(path)
+            if isinstance(record.get("id"), str) and record["id"]:
+                row["id"] = record["id"]
+            if isinstance(record.get("clause"), str):
+                row["clause"] = record["clause"]
+            records.append((row, record))
+        except OSError as e:
+            complete = False
+            row["reason"] = str(e)
+        except VectorError as e:
+            row["reason"] = str(e)
+
+    def finish(compiled, top, inputs_complete):
+        os.makedirs(work, exist_ok=True)
+        table = os.path.join(work, "vectors.json")
+        with open(table, "w") as f:
+            json.dump({"schema": ROWS_SCHEMA, "model": model, "top": top,
+                       "sources": [f for f in files if f["role"] == model], "rows": rows}, f, indent=1)
+        shown = display(table, root)
+        for row in rows:
+            if row["status"] == "not_run":
+                diagnostics.append({"severity": "warning", "message": "vector {} did not run: {}".format(row["id"], row["reason"]), "source": row["file"]})
+        report = [report_line(r) for r in sorted(rows, key=lambda r: {"fail": 0, "not_run": 1, "pass": 2}[r["status"]])]
+        if len(report) > MAX_REPORT_LINES:
+            report = report[:MAX_REPORT_LINES] + ["... {} more rows: see {}".format(len(rows) - MAX_REPORT_LINES, shown)]
+        report.insert(0, "model {} ({}), top {}: {} vectors, {} pass, {} fail, {} not run".format(
+            model, ", ".join(display(p, root) for p in compile_files if p), top or "unknown", len(rows),
+            sum(1 for r in rows if r["status"] == "pass"), sum(1 for r in rows if r["status"] == "fail"), sum(1 for r in rows if r["status"] == "not_run")))
+        out_entries = [{"path": display(table, root), "sha256": sha256(table), "bytes": os.path.getsize(table), "role": "vectors"}]
+        out_entries += [{"path": display(p, root), "sha256": sha256(p), "bytes": os.path.getsize(p)} for p in outputs]
+        return {"contract": CONTRACT, "status": "completed" if compiled else "failed", "tool": tool, "commands": commands,
+                "input_files": {"complete": inputs_complete, "files": files}, "outputs": out_entries,
+                "measurements": measurements_of(rows, shown), "diagnostics": diagnostics, "report": report}
+
+    def cannot_run(message):
+        diagnostics.append(error(message))
+        for row in rows:
+            if not row["reason"]:
+                row["reason"] = message
+        return finish(False, None, False)
 
     bench_in = inputs.get("bench")
     if isinstance(bench_in, str) and bench_in:
         bench_path = bench_in if os.path.isabs(bench_in) else os.path.join(root, bench_in)
         if not os.path.isfile(bench_path):
-            return failure("the bench {} is not there".format(bench_in), tool)
-        add(bench_path, "bench")
+            return cannot_run("the bench {} is not there".format(bench_in))
         try:
+            add(bench_path, "bench")
             with open(bench_path) as f:
                 bench_in = json.load(f)
+        except OSError as e:
+            return cannot_run("the bench {} cannot be read: {}".format(bench_in, e))
         except ValueError as e:
-            return failure("the bench {} is not valid JSON: {}".format(inputs["bench"], e), tool)
+            return cannot_run("the bench {} is not valid JSON: {}".format(inputs["bench"], e))
     elif not isinstance(bench_in, dict):
-        return failure("input 'bench' is required: the bench file of the block, or the bench object", tool)
+        return cannot_run("input 'bench' is required: the bench file of the block, or the bench object")
     try:
         bench = read_bench(bench_in)
     except BenchError as e:
-        return failure("bench: {}".format(e), tool)
-    model = inputs.get("model", "reference")
+        return cannot_run("bench: {}".format(e))
     if not isinstance(model, str) or not re.match(r"^[a-z][a-z0-9_]*$", model) or model in RESERVED_ROLES:
-        return failure("input 'model' must be a short name in lower case, for example reference or netlist (not {})".format(", ".join(sorted(RESERVED_ROLES))), tool)
+        return cannot_run("input 'model' must be a short name in lower case, for example reference or netlist (not {})".format(", ".join(sorted(RESERVED_ROLES))))
     sources = inputs.get("sources", bench["sources"])
     if not isinstance(sources, list) or not sources or any(not isinstance(s, str) or not s for s in sources):
-        return failure("no model: give the Verilog files in 'sources' of the bench or of the inputs", tool)
+        return cannot_run("no model: give the Verilog files in 'sources' of the bench or of the inputs")
     libs = inputs.get("libs", [])
     if not isinstance(libs, list) or any(not isinstance(s, str) or not s for s in libs):
-        return failure("input 'libs' must be a list of Verilog files", tool)
+        return cannot_run("input 'libs' must be a list of Verilog files")
     timeout = inputs.get("timeout_s", 60)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-        return failure("input 'timeout_s' must be a positive number", tool)
+        return cannot_run("input 'timeout_s' must be a positive number")
     if "vectors" not in inputs:
-        return failure("input 'vectors' is required: a directory of vector files, a vector file, or a list", tool)
+        return cannot_run("input 'vectors' is required: a directory of vector files, a vector file, or a list")
 
-    compile_files = []
     for name, role in [(s, model) for s in sources] + [(os.path.expandvars(s), "library") for s in libs]:
         path = name if os.path.isabs(name) else os.path.join(root, name)
         if not os.path.isfile(path):
@@ -519,24 +578,9 @@ def vectors(request):
         add(path, role)
         compile_files.append(path)
 
-    paths, missing = vector_files(root, inputs["vectors"])
-    rows = []
-    for name in missing:
-        complete = False
-        rows.append({"id": os.path.splitext(os.path.basename(name))[0], "file": name, "sha256": None, "clause": None, "status": "not_run",
-                     "reason": "the vector file {} is not there".format(name)})
     loaded = []
-    for path in paths:
-        shown = display(path, root)
-        row = {"id": os.path.splitext(os.path.basename(path))[0], "file": shown, "sha256": sha256(path), "clause": None, "status": "not_run", "reason": None}
-        rows.append(row)
-        add(path, "vector")
+    for row, record in records:
         try:
-            record = read_record(path)
-            if isinstance(record.get("id"), str) and record["id"]:
-                row["id"] = record["id"]
-            if isinstance(record.get("clause"), str):
-                row["clause"] = record["clause"]
             cycles, expected_cycles, read = load_vector(record, root)
             files.extend(read)
             words = stimulus_words(bench, cycles)
@@ -554,7 +598,7 @@ def vectors(request):
     tb = os.path.join(work, "simra_vector_tb.v")
     with open(tb, "w") as f:
         f.write(testbench(bench))
-    outputs = [tb]
+    outputs.append(tb)
     compiled = False
     compile_log = os.path.join(work, "compile.log")
     missing_model = len(compile_files) != len(sources) + len(libs)
@@ -607,25 +651,7 @@ def vectors(request):
         if row["status"] == "not_run" and row.get("reason") is None:
             row["reason"] = "the vector did not run"
 
-    table = os.path.join(work, "vectors.json")
-    with open(table, "w") as f:
-        json.dump({"schema": ROWS_SCHEMA, "model": model, "top": bench["top"],
-                   "sources": [f for f in files if f["role"] == model], "rows": rows}, f, indent=1)
-    shown = display(table, root)
-    for row in rows:
-        if row["status"] == "not_run":
-            diagnostics.append({"severity": "warning", "message": "vector {} did not run: {}".format(row["id"], row["reason"]), "source": row["file"]})
-    report = [report_line(r) for r in sorted(rows, key=lambda r: {"fail": 0, "not_run": 1, "pass": 2}[r["status"]])]
-    if len(report) > MAX_REPORT_LINES:
-        report = report[:MAX_REPORT_LINES] + ["... {} more rows: see {}".format(len(rows) - MAX_REPORT_LINES, shown)]
-    report.insert(0, "model {} ({}), top {}: {} vectors, {} pass, {} fail, {} not run".format(
-        model, ", ".join(display(p, root) for p in compile_files if p), bench["top"], len(rows),
-        sum(1 for r in rows if r["status"] == "pass"), sum(1 for r in rows if r["status"] == "fail"), sum(1 for r in rows if r["status"] == "not_run")))
-    out_entries = [{"path": display(table, root), "sha256": sha256(table), "bytes": os.path.getsize(table), "role": "vectors"}]
-    out_entries += [{"path": display(p, root), "sha256": sha256(p), "bytes": os.path.getsize(p)} for p in outputs]
-    return {"contract": CONTRACT, "status": "completed" if compiled else "failed", "tool": tool, "commands": commands,
-            "input_files": {"complete": complete, "files": files}, "outputs": out_entries,
-            "measurements": measurements_of(rows, shown), "diagnostics": diagnostics, "report": report}
+    return finish(compiled, bench["top"], complete)
 
 
 OPERATIONS = {"vectors": vectors}

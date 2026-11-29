@@ -168,6 +168,21 @@ class Vectors(Case):
         self.assertIn("wrote 1 output words for 3 cycles", rows["add"]["reason"])
         self.assertEqual(response["measurements"]["vectors_failed"]["value"], None)
 
+    def test_missing_bench_keeps_vector_rows_and_counts(self):
+        response, rows = self.run_vectors({"bench": "absent.json", "vectors": ["vectors/add.json", "vectors/lower.json"]})
+        self.assertEqual(response["status"], "failed")
+        self.assertEqual(set(rows), {"add", "lower"})
+        for row in rows.values():
+            self.assertEqual(row["status"], "not_run")
+            self.assertIn("absent.json", row["reason"])
+            self.assertEqual(row["sha256"], iv.sha256(os.path.join(self.root, row["file"])))
+            self.assertTrue(any(line.startswith("not run " + row["id"]) for line in response["report"]))
+        values = {key: m["value"] for key, m in response["measurements"].items()}
+        self.assertEqual(values, {"vectors": 2, "vectors_run": 0, "vectors_passed": 0, "vectors_not_run": 2, "vectors_failed": None})
+        self.assertIn("did not run", response["measurements"]["vectors_failed"]["reason"])
+        self.assertFalse(response["input_files"]["complete"])
+        self.assertEqual(response["commands"], [])
+
     def test_missing_files(self):
         response, rows = self.run_vectors({"bench": "bench.json", "vectors": ["vectors/add.json", "vectors/none.json"]})
         self.assertEqual(rows["none"]["status"], "not_run")
