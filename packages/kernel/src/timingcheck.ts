@@ -290,8 +290,8 @@ export function timingStepFinding(root: string, sinceMs: number, before?: Map<st
 	const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 	failed.sort(byPath);
 	notRead.sort(byPath);
-	// Next to a file with a result, only a log whose tool had no design is a finding: it is the log of another step.
-	const shownLogs = results.length ? failed.filter((f) => f.noDesign) : failed;
+	// An explicit missing design or unconstrained step still matters next to a successful report.
+	const shownLogs = results.length ? failed.filter((f) => f.noDesign || f.noPaths) : failed;
 	if (shownLogs.length === 0 && notRead.length === 0) return null;
 	// The line of a log without a constrained path comes first: it tells more than an error line of another log.
 	const noPaths = shownLogs.find((f) => f.noPaths);
@@ -316,10 +316,10 @@ export function formatTimingStepFinding(f: TimingStepFinding): string {
 		return rows.join("\n");
 	}
 	if (f.results?.length) {
-		const rows = ["", `Simra timing check: not run for ${logs}. The command ended with exit code 0 and wrote a timing result (${f.results.slice(0, 4).join(", ")}), but the log of another timing step (${logs}) says that the tool had no design.`];
+		const rows = ["", `Simra timing check: not run for ${logs}. The command ended with exit code 0 and wrote a timing result (${f.results.slice(0, 4).join(", ")}). The listed steps produced no usable timing result.`];
 		if (f.problem) rows.push(`- ${f.problem.path}:${f.problem.line}: ${f.problem.text}`);
 		rows.push(...notRead);
-		rows.push(`The slack lines of ${f.results.slice(0, 4).join(", ")} are not a result of the step of ${logs}. Record that step as not run, not as passed. Find why the tool had no design (the netlist that it read, the name of the top module), run the step again, and check that its new log has slack lines. The openroad adapter, operation timing, makes the record of a timing log.`);
+		rows.push(`The slack lines of ${f.results.slice(0, 4).join(", ")} are not a result of the step of ${logs}. Record that step as not run, not as passed. ${f.noPaths ? "The timing tool found no constrained path. Check the clock and its constraints." : "Check the netlist and the name of the top module."} Run the step again and check its new slack lines. The openroad adapter, operation timing, makes the record of a timing log.`);
 		return rows.join("\n");
 	}
 	const rows = ["", `Simra timing check: not run. The command ended with exit code 0 and wrote the log of a timing step (${logs}), but no file that it wrote has a slack ${f.noPaths ? "value" : "line"} of this run.`];

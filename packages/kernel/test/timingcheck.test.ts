@@ -288,3 +288,17 @@ test("timing check: a timing log above the size limit of the check is named as n
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("a valid corner leaves the unconstrained corner in the timing warning", (t) => {
+	const dir = workspace({}, { "tt/sta.log": "sta_valid.log", "ss/sta.log": "sta_no_paths.log" });
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const found = timingStepFinding(dir, 0);
+	assert.deepEqual(found?.logs, ["ss/sta.log"]);
+	assert.deepEqual(found.results, ["tt/sta.log"]);
+	assert.deepEqual(found.problem, { path: "ss/sta.log", line: 1, text: "No paths found." });
+	const note = formatTimingStepFinding(found);
+	assert.match(note, /not run for ss\/sta.log/);
+	assert.match(note, /tt\/sta.log/);
+	assert.match(note, /no constrained path/);
+	assert.doesNotMatch(note, /had no design/);
+});
