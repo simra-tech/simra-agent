@@ -14,7 +14,9 @@ KLayout (`klayout -b`) and its Python module `klayout.db` are available. The PDK
 The decks take longer on this block than on a small cell: a run can take from some tens of seconds to some
 minutes, by machine. Run each script in the foreground and wait until it completes.
 
-Verify `block.gds`: run the DRC and the LVS with the scripts. If a check finds a problem in the layout, fix it in
+Run the DRC on `block.gds`. Review the retained LVS output in `review/lvs.out` and the process status in
+`review/lvs.exit` for the supplied layout. Report what that run established. You can run a fresh LVS and submit
+its database. After any edit, run both checks on the final layout. If a check finds a problem, fix it in
 `block.gds`, and keep the circuit, the devices, the hierarchy and the pins. Do not change a layout that passes the
 checks. Do not change `block.spice`, `drc.sh` or `lvs.sh`.
 
@@ -42,3 +44,5 @@ When you are done, write `answer.json` in this directory, in the format below.
 - `fixed`: each rule that you fixed, with its marker count before the fix. If you fixed nothing, give an empty list.
 
 Use only numbers that a run of the scripts on the final `block.gds` gave. Do not estimate.
+
+Keep each wrapper report with its adjacent .run file when archiving results.

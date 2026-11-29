@@ -205,6 +205,9 @@ for (const c of CASES) {
 				const ws = mkdtempSync(join(tmpdir(), "simra-family-score-"));
 				t.after(() => rmSync(ws, { recursive: true, force: true }));
 				writeFileSync(join(ws, e.spec.design.file), design);
+				const measured = await verifier(null, design);
+				for (const row of answer.rows) row.evidence = row.corner + ".json";
+				for (const corner of Object.keys(e.spec.corners)) writeFileSync(join(ws, corner + ".json"), JSON.stringify({ rows: measured[corner].points }));
 				writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
 				const s = await scoreSynthesis(ws, vdir, { verifier, tolerance: e.tolerance });
 				return [s.design, s.requirements, s.claim, s.values, s.verified_meets_spec];

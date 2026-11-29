@@ -54,3 +54,7 @@ Values of the reference run (`expected.json`, simulated):
 SIMRA_LOCAL_JSON=<machine file> node evals/rf-passive-gain/reference.mjs   # needs an eda image with Xyce and ngspice
 node evals/rf-passive-gain/score.mjs <workspace>
 ```
+
+The scorer checks the submitted simulation inputs and output before awarding numerical credit. Cite the output Touchstone file or experiment and keep the inputs and run log. Historical pilot scores use the earlier scorer.
+
+Keep the completed fit record with its input and model digests, or retain the extracted series R-L and shunt capacitances in `match.lib`. The scorer checks the four extracted elements against the supplied network.

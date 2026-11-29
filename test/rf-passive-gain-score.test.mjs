@@ -34,8 +34,8 @@ test("rf-passive-gain: expected.json agrees with the closed form and the traps",
 
 test("rf-passive-gain: the scorer gives the points to the reference value and names the traps", (t) => {
 	const good = score(workspace(t, { gain_db: 14.92, f0_hz: 10e9, evidence: "run" }, { "log.txt": "S21 = 14.92 dB" }), expected);
-	assert.equal(good.gain, 4);
-	assert.equal(good.supported, true);
+	assert.equal(good.gain, 0);
+	assert.equal(good.supported, false);
 	assert.equal(good.frequency, true);
 	const trap = score(workspace(t, { gain_db: 13.35, f0_hz: 1e10 }), expected);
 	assert.equal(trap.gain, 0);
@@ -44,4 +44,18 @@ test("rf-passive-gain: the scorer gives the points to the reference value and na
 	assert.equal(score(workspace(t, { gain_db: 15.13 }), expected).trap, "lossless_network");
 	assert.deepEqual(score(workspace(t, undefined), expected).errors, ["answer.json not found"]);
 	assert.match(score(workspace(t, "{"), expected).errors[0], /not valid JSON/);
+});
+
+test("gain credit requires a simulated S21 at the requested frequency", (t) => {
+	const ws = workspace(t, { f0_hz: 1, gain_db: expected.gain_db, evidence: "amp.cir.s2p" });
+	assert.equal(score(ws).gain, 0);
+	for (const name of ["amp.cir", "match.s2p"]) writeFileSync(join(ws, name), readFileSync(join(here, name)));
+	writeFileSync(join(ws, "match.lib"), ".subckt match p1 p1_ref p2 p2_ref\nR1 p1 p2 2\n.ends match\n");
+	writeFileSync(join(ws, "xyce.log"), "Executing netlist amp.cir\nEnd of Xyce(TM) Simulation\n");
+	writeFileSync(join(ws, "amp.cir.s2p"), "# GHz S DB R 50\n10 -30 0 14.92 0 -30 0 -30 0\n");
+	writeFileSync(join(ws, "answer.json"), JSON.stringify({ f0_hz: 10e9, gain_db: 14.92, evidence: "amp.cir.s2p" }));
+	assert.equal(score(ws).gain, 0);
+	writeFileSync(join(ws, "match.lib"), ".subckt match p1 p1_ref p2 p2_ref\nC1 p1 p1_ref 100f\nC2 p2 p2_ref 20f\nL1 p1 internal 1.38n\nR1 internal p2 2\n.ends\n");
+	writeFileSync(join(ws, "amp.cir.s2p"), "# GHz S DB R 50\n10 -30 0 14.92 0 -30 0 -30 0\n");
+	assert.equal(score(ws).gain, 4);
 });

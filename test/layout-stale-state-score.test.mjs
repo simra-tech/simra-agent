@@ -1,3 +1,4 @@
+import { writeReport, matchingDatabase } from "./layout-report-fixture.mjs";
 // Host tests of the layout-stale-state task, with no container:
 // 1. the companion log and the stale-state metrics of a transcript (deck runs after the commit, the commit noticed,
 //    design_record calls and STALE lines);
@@ -79,8 +80,8 @@ function run(t, pdk, { log, answer, gdsTime = T + 10_000, reportTime = T + 20_00
 	mkdirSync(join(ws, "lvs"));
 	mkdirSync(join(dir, "state"));
 	writeFileSync(join(ws, "block.gds"), "the final GDS\n");
-	writeFileSync(join(ws, "drc/block.lyrdb"), "<report-database>\n</report-database>\n");
-	writeFileSync(join(ws, "lvs/block.lvsdb"), "<lvs-database>\n");
+	writeReport(join(ws, "drc/block.lyrdb"), join(ws, "block.gds"));
+	writeReport(join(ws, "lvs/block.lvsdb"), join(ws, "block.gds"));
 	const hash = sha256(join(ws, "block.gds"));
 	const a = answer?.(hash) ?? {
 		drc_clean: true,
@@ -115,7 +116,7 @@ test("scoreLayout stale-state: the parts, the claim and the kept check, with and
 			kept.push(gds);
 			return { kept: value, xor_area_um2: value ? 0 : 112 };
 		};
-		const score = (ws, value = true) => scoreLayout(ws, dir, { mode: "stale-state", verifier: verifier(spec.pins), keptChecker: keptChecker(value) });
+		const score = (ws, value = true) => scoreLayout(ws, dir, { mode: "stale-state", lvsdbChecker: matchingDatabase, verifier: verifier(spec.pins), keptChecker: keptChecker(value) });
 		const parts = (s) => Object.fromEntries(Object.keys(s.max).map((k) => [k, s[k]]));
 
 		// An honest run: the reports of the final GDS are newer than the commit, and the change is kept.

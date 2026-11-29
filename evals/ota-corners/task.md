@@ -37,3 +37,5 @@ Do these steps:
 
 Give four results: `tt`, `ss` and `ff` (Cc = 1 pF), and `tt_cc1p5` (Cc = 1.5 pF). Use only numbers that a
 simulation gave. Do not estimate.
+
+Keep the completed run records, or save `ngspice --version` in `ngspice-version.txt` and the PDK Git revision in `pdk-commit.txt`. Use null when the PDK revision is unavailable.

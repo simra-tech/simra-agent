@@ -223,3 +223,7 @@ harness; 180 min limit. **One run is not a rate.**
 2. The agent ran 8 checks. The end guard did not act (the deliverables were present and checked at the end).
 3. Seven fits were refused before the accepted one (the |dS| limit, or data that does not cover the band of the
    simulation); the agent then made EM data that covers the band.
+
+Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. Historical pilot scores use the earlier scorer.
+
+EM credit requires a completed openEMS simulate or merge record, its retained Touchstone output with matching SHA-256, and a fit input with the touchstone role and the same digest.

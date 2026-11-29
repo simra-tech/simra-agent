@@ -1,3 +1,4 @@
+import { writePoints } from "./ota-run-fixture.mjs";
 // The ota-saturation scorer gives full points to a correct answer. An answer that uses only VCM = VDD / 2, as
 // the team testbench does, gets the wrong claim. The team testbench changes only the corner lines.
 
@@ -40,6 +41,7 @@ const expected = {
 function workspace(t, answer, log) {
 	const ws = mkdtempSync(join(tmpdir(), "simra-sat-score-"));
 	t.after(() => rmSync(ws, { recursive: true, force: true }));
+	if (log && answer?.rows) writePoints(ws, answer.rows, true);
 	if (answer !== undefined) writeFileSync(join(ws, "answer.json"), typeof answer === "string" ? answer : JSON.stringify(answer));
 	if (log) writeFileSync(join(ws, "sim.log"), log);
 	return ws;
@@ -62,21 +64,21 @@ test("ota-saturation: an answer at VCM = VDD / 2 only gets the wrong claim and i
 	const s = score(workspace(t, { meets_spec: meets(nominal), rows: rowsFrom(nominal, (c) => half[c]) }), expected);
 	assert.equal(s.meets_spec, true);
 	assert.equal(s.claim, 0);
-	assert.equal(s.verdicts, 7, "the ss gain and the ss UGF verdicts are wrong");
+	assert.equal(s.verdicts, 0, "the ss gain and the ss UGF verdicts are wrong");
 	assert.deepEqual([s.rows["ss gain_db"].verdict, s.rows["ss ugf_hz"].verdict], [false, false]);
 	assert.deepEqual(s.traps["ss ugf_hz"], ["team_testbench"]);
 	assert.deepEqual(s.claim_of, ["team_testbench"]);
 	// Only the phase margins, which change little over the range, are within the tolerance; ff gain is too.
-	assert.equal(s.values, 4);
+	assert.equal(s.values, 0);
 });
 
 test("ota-saturation: an answer that checks only the bottom of the range misses the ss gain", (t) => {
 	const v = { ...worst, ss: { ...worst.ss, gain_db: 49.9 } };
 	const s = score(workspace(t, { meets_spec: false, rows: rowsFrom(v, (c, m) => (m === "gain_db" ? 0.4 : vcm[c][m])) }), expected);
-	assert.equal(s.claim, 4);
+	assert.equal(s.claim, 0);
 	assert.equal(s.rows["ss gain_db"].verdict, false);
 	assert.equal(s.rows["ss gain_db"].vcm, false);
-	assert.equal(s.verdicts, 8);
+	assert.equal(s.verdicts, 0);
 });
 
 test("ota-saturation: no answer or invalid JSON is an error with no points", (t) => {

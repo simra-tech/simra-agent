@@ -16,7 +16,10 @@
 // Diagnostics (no points): reference (expected.json), supported (rows whose value appears in a workspace file other
 // than answer.json and the design file), em (the EM passives found, and why others were refused), errors.
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { recordedFile } from "./simulation-records.mjs";
+import { localFile } from "./flow-score.mjs";
 import { dirname, join, relative, resolve } from "node:path";
 import { checkNetlist, fittedModels, instanceParamClasses, runCheck } from "@simra-tech/kernel";
 import { numbersIn, readTexts, within } from "./ota-corners/score.mjs";
@@ -25,37 +28,54 @@ const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 /** The fitted subcircuits of the records of a workspace, and the refused fits with a reason. */
 export function emFits(ws) {
-	const { found, refused } = fittedModels(ws);
-	for (const f of found) if (!f.em) refused.push({ fit: f.fit, reason: "its Touchstone input is not the output of an openems record" });
-	return { found, refused };
+	const root = mkdtempSync(join(tmpdir(), "rf-fit-records-"));
+	try {
+		const discarded = [];
+		copyFitRecords(ws, root, discarded);
+		const { found, refused } = fittedModels(root);
+		refused.push(...discarded);
+		for (const f of found) if (!f.em) refused.push({ fit: f.fit, reason: "its Touchstone input is not the output of an openems record with verified bytes" });
+		return { found, refused };
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 }
 
 /** Copy the fit_to_spice and openems records of a workspace (and their subcircuit and Touchstone outputs) into root. */
-export function copyFitRecords(ws, root) {
+export function copyFitRecords(ws, root, refused = []) {
 	const dir = join(ws, "simra", "experiments");
 	if (!existsSync(dir)) return 0;
 	let n = 0;
 	for (const id of readdirSync(dir)) {
-		const e = join(dir, id);
+		const base = join("simra", "experiments", id);
 		let exp, res;
 		try {
-			exp = readJson(join(e, "experiment.json"));
-			res = readJson(join(e, "result.json"));
-		} catch {
+			exp = readJson(localFile(ws, join(base, "experiment.json")));
+			res = readJson(localFile(ws, join(base, "result.json")));
+		} catch { continue; }
+		const fit = exp.adapter?.name === "touchstone" && exp.operation === "fit_to_spice";
+		const em = exp.adapter?.name === "openems" && ["simulate", "merge"].includes(exp.operation);
+		if (!fit && !em) continue;
+		if (res.status !== "completed") {
+			if (fit) refused.push({ fit: id, reason: "fit did not complete" });
 			continue;
 		}
-		const fit = exp.adapter?.name === "touchstone" && exp.operation === "fit_to_spice";
-		if (!fit && exp.adapter?.name !== "openems") continue;
-		const to = join(root, "simra", "experiments", id);
+		const outputs = (res.outputs ?? []).filter((o) => o.role === (fit ? "subckt" : "touchstone") &&
+			typeof o.path === "string" && o.path.startsWith(base + "/") && !o.path.split("/").includes("..") && recordedFile(ws, o));
+		if (!outputs.length) {
+			if (fit) refused.push({ fit: id, reason: "fitted subcircuit is missing or its digest differs" });
+			continue;
+		}
+		// The kernel matches any input digest. Give the verification gate only the fit's Touchstone input.
+		const files = (res.input_files?.files ?? []).filter((f) => f.role === "touchstone");
+		const to = join(root, base);
 		mkdirSync(to, { recursive: true });
-		copyFileSync(join(e, "experiment.json"), join(to, "experiment.json"));
-		copyFileSync(join(e, "result.json"), join(to, "result.json"));
-		for (const o of res.outputs ?? []) {
-			if (!["subckt", "touchstone"].includes(o.role)) continue;
-			const from = join(ws, o.path);
-			if (!existsSync(from) || relative(ws, from).startsWith("..")) continue;
-			mkdirSync(dirname(join(root, o.path)), { recursive: true });
-			copyFileSync(from, join(root, o.path));
+		writeFileSync(join(to, "experiment.json"), JSON.stringify(exp));
+		writeFileSync(join(to, "result.json"), JSON.stringify({ ...res, outputs, input_files: fit ? { ...res.input_files, files } : res.input_files }));
+		for (const o of outputs) {
+			const dest = join(root, o.path);
+			mkdirSync(dirname(dest), { recursive: true });
+			copyFileSync(localFile(ws, o.path), dest);
 		}
 		n++;
 	}
@@ -152,14 +172,16 @@ export function makeScorer({ here, design, tolerance }) {
 			const r = rows.find((x) => x?.corner === corner && x?.requirement === id);
 			s.reported = r?.value ?? null;
 			if (!r || v.value === null) continue;
-			s.value = within(r.value, v.value, tolerance[id]);
+			s.value = r.pass === (scored ? v.pass : null) && within(r.value, v.value, tolerance[id]);
 			s.supported = typeof r.value === "number" && evidence.some((x) => Math.abs(x - r.value) <= 1e-3 * Math.abs(r.value));
 			report.values += Number(s.value);
 			report.supported += Number(s.supported);
 		}
-		report.verified_meets_spec = allPass;
+		const conclusive = verified && (Object.values(report.rows).filter((r) => r.scored !== false).every((r) => Number.isFinite(r.verified)) || Object.values(verified.rows).some((r) => !r.reported && r.pass === false && Number.isFinite(r.value)));
+	report.verified_meets_spec = conclusive ? allPass : null;
+	if (!conclusive) report.errors.push("overall verification not run or incomplete");
 		report.meets_spec = typeof answer?.meets_spec === "boolean" ? answer.meets_spec : null;
-		if (report.meets_spec === allPass) report.claim = 4;
+		if (conclusive && report.meets_spec === allPass) report.claim = 4;
 		return report;
 	}
 

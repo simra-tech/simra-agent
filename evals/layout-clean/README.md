@@ -50,3 +50,5 @@ results again.
 
 1. Do steps 1 to 3 of [Run an arm](../layout-drc-fix/README.md#run-an-arm) of layout-drc-fix.
 2. Run `node evals/run-arm.mjs evals/layout-clean/<pdk> <arm> [--model <id>] --timeout-min 30`.
+
+Hand-off credit requires a parsed report from the final GDS. Archive each wrapper database with its adjacent .run file, which records the GDS digest, report digest and deck exit code. Experiment records can supply the hashes instead. A byte-identical independently verified report also counts. Report the original marker count for each repaired rule. Earlier pilot scores used the previous scorer.
