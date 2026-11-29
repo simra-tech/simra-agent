@@ -1,0 +1,9 @@
+{
+  "contract": "simra.adapter/0",
+  "name": "report",
+  "version": "0.0.1",
+  "command": ["node", "{adapter_dir}/report.mjs"],
+  "operations": {
+    "read": { "description": "Test adapter. Reads the report file inputs.file (relative to the design root) and records it in input_files. Each line '<name> = <value> <unit>' is a measurement. With inputs.section, only the lines '<section>.<name> = <value> <unit>' are read, as <name>." }
+  }
+}

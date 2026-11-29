@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpat
 import { hostname } from "node:os";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { ackDecisionInbox, type DecisionMarker, INBOX_SCHEMA, readDecisionInbox, writeDecisionMarker } from "./inbox.ts";
-import { experimentDir, experimentsDir, type ExperimentRecord, newExperimentId, readJson, type ResultRecord, writeJsonAtomic } from "./records.ts";
+import { compareRecordTime, idTime, experimentDir, experimentsDir, type ExperimentRecord, newExperimentId, readJson, type ResultRecord, writeJsonAtomic } from "./records.ts";
 import type { VerdictRecord } from "./requirements.ts";
 
 // The directory of the checks (requirements.ts checksDir). It is repeated here: requirements.ts imports the runner,
@@ -300,12 +300,34 @@ export function listDecisions(root: string): DecisionRecord[] {
 	return readDecisions(root).decisions;
 }
 
+/** The record file of the list that a reference names: by the id, or by the start or the end of the id (at least 4 characters). */
+function damagedRecord(unreadable: string[], ref: string): string | null {
+	const part = ref.trim();
+	return (
+		unreadable.find((file) => {
+			const id = file.slice(file.lastIndexOf("/") + 1, -5);
+			return id === ref || (part.length >= 4 && (id.startsWith(part) || id.endsWith(part)));
+		}) ?? null
+	);
+}
+
+/**
+ * The lines for the record files that cannot be read: one `DECISION RECORD NOT READ:` line per file, and what it
+ * means. Such a record can be a class A decision that waits for the owner, so a list without it does not show that
+ * no decision waits. An empty list for no file.
+ */
+export function formatUnreadable(unreadable: string[]): string[] {
+	if (!unreadable.length) return [];
+	return [...unreadable.map((file) => `DECISION RECORD NOT READ: ${file} cannot be read.`), "A record that cannot be read can be a class A decision that waits for the owner. Repair the record, or record the decision again."];
+}
+
 /** The end of an id (the 6 characters after the time), as a short handle for a reader. */
 export const shortId = (id: string): string => id.slice(id.lastIndexOf("-") + 1);
 
 /**
  * One decision by its id, or by the start or the end of its id (at least 4 characters, for example the 6 characters
- * after the time). It throws when no decision or more than one decision matches.
+ * after the time). It throws when no decision or more than one decision matches. A record that is there and cannot be
+ * read is named as such, not as a decision that is not there.
  */
 export function findDecision(root: string, ref: string, decisions = listDecisions(root)): DecisionRecord {
 	const exact = decisions.find((d) => d.id === ref);
@@ -314,6 +336,8 @@ export function findDecision(root: string, ref: string, decisions = listDecision
 	const found = part.length >= 4 ? decisions.filter((d) => d.id.startsWith(part) || d.id.endsWith(part)) : [];
 	if (found.length === 1) return found[0];
 	if (found.length > 1) throw new Error(`decision "${ref}": ${found.length} decisions match (${found.map((d) => d.id).join(", ")}); give more of the id`);
+	const damaged = damagedRecord(readDecisions(root).unreadable, ref);
+	if (damaged) throw new Error(`the record of decision ${damaged.slice(damaged.lastIndexOf("/") + 1, -5)} cannot be read (${damaged}). It can be a class A decision that waits for the owner. Repair the record, or record the decision again.`);
 	throw new Error(`decision "${ref}" is not in simra/decisions${part.length < 4 ? " (give the id, or at least 4 characters of its start or end)" : ""}`);
 }
 
@@ -378,7 +402,8 @@ export function listVerdicts(root: string): VerdictRecord[] {
 			if (v && Array.isArray(v.rows)) out.push(v);
 		} catch {}
 	}
-	return out;
+	// Two ids of the same second sort by their random part: the time of the record decides.
+	return out.sort(compareRecordTime);
 }
 
 /** true when the path is the reference, or a file under the reference (a directory). Both are relative to the design root. */
@@ -431,6 +456,39 @@ export function verdictDependsOn(root: string, d: DecisionRecord, v: VerdictReco
 		if (experimentDependsOn(root, d, e) !== null) return `experiment ${e.id}`;
 	}
 	return null;
+}
+
+/**
+ * How a row of a check depends on a decision before the check starts a run: `affects` names its requirement or one of
+ * its assumptions. null when it does not. This is the part of verdictDependsOn that the requirements file shows.
+ */
+export function plannedRowDependsOn(d: DecisionRecord, row: { requirement: string; assumptions: string[] }): string | null {
+	for (const a of d.affects) {
+		if (a.kind === "requirement" && a.ref === row.requirement) return `requirement ${a.ref}`;
+		if (a.kind === "assumption" && row.assumptions.includes(a.ref)) return `assumption ${a.ref}`;
+	}
+	return null;
+}
+
+/**
+ * How a file that a check is about to read depends on a decision: `affects` names the file or a directory over it.
+ * paths: files of the design root (the requirements file, the design file). inputs: the inputs of a planned run;
+ * every text in them is taken as a path, as for a run that ended. null when no file is named.
+ */
+export function plannedFileDependsOn(root: string, d: DecisionRecord, paths: unknown[], inputs: unknown = null): string | null {
+	const files = [...paths, ...inputTexts(inputs)];
+	for (const a of d.affects) if (a.kind === "file" && files.some((f) => underPath(root, f, a.ref))) return `file ${a.ref}`;
+	return null;
+}
+
+/** `decision <id> (class A) waits for the owner: "<statement>"`, for a run or a row that does not start. */
+export function formatWaiting(d: DecisionRecord): string {
+	return `decision ${d.id} (class A) waits for the owner: ${quote(d.statement)}`;
+}
+
+/** How the owner answers a decision, as one sentence for a message. */
+export function answerHint(d: DecisionRecord): string {
+	return `The owner answers with: simra decision answer ${shortId(d.id)} confirmed|changed|reversed --by <name>`;
 }
 
 /**
@@ -509,23 +567,51 @@ export function experimentDecisionFlags(root: string, experiment: ExperimentReco
 	return out;
 }
 
-/** The decision lines of one check (see experimentDecisionFlags). A check rests on a decision when one of its experiments does. */
+/** The start of a check in ms: started_at of the verdict, else the second of its id (a verdict of an earlier version). */
+function checkStart(verdict: VerdictRecord): number {
+	const at = typeof verdict.started_at === "string" ? Date.parse(verdict.started_at) : Number.NaN;
+	return Number.isNaN(at) ? idTime(String(verdict.id)) : at;
+}
+
+/**
+ * The decision lines of one check (see experimentDecisionFlags). A check rests on a decision when one of its experiments
+ * does.
+ *
+ * An answer of the owner lists the results that depend on the decision at that time. A check that was under way has
+ * no verdict then, so the list cannot have it. Such a check is marked all the same: it started before a "changed" or
+ * "reversed" answer, and it depends on the decision (through an experiment that it used, a requirement, an assumption
+ * or a file). A check that starts after the answer is not marked.
+ */
 export function verdictDecisionFlags(root: string, verdict: VerdictRecord, decisions = listDecisions(root)): string[] {
 	const out: string[] = [];
 	const wanted = decisions.filter(flagged);
 	if (!wanted.length) return out;
-	const experiments: DecisionExperiment[] = [];
-	if (wanted.some(waitsForOwner)) {
+	let loaded: DecisionExperiment[] | null = null;
+	const experiments = (): DecisionExperiment[] => {
+		if (loaded) return loaded;
+		loaded = [];
 		for (const x of verdict.experiments ?? []) {
 			try {
 				const dir = experimentDir(root, x.id);
 				const result = existsSync(join(dir, "result.json")) ? readJson<ResultRecord>(join(dir, "result.json")) : null;
-				experiments.push({ id: x.id, experiment: readJson<ExperimentRecord>(join(dir, "experiment.json")), result });
+				loaded.push({ id: x.id, experiment: readJson<ExperimentRecord>(join(dir, "experiment.json")), result });
 			} catch {}
 		}
-	}
+		return loaded;
+	};
+	const started = checkStart(verdict);
 	for (const d of wanted) {
-		const line = flagLine(d, markOf(d, "check", verdict.id), waitsForOwner(d) && verdictDependsOn(root, d, verdict, experiments) !== null);
+		let depends: boolean | null = null;
+		const dependsNow = () => (depends ??= verdictDependsOn(root, d, verdict, experiments()) !== null);
+		let mark = markOf(d, "check", verdict.id);
+		// The last answer that came after the start of the check and that does not list it.
+		for (let i = d.answers.length - 1; i >= 0 && (!mark || d.answers[i] !== mark.answer); i--) {
+			const a = d.answers[i];
+			if (a.answer === "confirmed" || !(Date.parse(a.at) > started) || !dependsNow()) continue;
+			mark = { answer: a, later: i < d.answers.length - 1 ? d.answers[d.answers.length - 1] : null };
+			break;
+		}
+		const line = flagLine(d, mark, waitsForOwner(d) && dependsNow());
 		if (line) out.push(line.replace("this result rests", "this check rests").replace("This result depended", "This check depended"));
 	}
 	return out;
@@ -553,14 +639,11 @@ export function citeDecisions(root: string, refs: string[]): string[] {
 	const ids: string[] = [];
 	for (const ref of refs) {
 		// A record that cannot be read can be a class A decision that waits: the run does not start.
-		const damaged = unreadable.find((file) => {
-			const id = file.slice(file.lastIndexOf("/") + 1, -5);
-			return id === ref || (ref.trim().length >= 4 && (id.startsWith(ref.trim()) || id.endsWith(ref.trim())));
-		});
+		const damaged = damagedRecord(unreadable, ref);
 		if (damaged) throw new Error(`the run did not start: the record of decision ${damaged.slice(damaged.lastIndexOf("/") + 1, -5)} cannot be read (${damaged}). Repair the record, or record the decision again.`);
 		const d = findDecision(root, ref, all);
 		if (waitsForOwner(d)) {
-			throw new Error(`the run did not start: decision ${d.id} (class A) waits for the owner: ${quote(d.statement)}. Do work that does not depend on it. The owner answers with: simra decision answer ${shortId(d.id)} confirmed|changed|reversed --by <name>`);
+			throw new Error(`the run did not start: ${formatWaiting(d)}. Do work that does not depend on it. ${answerHint(d)}`);
 		}
 		if (d.status === "reversed") {
 			const last = lastAnswer(d);
@@ -810,8 +893,12 @@ export function formatRecorded(root: string, d: DecisionRecord): string {
 	return lines.join("\n");
 }
 
-/** One line per decision: `<class> <short id> <status>: <statement>`. */
-export function formatDecisionList(decisions: DecisionRecord[]): string {
-	if (!decisions.length) return "no decision is recorded in simra/decisions";
-	return decisions.map((d) => `${d.class} ${d.id} ${d.status}${d.answers.length ? ` (${lastAnswer(d)?.by})` : ""}: ${quote(currentStatement(d), 110)}`).join("\n");
+/**
+ * One line per decision: `<class> <short id> <status>: <statement>`. Then the record files that cannot be read
+ * (formatUnreadable): with such a file, the list does not say that no decision is recorded.
+ */
+export function formatDecisionList(decisions: DecisionRecord[], unreadable: string[] = []): string {
+	const lines = decisions.map((d) => `${d.class} ${d.id} ${d.status}${d.answers.length ? ` (${lastAnswer(d)?.by})` : ""}: ${quote(currentStatement(d), 110)}`);
+	if (!lines.length && !unreadable.length) return "no decision is recorded in simra/decisions";
+	return [...lines, ...formatUnreadable(unreadable)].join("\n");
 }

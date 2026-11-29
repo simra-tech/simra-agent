@@ -738,6 +738,19 @@ A result rests on a decision in two ways:
   runs that read a file, the checks with a requirement or an assumption (a scored row or a reported row). A check
   rests on a decision when one of its experiments does.
 
+A check reads `affects` before it starts a run. A class A decision that waits for the owner holds what it names:
+
+- A `requirement` or an `assumption`: the rows that have it are `not_run`, and the reason names the decision. A run
+  that only such rows read does not start, and neither does the run of the [operating-limit gate](#operating-limit-gate)
+  of its experiment. The other rows run. The check is `incomplete`, and `simra check` exits with 1.
+- A `file` that the check reads (the requirements file, the design file of the netlist gate, a path in the inputs of an
+  experiment of the check): the check does not start, as for a cited decision. A selection (`--only`) that does not
+  read the file runs.
+
+The check knows a requirement, an assumption and these files before a run. It does not know the files that an adapter
+reads and reports only in its result (`input_files`): for these, the line `UNCONFIRMED DECISION` of the summary is the
+only sign. A decision record that cannot be read holds no row.
+
 The summary of such a result (`simra show`, `simra wait`, `run_experiment`, `wait_experiments`, and the summary of a
 check) has one of these lines:
 
@@ -746,6 +759,12 @@ UNCONFIRMED DECISION: this result rests on decision 20261128-101530-3fa2c1 (clas
 DECISION REVERSED: the owner (owner) reversed decision 20261128-101530-3fa2c1 on 2026-11-28T11:02:00.000Z: "...". This result depended on it. Do not use it for a claim.
 DECISION CHANGED: the owner (owner) changed decision 20261128-101530-3fa2c1 on 2026-11-28T11:02:00.000Z: now "...". This result depended on the earlier statement. Judge it again, or run again.
 ```
+
+An answer that comes while a check runs marks the check too. The verdict is not there at that time, so the list of
+the answer (`marked`) cannot have the check. The summary decides from the records: a check that started before a
+`changed` or `reversed` answer (`started_at`) and that depends on the decision has the line, through a run that it
+used, a requirement, an assumption or a file. A check that starts after the answer has no line. `npx simra check`
+exits with 1 when the summary of its check has a decision line, also when the status is `pass`.
 
 A line is a statement, as `PASS RULE CHANGED` is. It does not change the status of a run or of a check. A later
 answer does not take a line away: a result that a `changed` answer marked keeps `DECISION CHANGED` after the owner
@@ -759,7 +778,7 @@ The owner answers a decision:
    `--statement "<the statement of the owner>"`) and `reversed`. `--note <text>` adds a note. The id can be the 6
    characters at its end.
 2. In a pi session, type `/decision <id> confirmed|changed|reversed [text]`. `/decision` alone shows the decisions that
-   wait.
+   wait, and the record files that cannot be read.
 
 The answer is added to the record (`answers`: the answer, the time, the name, a note, and how it arrived). The status
 of the decision is its last answer. The statement of a `changed` answer holds until the owner changes it again. A
@@ -775,8 +794,12 @@ link that names its process). A lock is taken over only when its process is gone
 cannot be had in 5 seconds, the command stops with an error and writes nothing.
 
 A record that is not complete is not read: for example a record without its status, or with a status that does not
-follow from its class and its answers. `simra digest` and `simra decision list` name the file, and a run that cites
-the decision does not start.
+follow from its class and its answers. `simra digest`, `simra decision list`, `/decision` and the tool `decisions`
+name the file with the line `DECISION RECORD NOT READ`, and a run that cites the decision does not start. Such a
+record can be a class A decision that waits for the owner. So a list with this line does not say that no decision is
+recorded, and `/decision` says "no class A decision waits for the owner among the records that can be read". A
+command with the id of such a record says that the record cannot be read; it does not say that the decision is not in
+`simra/decisions`. Repair the record, or record the decision again.
 
 Other commands: `npx simra decision list [--class A,B] [--status waiting] [--since 24h]` and `npx simra decision show
 <id>` (the record, the evidence that changed after the decision, the results that rest on it now). In pi, the tools
@@ -835,7 +858,10 @@ NOT RUN: 4 items in 2 records
 - `NOT RUN`: the rows of a check with the status `not_run`, and the runs whose record says "not run" (a measurement,
   an item of a pack check, a report line or a diagnostic). Two lines with the same check name are one item; two
   checks are two items. The rows of a check with the status `not_measured` are named with the words "not measured",
-  and the heading has their count (`NOT MEASURED`).
+  and the heading has their count (`NOT MEASURED`). A [reported row](#reported-rows) that is `not_run` or
+  `not_measured` is named with the words "reported, not scored" and the reason of the report; the heading has the
+  count (`REPORTED WITHOUT A VALUE`). Such a row does not change the status of its check, and it is not in the two
+  other counts. In the record of `--json`, the fields are `reported` and `reported_not_selected`.
 - Each list shows 5 entries and the number of the others. A count is never cut. A decision file that cannot be read is
   named.
 
@@ -1182,7 +1208,17 @@ Example:
 
 1. Write `requirements.json` in the design root.
 2. Run `npx simra check`. To check a part, add `--only <id,...>` or `--conditions <name,...>`.
-3. Read the verdict. The command exits with 0 only when the status is `pass`.
+3. Read the verdict. The command exits with 0 only when the status is `pass` and the summary has no line
+   `REQUIREMENTS CHANGED`, `UNCONFIRMED DECISION`, `DECISION CHANGED` or `DECISION REVERSED`.
+
+The check reads `requirements.json` one time, when it starts. `requirements_file.sha256` of `verdict.json` is the hash
+of the bytes that the check parsed. When the file changes after the start of the check, the summary of the check has
+the line `REQUIREMENTS CHANGED:` with both hashes. The rows then use the limits of the start, and the check is not a
+check of the file as it is now: `npx simra check` exits with 1, also when the status is `pass`. Run the check again.
+
+`verdict.json` has two times: `started_at` (the start of the check, before it read the requirements file) and
+`created_at` (the end, when the verdict was written). A verdict of an earlier version has no `started_at`; the second
+in its id is then its start.
 
 The check runs 4 experiments at the same time. To change this number, add `--parallel <n>`. With
 `--parallel 1`, the experiments run one at a time.
@@ -1192,9 +1228,17 @@ of the condition (see [Run a simulation](#run-a-simulation)). The bench then com
 from a testbench that the agent writes.
 
 The check runs each experiment once per condition, also when more than one requirement reads it. Each row is
-`pass`, `fail`, `not_measured` (no value, or a different unit) or `not_run` (the experiment did not complete,
-or the row was not selected). The status is `pass` only when every row passes. A check of a part is never
+`pass`, `fail`, `not_measured` (no value, a different unit, or no unit) or `not_run` (the experiment did not
+complete, or the row was not selected). The status is `pass` only when every row passes. A check of a part is never
 `pass`.
+
+A requirement with a `unit` is compared only with a value in that unit. A value in another unit is `not_measured`. A
+value without a unit is `not_measured` too: the check does not take the unit of the requirement for the value, because
+a number in mV would then pass a limit in V. The row shows the value and the reason. Give the unit with the
+measurement (for ngspice and Xyce `simulate`: `"measurements": { "<name>": "<unit>" }` in the inputs of the
+experiment). For a count or a ratio, leave `unit` out of the requirement. The unit of a verdict row is the unit of the
+measurement. This rule is for a measurement and for a Monte Carlo statistic (the unit of the table). A sweep table has
+no units: the `unit` of a requirement of the kind `sweep` is shown and not checked.
 
 The verdict has the diagnostics (errors and warnings, with file and line) of each experiment. When a row of an
 experiment does not pass, the summary shows the diagnostics of that experiment before the rows.
@@ -1367,13 +1411,18 @@ A gate row takes the value and the status of the row of its requirement at that 
 - the row reads the same measurement with the same inputs as another condition of the requirement. Such a row is not a
   result at its corner: nothing in the file ties it to the corner. The check of the file reports this as an error
   before a run starts.
+- the run of the row read the same measurement from the same input files as the run of another condition of the
+  requirement. The gate compares what the runs read (`input_files` of `result.json`), not the text of the inputs: two
+  names of one file (`typ.rpt` and `./typ.rpt`), a link to the file and a copy of the file are one input. The reason
+  names the other corner, its experiment and the file with its hash. Two files with the same content are one result.
 
 So a required corner is never left out of the verdict, and the pass at the typical corner never covers it: the check
 is `incomplete`, not `pass`.
 
 An experiment can give one measurement per corner in one result. The `read` operation of the librelane adapter gives
 `setup_ws_ns@<corner>` and `hold_ws_ns@<corner>`. Write `"measurement": "setup_ws_ns@{condition}"`: `{condition}` is
-replaced with the condition name. Without `{condition}` in the name (and without inputs of their own), all corners
+replaced with the condition name. So one report that has several corners covers its corners: the rows read the same
+file and different measurements. Without `{condition}` in the name (and without inputs of their own), all corners
 would read one value, and the file is refused. A corner that the flow did not analyse has no measurement, so its gate
 row is `not_run`. The gate row shows the limit of its corner; when the file gives no limit for the corner, it shows
 "not given for this corner". `examples/acc-sg13g2/requirements.json` is such a file for a public block, with its result in the README
@@ -1425,6 +1474,9 @@ condition of its rows, with the same deck, libs, params and temperature:
 1. The experiments are every ngspice `simulate` experiment that a requirement cites, unless `experiments` lists them.
    An experiment of the list that no selected row cites (for example a DC bench for the gate only) runs at every
    condition of the check. A row without a condition (for example an EM row) adds no condition to the gate.
+   A gate without an experiment is an error of the file: `gates.limits` without `experiments` in a file where no
+   requirement cites an ngspice `simulate` or a xyce `hb` experiment, or an empty `experiments` list. Such a gate would
+   give no row. Name the experiments of the gate in `experiments`, or remove the gate.
 2. The limits come from the technology pack (`ngspice.limits.<pdk>`), each with its PDK source. For IHP SG13G2:
    V<sub>CE</sub> ≤ 1.6 V (npn13G2, npn13G2l) and ≤ 2.2 V (npn13G2v), V<sub>CB</sub> ≤ 3.8 V, V<sub>EB</sub> ≤ 1.0 V,
    V<sub>BE</sub> ≤ 1.6 V, I<sub>C</sub> per emitter ≤ 3.5 mA / 3.0 mA / 0.5 mA, MOS |V<sub>DS</sub>| and
@@ -1452,7 +1504,8 @@ condition of its rows, with the same deck, libs, params and temperature:
    currents include the junction charging currents (registry `xyce-sg13g2-hb-terminal-currents`); their cycle means
    are exact.
 6. One row per limit and per experiment and condition takes the worst device and names it. A run without its limits
-   table gives a row that is `not_run`, so the check cannot pass.
+   table gives a row that is `not_run`, so the check cannot pass. The check plans the runs of the gate before it
+   starts. A planned run that did not start, because the check was cancelled, gives a `not_run` row too.
 
 ### Netlist gate
 
@@ -1558,6 +1611,12 @@ elements include a 150 µm base-bias line: the cause that the agent found by han
 `npx simra query` and the pi tool `query_results` give a table of the recorded results without a script: the
 measurements of the experiments (newest first; filters `--experiment`, `--condition`, `--measurement` (text or
 `/regex/`), `--operation`, `--status`), or the rows of a check (`--source checks`, `--check <id>`, `--requirement`).
+
+Without `--check`, or with `--check latest`, the query reads the newest check. The newest check is the check that
+started last. The id of a check starts with the second of its start. Two checks of one second are ordered by the time
+of their verdict (`created_at` of `verdict.json`), not by the random end of the id. `npx simra assumptions`, the pi
+tool `assumption_rows`, the end guard and `answerConsistency` use the same order. When the `verdict.json` of the
+newest check cannot be read, the command names the file and gives no older check in its place.
 
 ### Assumptions
 

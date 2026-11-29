@@ -39,7 +39,7 @@
 //                             --parallel <n> (experiments at the same time, default 4)
 //   simra assumptions [<id>] [--file <path>]
 //                             list each assumption of requirements.json (or the one given), the requirements that depend
-//                             on it, and the rows of the newest check that depend on it
+//                             on it, and the rows of the newest check that depend on it (the check that started last)
 //   simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json]
 //                             device-class probe: one small deck per device class of the technology pack in ngspice and
 //                             in Xyce (two jobs); print the table class x simulator (simulates, parses, fails, not run)
@@ -79,13 +79,13 @@ import { checkTable, connectionGate, formatConnectionRows, loadConnectionTable }
 import { formatJobs, runJobs } from "./jobs.ts";
 import { formatHeavyQueue, formatHolder, heavyQueue } from "./heavy.ts";
 import { ackInbox, formatDecisionInbox, formatInbox, readInbox } from "./inbox.ts";
-import { ackAnswers, answerDecision, DECISION_CLASSES, decisionInbox, findDecision, formatDecision, formatDecisionList, formatRecorded, OWNER_ANSWERS, type OwnerAnswer, readDecisions, recordDecision, waitsForOwner } from "./decisions.ts";
+import { ackAnswers, answerDecision, DECISION_CLASSES, decisionInbox, findDecision, formatDecision, formatDecisionList, formatRecorded, OWNER_ANSWERS, type OwnerAnswer, readDecisions, recordDecision, verdictDecisionFlags, waitsForOwner } from "./decisions.ts";
 import { buildDigest, formatDigest, parseSince } from "./digest.ts";
-import { assumptionUses, latestVerdict, loadRequirements, runCheck } from "./requirements.ts";
+import { assumptionUses, latestVerdict, loadRequirements, requirementsFlags, runCheck } from "./requirements.ts";
 import { runtimeEstimate } from "./estimate.ts";
 import { designRecord, formatDesignRecord } from "./record.ts";
 import { listExperiments, loadExperiment, readStatus } from "./records.ts";
-import { runDetachedWorker, runExperiment, sha256File } from "./runner.ts";
+import { runDetachedWorker, runExperiment } from "./runner.ts";
 import { formatAssumptionUses, formatOutcome, formatStarted, formatVerdict, formatWait } from "./summary.ts";
 import { waitExperiments } from "./wait.ts";
 import { formatQuery, queryRecords } from "./query.ts";
@@ -207,9 +207,8 @@ async function main(argv: string[]): Promise<number> {
 		const status = options.status === "waiting" ? "waiting for owner" : options.status;
 		const { decisions: all, unreadable } = readDecisions(root);
 		const found = all.filter((d) => (!classes || classes.includes(d.class)) && (status === undefined || d.status === status) && (!since || Date.parse(d.created_at) >= since.getTime() || d.answers.some((a) => Date.parse(a.at) >= since.getTime())));
-		console.log(formatDecisionList(found));
 		// A record that cannot be read is named: it can be a decision that waits.
-		for (const file of unreadable) console.log(`DECISION RECORD NOT READ: ${file} cannot be read.`);
+		console.log(formatDecisionList(found, unreadable));
 		return 0;
 	}
 	if (command === "decision" && arg === "show") {
@@ -258,13 +257,16 @@ async function main(argv: string[]): Promise<number> {
 			parallel: options.parallel === undefined ? undefined : positive(options.parallel),
 		});
 		console.log(formatVerdict(root, verdict));
-		return verdict.status === "pass" ? 0 : 1;
+		// A pass of a requirements file that changed during the check is not a pass of the file as it is now. A pass
+		// with a decision line (the owner did not confirm, or changed or reversed the decision during the check) is not
+		// a pass that a script can take.
+		return verdict.status === "pass" && !requirementsFlags(root, verdict).length && !verdictDecisionFlags(root, verdict).length ? 0 : 1;
 	}
 	if (command === "assumptions") {
-		const { file, path } = loadRequirements(root, options.file);
+		const { file, path, sha256 } = loadRequirements(root, options.file);
 		if (arg !== undefined && !file.assumptions?.[arg]) throw new Error(`assumption "${arg}" is not defined in ${path}`);
 		const verdict = latestVerdict(root);
-		const current = verdict && verdict.requirements_file.sha256 === sha256File(path) ? verdict : null;
+		const current = verdict && verdict.requirements_file.sha256 === sha256 ? verdict : null;
 		console.log(formatAssumptionUses(assumptionUses(file, arg), current));
 		if (verdict && !current) console.log(`the newest check ${verdict.id} used another version of the requirements file: its rows are not listed`);
 		return 0;

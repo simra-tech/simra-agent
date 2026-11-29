@@ -3,12 +3,12 @@
 //
 // Source "experiments": one row per measurement of each experiment (newest first). The condition of an experiment is
 // the condition of its check ("check <id>: <experiment> at <condition>" in its purpose), else the temperature and
-// params of its inputs. Source "checks": one row per verdict row of a check (default the newest check).
+// params of its inputs. Source "checks": one row per verdict row of a check (default the newest check: the check that
+// started last, and of two checks of one second the one whose verdict was written last).
 
-import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { listExperiments, readJson } from "./records.ts";
-import { checksDir, type VerdictRecord } from "./requirements.ts";
+import { checksDir, latestVerdict, listChecks, type VerdictRecord } from "./requirements.ts";
 
 export interface QueryFilter {
 	/** "experiments" (default) or "checks". A filter on check or requirement selects "checks". */
@@ -83,11 +83,12 @@ export function queryRecords(root: string, filter: QueryFilter = {}): QueryResul
 	const rows: QueryRow[] = [];
 	let check: string | null = null;
 	if (source === "checks") {
-		const dir = checksDir(root);
-		const ids = existsSync(dir) ? readdirSync(dir).filter((d) => existsSync(join(dir, d, "verdict.json"))).sort() : [];
-		check = !filter.check || filter.check === "latest" ? (ids.at(-1) ?? null) : (ids.find((d) => d === filter.check || d.startsWith(filter.check as string)) ?? null);
-		if (!check) throw new Error(filter.check && filter.check !== "latest" ? `check ${filter.check} not found` : "no check in this design root");
-		const v = readJson<VerdictRecord>(join(dir, check, "verdict.json"));
+		// "latest" is the check that started last (requirements.ts latestVerdict), not the last id in the order of the text.
+		const latest = !filter.check || filter.check === "latest";
+		const ids = latest ? [] : listChecks(root).map((c) => c.id).sort();
+		check = latest ? (latestVerdict(root)?.id ?? null) : (ids.find((d) => d === filter.check || d.startsWith(filter.check as string)) ?? null);
+		if (!check) throw new Error(latest ? "no check in this design root" : `check ${filter.check} not found`);
+		const v = readJson<VerdictRecord>(join(checksDir(root), check, "verdict.json"));
 		const mReq = matcher(filter.requirement);
 		const names = new Map(v.experiments.map((e) => [e.id, e.experiment]));
 		for (const r of v.rows) {

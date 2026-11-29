@@ -63,7 +63,10 @@ import {
 	queryTable,
 	readLog,
 	latestVerdict,
+	listChecks,
 	loadRequirements,
+	requirementsFlags,
+	verdictDecisionFlags,
 	sha256File,
 	formatDiagnostic,
 	formatJobs,
@@ -89,6 +92,8 @@ import {
 	recordDecision,
 	formatRecorded,
 	listDecisions,
+	readDecisions,
+	formatUnreadable,
 	findDecision,
 	formatDecision,
 	formatDecisionList,
@@ -359,19 +364,8 @@ export function endGuardItems(cwd: string, deliverables: string[]): string[] {
 	const root = findRoot(cwd) ?? cwd;
 	const reqPath = join(root, "requirements.json");
 	if (!existsSync(reqPath)) return items;
-	const checks = join(root, "simra", "checks");
-	const verdicts = (existsSync(checks) ? readdirSync(checks) : [])
-		.map((id) => join(checks, id, "verdict.json"))
-		.filter((p) => existsSync(p))
-		.map((p) => {
-			try {
-				return JSON.parse(readFileSync(p, "utf8")) as { id: string; created_at: string; experiments?: { experiment: string; condition: string | null; status: string }[] };
-			} catch {
-				return null;
-			}
-		})
-		.filter((v): v is NonNullable<typeof v> => v !== null && Number.isFinite(Date.parse(v.created_at)))
-		.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+	// The last check is the check that started last (kernel listChecks), as for query_results and assumption_rows.
+	const verdicts = listChecks(root).flatMap((c) => (c.verdict && Number.isFinite(Date.parse(c.verdict.created_at)) ? [c.verdict] : []));
 	const last = verdicts.at(-1);
 	if (!last) {
 		items.push("No check_requirements run is recorded for requirements.json.");
@@ -989,7 +983,8 @@ export default function (pi: ExtensionAPI) {
 		description: [
 			"List the decision records of the design root (simra/decisions), or show one with its answers and the results that rest",
 			"on it. Use it to see if the owner answered a class A decision. A decision is found by its id, or by the start or end of",
-			"its id. The tool reads; it does not answer a decision.",
+			"its id. The tool reads; it does not answer a decision. A record file that cannot be read is named in the list with the",
+			"line DECISION RECORD NOT READ: it can be a class A decision that waits for the owner.",
 		].join("\n"),
 		promptSnippet: "list the recorded decisions, or show one with the answer of the owner",
 		parameters: Type.Object({
@@ -1006,19 +1001,24 @@ export default function (pi: ExtensionAPI) {
 				ackAnswers(root, [decision]);
 				return { content: [{ type: "text", text }], details: { id: decision.id, class: decision.class, status: decision.status } };
 			}
-			const found = listDecisions(root).filter((d) => (!params.class || params.class.includes(d.class)) && (!params.waiting || waitsForOwner(d)));
-			return { content: [{ type: "text", text: formatDecisionList(found) }], details: { count: found.length, waiting: found.filter(waitsForOwner).length } };
+			// A record that cannot be read is named in every list: it can be a class A decision that waits.
+			const { decisions, unreadable } = readDecisions(root);
+			const found = decisions.filter((d) => (!params.class || params.class.includes(d.class)) && (!params.waiting || waitsForOwner(d)));
+			return { content: [{ type: "text", text: formatDecisionList(found, unreadable) }], details: { count: found.length, waiting: found.filter(waitsForOwner).length, unreadable: unreadable.length } };
 		},
 	});
 	// The answer of the owner comes from the user of the session, through a command: the model cannot call a command.
 	pi.registerCommand("decision", {
-		description: "Answer a decision: /decision <id> confirmed|changed|reversed [text]. Without arguments: the decisions that wait.",
+		description: "Answer a decision: /decision <id> confirmed|changed|reversed [text]. Without arguments: the decisions that wait, and the records that cannot be read.",
 		handler: async (args, ctx) => {
 			const root = findRoot(ctx.cwd) ?? ctx.cwd;
 			try {
 				if (!args.trim()) {
-					const waiting = listDecisions(root).filter(waitsForOwner);
-					ctx.ui.notify(waiting.length ? waiting.map((d) => formatDecision(root, d)).join("\n\n") : "no class A decision waits for the owner", "info");
+					// With a record that cannot be read, the screen does not say that nothing waits: the record is named.
+					const { decisions, unreadable } = readDecisions(root);
+					const waiting = decisions.filter(waitsForOwner);
+					const text = waiting.length ? waiting.map((d) => formatDecision(root, d)).join("\n\n") : unreadable.length ? "no class A decision waits for the owner among the records that can be read" : "no class A decision waits for the owner";
+					ctx.ui.notify([text, ...formatUnreadable(unreadable)].join("\n"), unreadable.length ? "warning" : "info");
 					return;
 				}
 				const { id, answer, text } = parseDecisionCommand(args);
@@ -1209,10 +1209,10 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const root = findRoot(ctx.cwd) ?? ctx.cwd;
-			const { file, path } = loadRequirements(root, params.file);
+			const { file, sha256 } = loadRequirements(root, params.file);
 			if (params.id !== undefined && !file.assumptions?.[params.id]) throw new Error(`assumption "${params.id}" is not defined`);
 			const verdict = latestVerdict(root);
-			const current = verdict && verdict.requirements_file.sha256 === sha256File(path) ? verdict : null;
+			const current = verdict && verdict.requirements_file.sha256 === sha256 ? verdict : null;
 			const uses = assumptionUses(file, params.id);
 			const stale = verdict && !current ? `\nthe newest check ${verdict.id} used another version of the requirements file: its rows are not listed` : "";
 			return {
@@ -1329,6 +1329,7 @@ export default function (pi: ExtensionAPI) {
 			"experiment, newest first; the condition is the condition of its check, else the temperature and params of the inputs.",
 			"source \"checks\": one row per verdict row of a check (default the newest; check gives an id), with the limit, the",
 			"margin, the sweep point or seed, and the reason. A filter on check or requirement selects checks.",
+			"The newest check is the check that started last; of two checks of one second, the one whose verdict was written last.",
 			"Filters: experiment (an id prefix or a text in the purpose; for checks the experiment name), condition (exact),",
 			"measurement and requirement (a text, or /regex/), status, operation (for example monte_carlo or device_limits).",
 		].join("\n"),
@@ -1364,6 +1365,14 @@ export default function (pi: ExtensionAPI) {
 			"condition with the same runner as run_experiment, compares every measurement with its limit, and writes",
 			"simra/checks/<id>/verdict.json. Each row is pass, fail, not measured or not run, with its margin and experiment id.",
 			"The status is pass only when every row of every requirement passes. A check of a selection is never a pass.",
+			"The verdict records the hash of the requirements file as the check read it. When the file changes during the check, the",
+			"summary has the line REQUIREMENTS CHANGED: the check is then not a check of the file as it is now. Run it again.",
+			"A class A decision that waits for the owner and names a requirement or an assumption (affects) holds the rows that",
+			"have it: they are not run, with the decision as the reason, and a run that only such rows read does not start. The",
+			"other rows run. When such a decision names a file that the check reads (the requirements file, the design file, an",
+			"input of an experiment), the check does not start. Do not work around a row that waits: name the decision in your report.",
+			"When the owner changes or reverses a decision while the check runs, the summary has the line DECISION CHANGED or",
+			"DECISION REVERSED, also when the status is pass: the check started on the earlier statement. Run it again.",
 			"",
 			"Format of requirements.json:",
 			"- schema: \"simra.requirements/0\".",
@@ -1380,6 +1389,9 @@ export default function (pi: ExtensionAPI) {
 			"  of the experiment (for simulate, a key of inputs.measurements). conditions lists the condition names to check. A requirement without conditions runs its",
 			"  experiment once, with the template inputs only (for example design_errors <= 0 and area_um2 <= 800 from a design",
 			"  check). Before the rows, the summary shows the errors and warnings, with file and line, of each experiment that gave a row that does not pass.",
+			"  A requirement with a unit is compared only with a value in that unit: a value in another unit or without a unit is",
+			"  not measured. Give the unit with the measurement (simulate: inputs.measurements {name: unit}); for a count or a",
+			"  ratio, give the requirement no unit.",
 			"- kind (optional, default \"measurement\"): \"s_db\" (20 log10 |S_ij|, entry [i, j]) or \"mu\" (stability factor of a",
 			"  2-port, > 1 is unconditionally stable) read a Touchstone file of the experiment (touchstone names it when there are",
 			"  several) at every data point in band_hz [f_lo, f_hi] and use the worst point (@ f_hz=<f>). They have no measurement.",
@@ -1394,6 +1406,8 @@ export default function (pi: ExtensionAPI) {
 			"  {step_s, stop_s, start_s}} for the peak), extra_limits ([{id, class, quantity, op, limit, source or assumption}])}.",
 			"  The check runs the operation device_limits of the adapter at each experiment and condition: the operating limits of each",
 			"  device from the technology pack (HBT VCE, VCB, VEB, IC per emitter; MOS VDS, VGS) with their PDK source.",
+			"  A gate without an experiment (no requirement cites an ngspice simulate or a xyce hb experiment, and experiments is not",
+			"  given) is an error of the file. A run of the gate that did not start gives a row that is not run.",
 			"- gates.stability (optional): {stages, conditions, band_hz (default [1e9, 300e9])}. Each stage needs a mu requirement",
 			"  (op >=, limit >= 1, stage set) whose band contains band_hz at each condition; else its gate row is not run and the",
 			"  check cannot pass.",
@@ -1404,6 +1418,8 @@ export default function (pi: ExtensionAPI) {
 			"  with the condition name (librelane read: \"setup_ws_ns@{condition}\").",
 			"  Two conditions of a requirement that give the same inputs and read the same measurement are an error: put",
 			"  \"{condition}\" in the measurement name, or give each condition its inputs.",
+			"  Two conditions whose runs read the same measurement from the same file (two names of the file, a link, a copy) give",
+			"  gate rows that are not run: one report is one result. One report with a measurement per corner covers its corners.",
 			"- gates.netlist (optional): {file, subckt, pins, devices, given, wiring, couplings, fitted, em_passives_min, allow_params,",
 			"  technology}: one row with the rule errors of the design file (the instance parameters of each PDK device come from the",
 			"  technology pack; a parameter that changes the device physics, for example selft or dtemp, is an error unless",
@@ -1438,7 +1454,7 @@ export default function (pi: ExtensionAPI) {
 			});
 			return {
 				content: [{ type: "text", text: formatVerdict(root, verdict) + checkHints(id, verdict.rows) }],
-				details: { id, status: verdict.status, counts: verdict.counts },
+				details: { id, status: verdict.status, counts: verdict.counts, requirements_changed: requirementsFlags(root, verdict).length > 0, decision_lines: verdictDecisionFlags(root, verdict).length },
 			};
 		},
 	});
