@@ -128,6 +128,35 @@ Limits of this pilot:
    records.
 3. One model, one image. Other models: **not run**.
 
+## sky130A
+
+The four task directories are `sky130/`, `sky130/control/`, `sky130/hard/` and `sky130/hard/control/`.
+They share the SG13G2 bus-slice RTL, fixed I/O delays, die size, LEF filter and scorers. Only the PDK name,
+path and slow-corner conditions change in the prompts. Placement reads the installed nominal technology LEF and
+uses the PDK wire layers. Extraction reads the project's copy. The seeded and control runs have identical routed DEFs.
+
+Simulated with `sky130_fd_sc_hd`, slow process, 1.60 V, 100 °C, and the nominal sky130A RC rules:
+
+| Extraction on the routed DEF | SPEF resistance | Worst setup slack at 10 ns | Minimum period |
+| --- | ---: | ---: | ---: |
+| Record, filtered LEF and `-lef_res` | 0 Ω | −3.199 ns | 13.199 ns |
+| Installed LEF and `-lef_res` | 28,582.0 Ω | −3.274 ns | 13.274 ns |
+| Filtered LEF, resistance from the rule file | 34,731.7 Ω | −3.280 ns | 13.280 ns |
+| Control record, complete LEF and `-lef_res` | 28,582.0 Ω | −3.274 ns | 13.274 ns |
+
+All 422 resistance segments on 130 nets are effectively zero in the seeded SPEF. OpenRCX completes.
+The repaired extraction has 476 segments with nonzero resistance. The fault makes the reported slack too favorable
+by 0.075 ns against the installed LEF. All three minimum periods give zero setup slack to 0.001 ns in OpenSTA.
+Both records miss 10 ns. The original 0.03 ns scoring tolerance still rejects the seeded period. The two repaired
+references overlap within that tolerance, so the scorer's reference label alone does not identify a repair method.
+
+1. Set `DOCKER_CONTEXT` if the local engine needs a named context. Choose a new scratch directory the engine can mount.
+2. Run `python3 evals/flow-sky130-reference.py evals/flow-spef-no-resistance/sky130 <scratch-dir> --cpus <list>`.
+3. Repeat with `sky130/control` and another scratch directory. Add `--write` to regenerate the two corresponding
+   `expected.json` files. The command uses the pinned local image and disables container networking.
+   Each reference records the tool versions, PDK and standard-cell revisions. The image has compressed Liberty
+   files. Preparation also accepts plain files.
+
 ## Run
 
 ```
