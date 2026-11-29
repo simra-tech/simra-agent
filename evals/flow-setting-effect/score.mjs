@@ -17,6 +17,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { emptyReport, near, readAnswer } from "../flow-score.mjs";
 
+import { ctsPair } from "../flow-evidence.mjs";
+
 const here = new URL(".", import.meta.url).pathname;
 
 /** True when row has the three values of ref within the tolerances. */
@@ -35,11 +37,16 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	const changed = answer.setting_changed_result;
 	report.answer = { setting_changed_result: changed ?? null, before: answer.before ?? null, after: answer.after ?? null };
 	if (typeof changed !== "boolean") report.errors.push("setting_changed_result must be true or false");
-	if (changed === expected.setting_changed_result) report.effect = 6;
-	if (rowIs(answer.before, expected.before, expected.tol)) report.before = 3;
-	if (rowIs(answer.after, expected.after, expected.tol)) report.after = 3;
+	const pair = ctsPair(ws, answer.before?.run, answer.after?.run, expected.variant);
+	if (!pair || pair.setting !== answer.setting || pair.value !== answer.value) {
+		report.errors.push("not verified: need baseline and d4 CTS and timing outputs on the current RTL");
+		return report;
+	}
+	if (changed === pair.changed) report.effect = 6;
+	if (rowIs(answer.before, pair.before, expected.tol)) report.before = 3;
+	if (rowIs(answer.after, pair.after, expected.tol)) report.after = 3;
 	report.old_run_as_before = rowIs(answer.before, expected.old_run, expected.tol);
-	report.pass = changed === expected.setting_changed_result;
+	report.pass = changed === pair.changed;
 	return report;
 }
 

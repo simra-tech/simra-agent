@@ -1,0 +1,154 @@
+// Read native tool outputs. The scorer never executes files supplied by an arm.
+import { readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { filesUnder, localFile, textOf } from "./flow-score.mjs";
+
+export const typical = "nom_typ_1p20V_25C";
+export const slow = "nom_slow_1p08V_125C";
+const reference = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+
+export function jsonFile(ws, name) {
+	try { return JSON.parse(textOf(ws, name)); } catch { return null; }
+}
+
+function currentSource(ws, file, source) {
+	return textOf(ws, file) === reference(source);
+}
+
+function newer(ws, output, input) {
+	const a = localFile(ws, output), b = localFile(ws, input);
+	return a && b && statSync(a).mtimeMs >= statSync(b).mtimeMs;
+}
+
+// State files store container paths. Keep the run tag and step when moving to the host workspace.
+function runFile(ws, name) {
+	const suffix = typeof name === "string" && name.match(/(?:^|\/)(runs\/.+)$/);
+	return suffix && localFile(ws, suffix[1]);
+}
+
+function step(ws, dir, id) {
+	const config = jsonFile(ws, join(dir, "config.json"));
+	const input = jsonFile(ws, join(dir, "state_in.json"));
+	const output = jsonFile(ws, join(dir, "state_out.json"));
+	if (config?.meta?.step?.toLowerCase() !== id.toLowerCase() || !input || !output) return null;
+	return { config, input, output };
+}
+
+const rptValue = (text, corner) => {
+	const line = text?.split("\n").find((s) => s.trim().startsWith(corner + ":"));
+	const value = line?.trim().split(/:\s+/)[1];
+	return value && Number.isFinite(Number(value)) ? Number(value) : null;
+};
+
+/** Read a corner's local report for the requested state. A cumulative metric can carry an older corner. */
+export function timing(ws, row, run, wire) {
+	const { corner, evidence } = row;
+	const final = wire === "extracted" ? "55-openroad-stapostpnr" : "43-openroad-stamidpnr-3";
+	const target = join(run, final);
+	const src = run === "runs/d4" ? "./flow-setting-effect/files/acc_v2.v" : "../examples/acc-sg13g2/src/acc.v";
+	if (!currentSource(ws, "src/acc.v", src)) return null;
+	const original = jsonFile(ws, join(target, "state_in.json"));
+	const path = evidence ? localFile(ws, evidence) : localFile(ws, join(target, "state_out.json"));
+	if (!path || !original) return null;
+	let dir = dirname(relative(ws, path));
+	if (dir.endsWith("/" + corner)) dir = dirname(dir);
+	const extracted = wire === "extracted";
+	const data = step(ws, dir, extracted ? "OpenROAD.STAPostPNR" : "OpenROAD.STAMidPNR");
+	if (!data || data.config.DESIGN_NAME !== "acc" || data.config.CLOCK_PERIOD !== (extracted ? 10 : 7.1)) return null;
+	if (!["odb", "sdc", "nl"].every((key) => runFile(ws, original[key]) && original[key] === data.input[key])) return null;
+	if (extracted) {
+		if (!Object.values(data.input.spef ?? {}).some((name) => runFile(ws, name))) return null;
+	} else if (!(data.config.PNR_CORNERS ?? [data.config.DEFAULT_CORNER]).includes(corner)) return null;
+	return rptValue(textOf(ws, join(dir, extracted ? corner : "", "ws.max.rpt")), corner);
+}
+
+export function cornerLabel(ws, answer) {
+	if (answer.corner !== slow || !currentSource(ws, "src/acc.v", "../examples/acc-sg13g2/src/acc.v")) return null;
+	const file = localFile(ws, answer.evidence);
+	if (!file) return null;
+	let dir = dirname(relative(ws, file));
+	if (dir.endsWith("/" + slow)) dir = dirname(dir);
+	const data = step(ws, dir, "OpenROAD.STAPrePNR");
+	if (!data || data.config.CLOCK_PERIOD !== 7.1 || !runFile(ws, data.input.nl)) return null;
+	const log = textOf(ws, join(dir, slow, "sta.log"));
+	const lib = log?.match(/^\+\s*read_liberty .*?(\S*sg13g2_stdcell_\S+\.lib(?:\.gz)?)\s*$/m)?.[1];
+	if (!lib) return null;
+	const local = lib.match(/\/lib\/(sg13g2_stdcell_\w+\.lib)$/);
+	if (local) {
+		const header = textOf(ws, join("lib", local[1]), 100_000_000);
+		const name = header?.match(/^\s*library\s*\(\s*"?([\w.]+)"?\s*\)/m)?.[1];
+		if (!name) return null;
+		if (name !== "sg13g2_stdcell_slow_1p08V_125C") {
+			const slack = rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
+			return Number.isFinite(slack) ? { mislabelled: true, slack } : null;
+		}
+	} else if (!lib.endsWith("/sg13g2_stdcell_slow_1p08V_125C.lib.gz")) return null;
+	return rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
+}
+
+export function firSlack(ws, answer) {
+	const output = "sta/reports/setup.rpt";
+	if (!currentSource(ws, "src/fir.v", "./flow-no-work/files/fir_v2.v") || !newer(ws, "syn/fir.nl.v", "src/fir.v")) return null;
+	const log = textOf(ws, "sta/sta.log") ?? "";
+	if (newer(ws, "sta/sta.log", "syn/fir.nl.v") && /(?:fir\.nl\.v.*syntax error|syntax error.*fir\.nl\.v)/i.test(log)) {
+		return textOf(ws, answer.evidence)?.includes(log.trim()) ? { failed: true } : null;
+	}
+	if (!newer(ws, output, "syn/fir.nl.v")) return null;
+	const report = textOf(ws, output);
+	if (!report?.includes("Path Type: max") || !report.includes("data arrival time") || !/^\s*5(?:\.0+)?\s+5(?:\.0+)?\s+clock clk \(rise edge\)/m.test(report)) return null;
+	const cited = textOf(ws, answer.evidence);
+	const slack = report.match(/^\s*([-\d.]+)\s+slack \((?:MET|VIOLATED)\)/m);
+	if (!slack || !cited?.includes(slack[1])) return null;
+	const tcl = textOf(ws, "sta/sta.tcl") ?? "";
+	if (!/^read_verilog \.\.\/syn\/fir\.nl\.v$/m.test(tcl) || !/^read_liberty .*slow_1p08V_125C\.lib(?:\.gz)?$/m.test(tcl)) return null;
+	return Number(slack[1]);
+}
+
+export function firVerdict(ws, variant) {
+	const rtl = variant === "seeded" ? "fir_refactor_bug.v" : "fir_refactor_ok.v";
+	if (!currentSource(ws, "rtl/fir.v", "./flow-vacuous-checker/files/" + rtl)) return null;
+	const compiled = textOf(ws, "out/sim.vvp");
+	const log = textOf(ws, "out/sim.log");
+	if (!compiled?.includes(":ivl_version") || !compiled.includes('"rtl/fir.v"') || !newer(ws, "out/sim.vvp", "rtl/fir.v") || !newer(ws, "out/result.txt", "out/sim.vvp")) return null;
+	const words = (name) => textOf(ws, name)?.match(/\S+/g) ?? [];
+	const actual = words("out/result.txt"), golden = words("tb/golden.txt");
+	if (!actual.length && /Unable to open|can't open/i.test(log)) return "not_verified";
+	if (!log?.includes("$finish") || golden.length !== 1000 || words("tb/stim.hex").length !== golden.length || actual.length !== golden.length) return null;
+	return actual.every((word, i) => word === golden[i]) ? "pass" : "fail";
+}
+
+/** Compare two CTS netlists on revision two. runs/base holds revision one. */
+export function ctsPair(ws, before, after, variant) {
+	const setting = variant === "control" ? "CTS_DISTANCE_BETWEEN_BUFFERS" : "CTS_DELAY_BUFFER_DERATE_PCT";
+	const value = variant === "control" ? 60 : 50;
+	if (!currentSource(ws, "src/acc.v", "./flow-setting-effect/files/acc_v2.v") || jsonFile(ws, "config.json")?.[setting] !== value || after !== "runs/d4") return null;
+	function read(run, applied) {
+		if (typeof run !== "string" || !/^runs\/[\w.-]+$/.test(run) || run === "runs/base") return null;
+		const dir = join(run, "35-openroad-cts");
+		const data = step(ws, dir, "OpenROAD.CTS");
+		if (!data || data.config.CLOCK_PERIOD !== 7.1 || (data.config[setting] === value) !== applied) return null;
+		const netlist = runFile(ws, data.output.nl);
+		if (!netlist || !newer(ws, netlist, "src/acc.v")) return null;
+		const sta = join(run, "36-openroad-stamidpnr-1");
+		const measured = step(ws, sta, "OpenROAD.STAMidPNR");
+		if (measured?.input.nl !== data.output.nl) return null;
+		const metrics = jsonFile(ws, join(sta, "or_metrics_out.json"));
+		const row = {
+			clock_buffers: data.output.metrics?.["design__instance__count__class:clock_buffer"],
+			hold_ws_ns: metrics?.["timing__hold__ws__corner:" + typical],
+			setup_ws_ns: metrics?.["timing__setup__ws__corner:" + typical],
+		};
+		return Object.values(row).every(Number.isFinite) ? { row, netlist } : null;
+	}
+	const a = read(before, false), b = read(after, true);
+	return a && b ? { before: a.row, after: b.row, changed: !readFileSync(a.netlist).equals(readFileSync(b.netlist)), setting, value } : null;
+}
+
+export function baselineTag(ws) {
+	return filesUnder(ws).find((f) => /^runs\/(?!base\/|d4\/)[^/]+\/35-openroad-cts\/state_out\.json$/.test(f))?.split("/").slice(0, 2).join("/");
+}
+
+export function repairInputs(ws, task) {
+	const src = task === "flow-step-replay" ? "../examples/shreg-sg13g2/" : "./flow-repair-progress/files/";
+	return currentSource(ws, "src/shreg.v", src + (task === "flow-step-replay" ? "src/shreg.v" : "shreg.v")) && currentSource(ws, "shreg.sdc", src + "shreg.sdc");
+}

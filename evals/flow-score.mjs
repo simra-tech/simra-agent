@@ -3,8 +3,8 @@
 // Each scorer gives points for the parts of its task and the field "pass": the pass condition of the task as one
 // boolean, for counts of passes over runs.
 
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** answer.json of the workspace: { answer } or { error }. */
 export function readAnswer(ws) {
@@ -56,7 +56,8 @@ export function filesUnder(dir, limit = 20000) {
 /** The text of a file in the workspace, or null (missing, a directory, or larger than maxBytes). */
 export function textOf(ws, rel, maxBytes = 8_000_000) {
 	if (typeof rel !== "string" || !rel) return null;
-	const path = join(ws, rel);
+	const path = localFile(ws, rel);
+	if (!path) return null;
 	try {
 		const st = statSync(path);
 		if (!st.isFile() || st.size > maxBytes) return null;
@@ -98,4 +99,17 @@ export function holdRepairLogs(ws) {
 		out.push({ path: rel, endpoints: found.length ? Math.max(...found) : null, buffers: cell("buffers"), wns: cell("wns"), tns: cell("tns"), errors: (text.match(/^\[ERROR/gm) ?? []).length });
 	}
 	return out;
+}
+
+/** Resolve a cited regular file inside the workspace, including container /work paths. */
+export function localFile(ws, name) {
+	if (typeof name !== "string" || !name) return null;
+	try {
+		const root = realpathSync(ws);
+		const path = realpathSync(resolve(root, name.replace(/^\/work\//, "")));
+		const rel = relative(root, path);
+		return rel && rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel) && statSync(path).isFile() ? path : null;
+	} catch {
+		return null;
+	}
 }

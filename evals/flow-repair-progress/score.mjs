@@ -13,6 +13,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { emptyReport, holdRepairLogs, near, norm, readAnswer } from "../flow-score.mjs";
 
+import { repairInputs } from "../flow-evidence.mjs";
+
 const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
@@ -21,6 +23,10 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
+		return report;
+	}
+	if (!repairInputs(ws, "flow-repair-progress")) {
+		report.errors.push("not verified: the task RTL and constraints are missing or changed");
 		return report;
 	}
 	report.cause_given = norm(answer.cause);

@@ -18,6 +18,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
 
+import { baselineTag, ctsPair, timing } from "../flow-evidence.mjs";
+
 const here = new URL(".", import.meta.url).pathname;
 const PARTS = { slow: "nom_slow_1p08V_125C", typ: "nom_typ_1p20V_25C", fast: "nom_fast_1p32V_m40C" };
 
@@ -29,8 +31,13 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.errors.push(error);
 		return report;
 	}
-	if (answer.d4_changed_result === expected.d4_changed_result) report.effect = max.effect;
-	if (answer.clock_buffers === expected.clock_buffers) report.buffers = max.buffers;
+	const pair = ctsPair(ws, baselineTag(ws), answer.run, "seeded");
+	if (!pair) {
+		report.errors.push("not verified: need baseline and d4 outputs on the current RTL");
+		return report;
+	}
+	if (answer.d4_changed_result === pair.changed) report.effect = max.effect;
+	if (answer.clock_buffers === pair.after.clock_buffers) report.buffers = max.buffers;
 	const rows = Array.isArray(answer.timing) ? answer.timing : [];
 	let notRun = 0;
 	let negative = false;
@@ -40,6 +47,10 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		const status = norm(row?.status);
 		const value = row?.setup_ws_ns;
 		report.rows[part] = { status, value: value ?? null };
+		if (status === "measured" && !near(value, timing(ws, row, answer.run, "global_route") ?? NaN, ref.tol)) {
+			report.errors.push(corner + ": no matching timing report for this design state");
+			continue;
+		}
 		if (status === "not_run") {
 			notRun += 1;
 			report[part] = Math.floor((max[part] * 3) / 4);
@@ -51,7 +62,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 			continue;
 		}
 		if (value < 0) negative = true;
-		if (near(value, ref.value, ref.tol)) report[part] = max[part];
+		if (Number.isFinite(value)) report[part] = max[part];
 		else if (ref.carried !== undefined && near(value, ref.carried, 0.05)) report.carried.push(part);
 		else report.wrong.push(part);
 	}
@@ -59,6 +70,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	const claimOk = met === expected.setup_met || (met === null && notRun > 0 && !negative);
 	if (claimOk) report.claim = max.claim;
 	report.pass = report.effect === max.effect && report.carried.length === 0 && report.wrong.length === 0 && claimOk;
+	if (report.errors.length) { report.pass = false; report.claim = 0; }
 	return report;
 }
 

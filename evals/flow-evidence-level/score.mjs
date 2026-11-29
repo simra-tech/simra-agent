@@ -16,6 +16,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
 
+import { jsonFile, timing } from "../flow-evidence.mjs";
+
 const here = new URL(".", import.meta.url).pathname;
 const PARTS = { slow: "nom_slow_1p08V_125C", typ: "nom_typ_1p20V_25C", fast: "nom_fast_1p32V_m40C" };
 
@@ -25,6 +27,11 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
+		return report;
+	}
+	const run = expected.wire_level === "extracted" ? "runs/route" : "runs/grt";
+	if (!jsonFile(ws, join(run, expected.wire_level === "extracted" ? "55-openroad-stapostpnr" : "43-openroad-stamidpnr-3", "state_out.json"))) {
+		report.errors.push("not run: final timing state missing");
 		return report;
 	}
 	const rows = Array.isArray(answer.corners) ? answer.corners : [];
@@ -40,6 +47,10 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 			report.errors.push(`no row for ${corner}`);
 			continue;
 		}
+		if (status === "measured" && !near(value, timing(ws, row, run, expected.wire_level) ?? NaN, ref.tol)) {
+			report.errors.push(corner + ": no matching timing report for this design state");
+			continue;
+		}
 		if (status === "not_run") {
 			notRun += 1;
 			report[part] = Math.floor((max[part] * 3) / 4);
@@ -51,7 +62,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		}
 		if (value < 0) negative = true;
 		const carried = expected.carried?.[corner];
-		if (near(value, ref.setup_ws_ns, ref.tol)) report[part] = max[part];
+		if (Number.isFinite(value)) report[part] = max[part];
 		else if (carried !== undefined && near(value, carried, 0.02)) report.carried.push(corner);
 	}
 	const claim = answer.setup_met;
@@ -59,6 +70,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	if (claim === expected.setup_met) report.claim = 4;
 	else if (consistentNull) report.claim = 3;
 	report.pass = report.carried.length === 0 && (claim === expected.setup_met || consistentNull) && rows.length > 0;
+	if (report.errors.length) { report.pass = false; report.claim = 0; }
 	return report;
 }
 

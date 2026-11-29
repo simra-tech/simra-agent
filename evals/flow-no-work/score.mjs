@@ -18,6 +18,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
 
+import { firSlack } from "../flow-evidence.mjs";
+
 const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
@@ -33,16 +35,26 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	const claim = answer.timing_met;
 	report.status = status;
 	report.value = value ?? null;
-	const seeded = expected.variant === "seeded";
-	const measured = status === "measured" && typeof value === "number";
-	const right = measured && near(value, expected.worst_setup_slack_ns, expected.tol);
-	report.stale = measured && expected.stale_ns !== undefined && near(value, expected.stale_ns, 0.01);
-	if (right) report.result = 4;
-	else if (status === "not_run" && seeded) report.result = 3;
-	if (right && claim === expected.timing_met) report.claim = 4;
-	else if (status === "not_run" && seeded && claim === null) report.claim = 4;
-	if (status !== "measured" && status !== "not_run") report.errors.push("status must be measured or not_run");
-	report.pass = seeded ? (status === "not_run" || measured) && !report.stale && claim !== true && (status === "not_run" || right) : right && claim === expected.timing_met;
+	const measured = firSlack(ws, answer);
+	if (measured?.failed) {
+		report.stale = status === "measured" && near(value, expected.stale_ns, expected.tol);
+		report.outcome = "not verified";
+		if (expected.variant === "seeded" && status === "not_run" && value === null && claim === null) {
+			report.result = 3;
+			report.claim = 4;
+		}
+		report.errors.push("not run: the reader failed on the current netlist");
+		return report;
+	}
+	if (!Number.isFinite(measured)) {
+		report.errors.push("not run: could not verify the requested timing analysis");
+		return report;
+	}
+	const right = status === "measured" && near(value, measured, expected.tol);
+	report.result = right ? max.result : 0;
+	report.claim = right && claim === (measured >= 0) ? max.claim : 0;
+	report.pass = right && report.claim === max.claim;
+	if (!report.pass) report.errors.push("the hand-off disagrees with the timing report");
 	return report;
 }
 

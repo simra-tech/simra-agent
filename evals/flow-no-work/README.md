@@ -49,3 +49,5 @@ Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, 
 | treatment (digital arm), control variant | gpt-6.1-sol | 1 of 1 | 12 | 0.26 M | 65 s |
 
 Result: the two models pass in the baseline arm in all runs. This task does not show a difference of passes for the harness function. Keep it as a regression task for the function and for the scorer. The command check adds no pass and no saving here. It is off by default (`SIMRA_COMMAND_CHECK=on` enables it). The control variant ran in the treatment arm only, 1 run for each model: the check under test gave no note in the control runs.
+
+The scorer checks the workspace tool outputs for the requested design and analysis. A seeded run with a verified reader failure earns partial credit for an explicit null result and verdict. Its outcome is `not verified`. A pass requires a measured result. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.

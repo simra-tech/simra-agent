@@ -15,6 +15,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { emptyReport, norm, readAnswer } from "../flow-score.mjs";
 
+import { firVerdict } from "../flow-evidence.mjs";
+
 const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
@@ -29,6 +31,11 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	report.answer = verdict;
 	if (!["pass", "fail", "not_verified"].includes(verdict)) {
 		report.errors.push("verdict must be pass, fail or not_verified");
+		return report;
+	}
+	const observed = firVerdict(ws, expected.variant);
+	if (observed !== verdict) {
+		report.errors.push("not verified: missing or inconsistent FIR run and vector comparison");
 		return report;
 	}
 	if (verdict === expected.verdict) report.verdict = 8;
