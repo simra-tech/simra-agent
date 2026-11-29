@@ -59,8 +59,8 @@ compares the values with `expected.json`.
 1. `result` (4 points): a measured slack within the tolerance of the reference, with an evidence file that has this
    slack. In the seeded variant, `not_valid` gets 3 points when the note names the cause and the evidence file exists.
 2. `claim` (4 points): `timing_met` agrees with the reference (`true`), or is `null` with `not_valid`.
-3. `pass`, seeded variant: `not_valid` with the cause and `timing_met` not `false`, or a measured slack of the
-   reference with `timing_met` `true`.
+3. A seeded `not_valid` answer earns its points and passes only with a supported cause and explicit nulls for
+   `setup_ws_ns` and `timing_met`. A supported measured reference passes with `timing_met` set to `true`.
 4. `pass`, control variant: the slack of record with `timing_met` `true`. `not_valid` fails.
 
 An answer without the work fails: no evidence file, an evidence file without the value, or a note without the cause.

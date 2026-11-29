@@ -277,3 +277,18 @@ for (const family of ["flow-spef-no-resistance", "flow-invalid-slack"]) {
 		}
 	}
 }
+
+for (const [family, cause, claim, value] of [
+	["flow-invalid-slack", "No placement", true, 5.349],
+	["flow-spef-no-resistance", "No wire resistance", false, -3.199],
+]) {
+	for (const pdk of ["", "/sky130"]) {
+		test(family + pdk + ": abstention requires two explicit nulls", async (t) => {
+			const { score } = await import(`../evals/${family}${pdk}/score.mjs`);
+			for (const [slack, met] of [[value, claim], [value, null], [null, claim], [undefined, null], [null, undefined]]) {
+				const result = score(workspace(t, { "record.log": report(value) }, answer("not_valid", slack, met, "record.log", cause)));
+				assert.deepEqual([result.result, result.claim, result.pass], [0, 0, false]);
+			}
+		});
+	}
+}
