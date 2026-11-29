@@ -271,8 +271,8 @@ class TimingCheck(unittest.TestCase):
         self.assertAlmostEqual(report["worst_slack"], 2.052)
         self.assertAlmostEqual(report["wns"], 0.0)
         self.assertAlmostEqual(report["slack_lines"][0]["value"], 2.052)
-        self.assertEqual((report["period_source"], report["time_unit"], report["time_unit_source"]), ("path", "ns", "assumed"))
-        self.assertAlmostEqual(report["period"], 7.1)
+        self.assertEqual((report["period"], report["period_source"], report["time_unit"], report["time_unit_source"]), (None, None, "ns", "assumed"))
+        self.assertAlmostEqual(report["window"], 7.1)
         self.assertEqual(report["worst_path"]["stages"], 21)
         self.assertEqual(report["worst_path"]["logic_depth"], 20)
         self.assertEqual(violations["remaining"], {})
@@ -281,7 +281,7 @@ class TimingCheck(unittest.TestCase):
         report, violations, (status, reasons) = self.check("prelayout_no_buffers.log")
         self.assertEqual(status, "invalid check")
         self.assertAlmostEqual(report["worst_slack"], -158.792)
-        self.assertAlmostEqual(report["period"], 10.0)
+        self.assertAlmostEqual(report["window"], 10.0)
         self.assertEqual(violations["buffers"], 0)
         self.assertEqual(violations["remaining"], {"slew": 25, "fanout": 1, "capacitance": 1})
         self.assertIn("15.9 clock periods negative", reasons[0])
@@ -364,14 +364,16 @@ class TimingEvidence(unittest.TestCase):
         self.assertEqual(status, "valid")
         self.assertAlmostEqual(report["worst_slack"], 4.346)
         self.assertIsNone(report["period"])
-        self.assertIsNone(report["worst_path"]["period"])
+        self.assertIsNone(report["window"])
+        self.assertIsNone(report["worst_path"]["window"])
         # With the create_clock line of the script in the log, the period is the declared one.
         text = "create_clock -name clk -period 10 [get_ports clk]\n" + orlog.read_text(os.path.join(FIX, "sta_half_cycle.log"))
         report, _, _ = self.check(None, text=text)
         self.assertEqual((report["period"], report["period_source"]), (10.0, "create_clock"))
-        # The same edge of one clock two times gives the period; a create_clock line of that clock goes first.
+        # The same edge of one clock two times gives the time between the launch and the capture edge. It is not
+        # the period (see the multicycle test). A create_clock line of that clock gives the period.
         report, _, _ = self.check("sta_valid.log")
-        self.assertAlmostEqual(report["period"], 7.1)
+        self.assertEqual((report["period"], round(report["window"], 6)), (None, 7.1))
         report, _, _ = self.check(None, text="create_clock -name clk -period 14.2 [get_ports clk]\ncreate_clock -name other -period 3 [get_ports c2]\n"
                                   + orlog.read_text(os.path.join(FIX, "sta_valid.log")))
         self.assertEqual((report["period"], report["period_source"]), (14.2, "create_clock"))
@@ -381,7 +383,7 @@ class TimingEvidence(unittest.TestCase):
         report, violations, (status, reasons) = self.check(None, text=text)
         limit = orlog.slack_limit(report)
         self.assertEqual((limit["evaluated"], limit["beyond"]), (False, False))
-        self.assertIn("no clock period", limit["why"])
+        self.assertIn("does not state the period of the clock clk", limit["why"])
         self.assertEqual(status, "valid", "an unchecked limit is not a reason; the adapter reports it as not run")
         # With the period from the caller and the unit of the log: -60 ns at 10 ns is 6 periods, inside the limit.
         _, _, (status, _) = self.check(None, text=text, time_unit="ns", clock_period=10)
@@ -394,7 +396,7 @@ class TimingEvidence(unittest.TestCase):
         report, _, (status, _) = self.check("sta_units_ps.log", clock_period=7.1)
         self.assertEqual((report["time_unit"], report["time_unit_source"]), ("ps", "log"))
         self.assertAlmostEqual(report["worst_slack"], -0.1042)
-        self.assertAlmostEqual(report["period"], 7.1)
+        self.assertAlmostEqual(report["window"], 7.1)
         self.assertEqual(status, "valid")
         limit = orlog.slack_limit(report, 7.1)
         self.assertTrue(limit["evaluated"])
@@ -449,8 +451,8 @@ class TimingEvidence(unittest.TestCase):
         report, _, (status, _) = self.check(None, text=base)
         self.assertEqual(status, "invalid check")
         report, _, (status, _) = self.check(None, text="create_clock -name other -period 100 [get_ports c2]\n" + base)
-        self.assertEqual((report["period_source"], status), ("path", "invalid check"))
-        self.assertAlmostEqual(report["period"], 7.1)
+        self.assertEqual((report["period"], report["period_source"], status), (None, None, "invalid check"))
+        self.assertAlmostEqual(report["window"], 7.1)
         # A declaration without -name has the name of its port.
         report, _, _ = self.check(None, text="create_clock -period 14.2 [get_ports clk]\ncreate_clock -period 100 [get_ports c2]\n" + base)
         self.assertEqual((report["period"], report["period_source"]), (14.2, "create_clock"))
@@ -505,6 +507,41 @@ class TimingEvidence(unittest.TestCase):
         report, _, _ = self.check(None, text=clocks + path.format("ra", "yb", "max", "ca", "cb", "1.000", "-30.000", "VIOLATED"))
         self.assertEqual((report["period"], report["limit_clock"]), (None, None))
         self.assertIn("from clock ca to clock cb", orlog.slack_limit(report)["why"])
+
+    def test_the_time_between_the_edges_of_a_path_is_not_the_clock_period(self):
+        # A run of the tool: the clock cb has a period of 0.1 ns, and the path has three periods (set_multicycle_path
+        # 3 -setup). The path report shows two rise edges of cb that are 0.3 ns apart, as a path of one cycle at a
+        # period of 0.3 ns does. The slack is -1.730 ns: 17.3 periods, and 5.8 times the 0.3 ns.
+        whole = orlog.read_text(os.path.join(FIX, "sta_multicycle.log"))
+        path_only = whole[:whole.index("Clock ")]
+        report, _, (status, _) = self.check(None, text=path_only)
+        self.assertEqual((report["period"], report["period_source"], report["limit_clock"]), (None, None, "cb"))
+        self.assertAlmostEqual(report["window"], 0.3)
+        limit = orlog.slack_limit(report)
+        self.assertEqual((limit["evaluated"], limit["beyond"], limit["period"]), (False, False, None))
+        self.assertIn("0.3 ns apart", limit["why"])
+        self.assertIn("set_multicycle_path", limit["why"])
+        self.assertEqual(status, "valid", "an unchecked limit is not a reason; the adapter reports it as not run")
+        # The table of report_clock_properties has the period: 17.3 periods negative.
+        report, _, (status, reasons) = self.check("sta_multicycle.log")
+        self.assertEqual((report["period"], report["period_source"]), (0.1, "clock_properties"))
+        self.assertEqual(status, "invalid check")
+        self.assertIn("17.3 clock periods negative (period 0.1 ns", reasons[0])
+        self.assertEqual(self.check("sta_multicycle.log", max_slack_periods=20)[2][0], "valid")
+        # A create_clock line of the clock goes before the table.
+        report, _, _ = self.check(None, text="create_clock -name cb -period 0.125 [get_ports cb]\n" + whole)
+        self.assertEqual((report["period"], report["period_source"]), (0.125, "create_clock"))
+        # The time between the edges is an upper limit of the period: a slack beyond the limit for that time is
+        # beyond it for the period too. -1.730 ns is 5.8 times 0.3 ns.
+        report, _, (status, reasons) = self.check(None, text=path_only, max_slack_periods=5)
+        limit = orlog.slack_limit(report, max_slack_periods=5)
+        self.assertEqual((limit["evaluated"], limit["beyond"], limit["at_least"]), (True, True, True))
+        self.assertEqual(status, "invalid check")
+        self.assertIn("5.8 clock periods negative or more", reasons[0])
+        self.assertIn("0.3 ns apart", reasons[0])
+        # Negative control: a slack that is not negative needs no period.
+        met = path_only.replace("-1.730   slack (VIOLATED)", "0.250   slack (MET)")
+        self.assertEqual(orlog.slack_limit(self.check(None, text=met)[0])["evaluated"], True)
 
     def test_a_table_that_is_cut_off_does_not_erase_a_count(self):
         table = "max fanout\n\nPin  Limit Fanout  Slack\n-----------------\nu1/X  8  12  -4 (VIOLATED)\n\n"
@@ -785,7 +822,10 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertEqual(m["worst_path_logic_depth"]["value"], 1)
         self.assertEqual(m["repair_buffers"]["value"], 0)
         self.assertEqual(m["max_slew_violations"]["value"], 25)
-        self.assertEqual(m["clock_period_ns"]["value"], 10.0)
+        # The log does not state the clock period. The edges of the path are 10 ns apart: 15.9 periods or more.
+        self.assertNotIn("clock_period_ns", m)
+        self.assertEqual(m["slack_limit_check"]["value"], 1)
+        self.assertIn("launch edge to capture edge of the path of the worst slack: 10 ns (clock clk)", response["report"])
         self.assertEqual([d["severity"] for d in response["diagnostics"]], ["error", "warning"])
         self.assertIn("do not report the slack of this check", response["diagnostics"][1]["message"])
 
@@ -842,7 +882,7 @@ class TimingAndSpefOperations(unittest.TestCase):
         # A run of the tool with libraries whose time unit is 1 ps: the report is in ps, and no line says so.
         # The slack is -1172.369 ps at a period of 500 ps.
         assumed = self.run_op("timing", {"log": "sta_library_ps.log"})
-        warnings = [d["message"] for d in assumed["diagnostics"] if d["severity"] == "warning"]
+        warnings = [d["message"] for d in assumed["diagnostics"] if d["severity"] == "warning" and "time unit" in d["message"]]
         self.assertEqual(len(warnings), 1)
         self.assertIn("time unit", warnings[0])
         self.assertIn("assumption", warnings[0])
@@ -850,10 +890,11 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertIn("time unit assumed", assumed["measurements"]["worst_slack_ns"]["source"])
         self.assertIn("time unit assumed", assumed["measurements"]["setup_ws_ns"]["source"])
         # The header of the first Liberty file of the run gives the unit.
-        ps = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["ps_unit.lib"]})
+        ps = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["ps_unit.lib"], "clock_period_ns": 0.5})
         self.assertEqual(ps["status"], "completed")
         self.assertAlmostEqual(ps["measurements"]["worst_slack_ns"]["value"], -1.172369)
         self.assertAlmostEqual(ps["measurements"]["clock_period_ns"]["value"], 0.5)
+        self.assertIn("launch edge to capture edge of the path of the worst slack: 0.5 ns (clock clk)", ps["report"])
         self.assertEqual([d for d in ps["diagnostics"] if d["severity"] == "warning"], [])
         self.assertIn("time unit of the log: ps (from the Liberty file ps_unit.lib)", ps["report"])
         self.assertNotIn("assumed", ps["measurements"]["worst_slack_ns"]["source"])
@@ -861,7 +902,7 @@ class TimingAndSpefOperations(unittest.TestCase):
         one = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": "ps_unit.lib"})
         self.assertAlmostEqual(one["measurements"]["worst_slack_ns"]["value"], -1.172369)
         # The unit that the log states wins over the library: set_cmd_units changes the unit of the report.
-        stated = self.run_op("timing", {"log": "sta_units_ps.log", "liberty": ["slow.lib"]})
+        stated = self.run_op("timing", {"log": "sta_units_ps.log", "liberty": ["slow.lib"], "clock_period_ns": 7.1})
         self.assertIn("time unit of the log: ps (stated in the log)", stated["report"])
         self.assertEqual([d for d in stated["diagnostics"] if d["severity"] == "warning"], [])
         # The input time_unit wins over both.
@@ -869,7 +910,7 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertAlmostEqual(forced["measurements"]["worst_slack_ns"]["value"], -1172.369)
         # A Liberty file without a time unit, or one that is not there, leaves the assumption and the warning.
         no_unit = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["slow.lib"]})
-        self.assertEqual(len([d for d in no_unit["diagnostics"] if d["severity"] == "warning"]), 1)
+        self.assertEqual(len([d for d in no_unit["diagnostics"] if d["severity"] == "warning" and "time unit" in d["message"]]), 1)
         self.assertIn("slow.lib", [d["message"] for d in no_unit["diagnostics"]][0])
         missing = self.run_op("timing", {"log": "sta_library_ps.log", "liberty": ["none.lib"]})
         self.assertIn("none.lib", " ".join(d["message"] for d in missing["diagnostics"]))
@@ -1023,6 +1064,45 @@ class TimingAndSpefOperations(unittest.TestCase):
         count = cut["measurements"]["max_slew_violations"]
         self.assertEqual((count["status"], count["value"]), ("missing", None))
         self.assertIn("cut off", count["reason"])
+
+    def test_a_multicycle_path_in_the_response(self):
+        whole = orlog.read_text(os.path.join(FIX, "sta_multicycle.log"))
+        with tempfile.TemporaryDirectory() as work:
+            with open(os.path.join(work, "path.log"), "w") as f:
+                f.write(whole[:whole.index("Clock ")])
+            request = {"contract": "simra.adapter/0", "experiment": None, "adapter": "openroad", "operation": "timing",
+                       "inputs": {"log": "path.log"}, "root": work, "work_dir": work, "response_path": os.path.join(work, "response.json")}
+
+            def run(**inputs):
+                request["inputs"] = dict({"log": "path.log"}, **inputs)
+                with open(os.path.join(work, "request.json"), "w") as f:
+                    json.dump(request, f)
+                self.assertEqual(openroad_adapter.main(["openroad_adapter.py", os.path.join(work, "request.json")]), 0)
+                with open(request["response_path"]) as f:
+                    return json.load(f)
+
+            # The path report alone: 0.3 ns is not reported as the clock period, and the limit check is not run.
+            alone = run()
+            m = alone["measurements"]
+            self.assertNotIn("clock_period_ns", m)
+            self.assertEqual(m["slack_limit_check"]["status"], "missing")
+            self.assertTrue(m["slack_limit_check"]["reason"].startswith("not run: "))
+            self.assertIn("launch edge to capture edge of the path of the worst slack: 0.3 ns (clock cb)", alone["report"])
+            self.assertEqual([d["severity"] for d in alone["diagnostics"]], ["warning"])
+            # With the period from the caller: 17.3 periods, and the report names the three cycles.
+            given = run(clock_period_ns=0.1)
+            self.assertEqual(given["status"], "failed")
+            self.assertIn("17.3 clock periods negative", given["measurements"]["timing_check"]["reason"])
+            self.assertTrue(any("3 clock periods between its launch edge and its capture edge" in line for line in given["report"]))
+        # The log with the clock table: the period is in the response, with its source.
+        full = self.run_op("timing", {"log": "sta_multicycle.log"})
+        self.assertEqual(full["status"], "failed")
+        self.assertEqual(full["measurements"]["clock_period_ns"]["value"], 0.1)
+        self.assertIn("clock_properties", full["measurements"]["clock_period_ns"]["source"])
+        # Negative control: a path of one cycle with its create_clock line (the two-clock fixture).
+        one = self.run_op("timing", {"log": "sta_two_clocks.log"})
+        self.assertEqual(one["measurements"]["clock_period_ns"]["value"], 0.1)
+        self.assertFalse(any("clock periods between its launch edge" in line for line in one["report"]))
 
     def test_timing_appended_failure_is_not_run(self):
         response = self.run_op("timing", {"log": "sta_valid_then_not_a_module.log"})

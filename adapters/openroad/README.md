@@ -56,33 +56,39 @@ no tool. It has three operations:
      of `worst_slack_ns` names its check. Report the slack of the check that the question asks for.
   3. The clock period comes from the input `clock_period_ns`, else from the log. In the log it is the period of
      the clock of the worst slack: the clock of the path report that has this slack. For that clock, the period is
-     the one of its `create_clock` line, else the time between the two clock edge rows of the path when they are the
-     same edge of one clock. A rise edge and a fall edge do not give the period, and a path from one clock to another
-     clock has none. A `create_clock` line or a path report of another clock is never used. When the worst slack is
-     a summary line below every path report of the log (a script that reports the path of one clock and the worst
-     slack of the design), its clock is not known: the period is then the one value that all `create_clock` lines
-     have, else it is not known and rule 5 applies.
-  4. The time unit comes from the input `time_unit`, else from the log (`report_units` output or a `set_cmd_units`
+     the one of its `create_clock` line, else of its row in a table of `report_clock_properties`. A `create_clock`
+     line, a table row or a path report of another clock is never used. When the worst slack is a summary line
+     below every path report of the log (a script that reports the path of one clock and the worst slack of the
+     design), its clock is not known: the period is then the one value that all `create_clock` lines have (else
+     all table rows), else it is not known and rule 6 applies.
+  4. The time between the launch edge and the capture edge of a path report is not the clock period. A path with
+     more than one cycle (`set_multicycle_path`) shows a multiple of the period there, in the same form as a path
+     of one cycle. `clock_period_ns` is never taken from these two rows. The time is in the report (`launch edge
+     to capture edge of the path of the worst slack`), and it is an upper limit of the period: a slack that is
+     beyond the limit for that time is beyond it for the period too, and the check is `invalid check` (`... clock
+     periods negative or more`). A rise edge and a fall edge, or the edges of two clocks, give no such time.
+  5. The time unit comes from the input `time_unit`, else from the log (`report_units` output or a `set_cmd_units`
      line), else from the header of the input `liberty` (the first Liberty file that the timing script reads: the
      tool takes the unit of its reports from that file), else it is ns as an assumption. All measurements are in
      ns. A response with a slack from an assumed unit has a warning, and the source of each slack measurement says
      `time unit assumed: ns`. Some libraries have a time unit of 1 ps: a report in ps that is read as ns is
      1000 times too high. A log can state its unit more than one time: each number has the unit of the newest
      unit line before it.
-  5. The slack limit is not checked when the slack is negative and the period is not known, or when the period is an
+  6. The slack limit is not checked when the slack is negative and the period is not known (and the slack is not
+     beyond the limit for the time of rule 4), or when the period is an
      input and the unit of the log is an assumption. The measurement `slack_limit_check` is then missing with the
      reason `not run`, and the response has a warning. The verdict does not include that check.
-  6. The violations that remain are those of the newest report of each kind after the last repair of the log (a
+  7. The violations that remain are those of the newest report of each kind after the last repair of the log (a
      violator table of `report_check_types`, or a `violation count` line). A table before the repair does not
      count. A log can report each corner after a line with the corner name (`=== <name> Corner ===`, the form of
      the flow scripts): the newest report of each corner counts, and the measurement is the highest count over
      the corners. A report of one corner never replaces the count of another corner; the report then has a line
      `max <kind> violations by corner`.
-  7. The tool ends a violator table with an empty line and prints no table for a clean check. A table that ends
+  8. The tool ends a violator table with an empty line and prints no table for a clean check. A table that ends
      with the log (after its heading, after its rule line, or after a row) was cut. It never lowers a count, its
      rows count as "this many or more", and the verdict is `invalid check`. When it has no row and the log has no
      older count, the measurement of that kind is missing: it is not 0.
-  8. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
+  9. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
      The worst path is the worst setup path when the log has one: a hold path is short and does not show the logic
      depth. When another line of the log has a lower slack of that check than every path report, the log does not
      show its worst path: `worst_path_stages` and `worst_path_logic_depth` are then missing with the reason, and

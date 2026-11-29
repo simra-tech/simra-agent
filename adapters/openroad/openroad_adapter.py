@@ -22,8 +22,10 @@ Operation "timing". Inputs:
   log                a log or a report of a timing step (OpenSTA, or OpenROAD with report_checks, report_wns,
                      report_tns, report_worst_slack, report_check_types), relative to the design root; .gz is read
   clock_period_ns    optional; the clock period. Default: the period of the clock of the worst slack (the clock
-                     of the path report that has this slack): its create_clock line of the log, else the two
-                     clock edge rows of that path. A line or a path report of another clock is not used
+                     of the path report that has this slack): its create_clock line of the log, else its row in
+                     a table of report_clock_properties. A line, a row or a path report of another clock is not
+                     used. The time between the two clock edge rows of a path is never the period (a multicycle
+                     path shows a multiple of it); it is an upper limit of the period
   time_unit          optional (fs, ps, ns, us, ms or s). Default: the unit that the log states, else the unit of
                      the input liberty, else ns as an assumption (with a warning)
   liberty            optional; the first Liberty file that the timing script reads (or a list with it first): the
@@ -35,8 +37,9 @@ Operation "timing". Inputs:
 It reads the file and runs no tool. The check has three results:
   not run        the log has no slack line and no path report (the timing tool did not read or link the design,
                  and the script that started it did not stop)
-  invalid check  the worst slack is beyond max_slack_periods, or violations remain above max_violations (for example
-                 a check before the placement, where repair_design inserted no buffer)
+  invalid check  the worst slack is beyond max_slack_periods (for the clock period, or for the time between the two
+                 clock edges of its path when the log does not state the period), or violations remain above
+                 max_violations (for example a check before the placement, where repair_design inserted no buffer)
   valid          else
 Measurements: timing_check (1 when valid; else failed, with the result and the reason), worst_slack_ns (measured
 only when the check is valid), setup_ws_ns and hold_ws_ns (the lowest slack of each check that the log has), paths, slack_lines, worst_path_stages and worst_path_logic_depth (the cells of the
@@ -337,6 +340,15 @@ def timing(request):
     if status == "valid":
         for entry in report["summaries"]:
             lines.append("{}{} {:+.3f} ns (line {})".format(entry["kind"], " " + entry["check"] if entry["check"] else "", entry["value"], entry["line"]))
+    if status != "not run" and slack_limit["window"]:
+        # The time between the two clock edges of the path is not reported as the clock period: a multicycle path
+        # shows a multiple of the period there.
+        lines.append("launch edge to capture edge of the path of the worst slack: {:g} ns (clock {})".format(
+            round(slack_limit["window"], 9), report["limit_clock"]))
+        cycles = slack_limit["window"] / slack_limit["period"] if slack_limit["period"] else 1
+        if cycles > 1.5 and abs(cycles - round(cycles)) < 0.01:
+            lines.append("the path of the worst slack has {} clock periods between its launch edge and its capture edge "
+                         "(a multicycle path)".format(int(round(cycles))))
     if status != "not run":
         lines.append("time unit of the log: {} ({})".format(", then ".join(report["time_units"]), {
             "input": "input time_unit", "log": "stated in the log", "liberty": "from the Liberty file {}".format(library_shown),

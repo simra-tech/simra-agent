@@ -1,0 +1,52 @@
+OpenSTA 3.2.0 4e6ff54479 Copyright (c) 2026, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details. 
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+ time 1ns
+ capacitance 1pF
+ resistance 1kohm
+ voltage 1v
+ current 1uA
+ power 1pW
+ distance 1um
+Startpoint: _139_ (rising edge-triggered flip-flop clocked by cb)
+Endpoint: _138_ (rising edge-triggered flip-flop clocked by cb)
+Path Group: cb
+Path Type: max
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock cb (rise edge)
+   0.000    0.000   clock network delay (ideal)
+   0.000    0.000 ^ _139_/CLK (sg13g2_dfrbpq_1)
+   0.267    0.267 ^ _139_/Q (sg13g2_dfrbpq_1)
+   0.135    0.402 v _068_/Y (sg13g2_nand2_1)
+   0.228    0.629 ^ _101_/Y (sg13g2_o21ai_1)
+   0.195    0.825 v _122_/Y (sg13g2_a21oi_1)
+   0.239    1.064 ^ _064_/Y (sg13g2_o21ai_1)
+   0.196    1.260 v _067_/Y (sg13g2_a21oi_1)
+   0.239    1.499 ^ _071_/Y (sg13g2_o21ai_1)
+   0.168    1.667 v _077_/Y (sg13g2_a21oi_1)
+   0.161    1.828 v _080_/Y (sg13g2_xnor2_1)
+   0.000    1.828 v _138_/D (sg13g2_dfrbpq_1)
+            1.828   data arrival time
+
+   0.300    0.300   clock cb (rise edge)
+   0.000    0.300   clock network delay (ideal)
+   0.000    0.300   clock reconvergence pessimism
+            0.300 ^ _138_/CLK (sg13g2_dfrbpq_1)
+  -0.203    0.097   library setup time
+            0.097   data required time
+-----------------------------------------------------------
+            0.097   data required time
+           -1.828   data arrival time
+-----------------------------------------------------------
+           -1.730   slack (VIOLATED)
+
+
+Clock                   Period          Waveform
+----------------------------------------------------
+ca                       20.00        0.00     10.00
+cb                        0.10        0.00      0.05

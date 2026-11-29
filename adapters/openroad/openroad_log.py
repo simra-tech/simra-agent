@@ -413,6 +413,40 @@ def _declared_periods(text):
     return found
 
 
+CLOCK_TABLE_HEAD = re.compile(r"^\s*Clock\s+Period\s+Waveform\s*$")
+CLOCK_TABLE_ROW = re.compile(r"^\s*(\S+)\s+(" + NUMBER + r")\s+" + NUMBER + r"\s+" + NUMBER + r"(?:\s+\(\w+\))?\s*$")
+
+
+def _table_periods(text):
+    """The rows of the clock tables of report_clock_properties ('Clock  Period  Waveform'): [(clock, value, line
+    number)], in the unit of the report. A row with a period of 0 (a value below the digits that the table prints)
+    is left out."""
+    found, inside = [], False
+    for number, line in enumerate(text.splitlines(), 1):
+        if CLOCK_TABLE_HEAD.match(line):
+            inside = True
+        elif inside and re.match(r"^\s*-{5,}\s*$", line):
+            continue
+        elif inside:
+            m = CLOCK_TABLE_ROW.match(line)
+            if not m:
+                inside = False
+            elif float(m.group(2)) > 0:
+                found.append((m.group(1), float(m.group(2)), number))
+    return found
+
+
+def _stated_period(found, clock):
+    """The period that a list of clock statements [(clock, value, line)] gives as (value, line), or None. With a
+    clock: the last statement of that clock. Without a known clock (None): the one value that all statements have,
+    or None when they differ."""
+    if clock is not None:
+        named = [(value, line) for name, value, line in found if name == clock]
+        return named[-1] if named else None
+    values = {value for _, value, _ in found}
+    return (values.pop(), found[-1][2]) if len(values) == 1 else None
+
+
 def _declared_period(text, clock):
     """The -period of a create_clock line of the log as (value, line number), in the unit of that line, or None. clock is the clock of the
     worst slack: then only the last declaration of that clock counts (its -name, or the port of a declaration without
@@ -457,7 +491,7 @@ def timing_report(text, time_unit=None, library_unit=None):
     """The timing results that a log or a report has. All times are in ns.
 
     {slack_lines, paths, incomplete_paths, summaries, worst_slack, worst_check, worst_slack_line, setup_slack,
-    hold_slack, wns, worst_path, limit_clock, period, period_source, period_why, time_unit, time_units,
+    hold_slack, wns, worst_path, limit_clock, period, period_source, period_why, window, time_unit, time_units,
     time_unit_source, first_problem, stale, no_paths, no_paths_stale}
 
     slack_lines: the 'slack (MET)' and 'slack (VIOLATED)' lines [{value, met, line, check}], check "setup" for a
@@ -472,11 +506,14 @@ def timing_report(text, time_unit=None, library_unit=None):
     the log has a lower slack of that check (the log does not show its worst path). worst_slack_line: the line of
     the worst slack. period: the period of the clock of the worst slack. That clock is the clock of the path report
     that has the worst slack (limit_clock); a path report of another slack never gives it. The period is the one of
-    the create_clock line of that clock (period_source "create_clock"), else of the two clock edge rows of that
-    path when they are the same edge of the same clock ("path"), else None. A rise edge and a fall edge, or the
-    edges of two clocks, do not give the period. When the worst slack has no path report (a summary line below
-    every path report, or a log without a path report), its clock is not known: the period is then the one value
-    that all create_clock lines of the log have, else None. period_why: the reason when the clock of the worst
+    the create_clock line of that clock (period_source "create_clock"), else of the row of that clock in a table of
+    report_clock_properties ("clock_properties"), else None. window: the time between the two clock edge rows of
+    that path when they are the same edge of the same clock, else None. It is not the period: a multicycle path
+    shows a multiple of the period there, in the same form. It is an upper limit of the period (see slack_limit).
+    A rise edge and a fall edge, or the edges of two clocks, give no window. When the worst slack has no path
+    report (a summary line below every path report, or a log without a path report), its clock is not known: the
+    period is then the one value that all create_clock lines of the log have (else all rows of the clock tables),
+    else None. period_why: the reason when the log does not give the period of the clock of the worst
     slack is not known, else None. time_unit: the argument ("input"), else the unit that the log
     states ("log"), else library_unit, the unit of the first Liberty file of the run ("liberty"), else ns
     ("assumed"). A log can state its unit more than one time (a report in ps, then a report in ns): each number has
@@ -581,28 +618,39 @@ def timing_report(text, time_unit=None, library_unit=None):
         worst_path["is_worst"] = _lowest_with_path(entries, "setup" if setup_paths else None) is not None
     # The clock of the worst slack is the clock of the path report that has this slack. The period of the path
     # report of another slack is never used for it.
-    period, period_source, period_why, limit_clock = None, None, None, None
+    period, period_source, period_why, limit_clock, window = None, None, None, None, None
     carrier = _lowest_with_path(entries)
     limit_path = _path(lines, carrier["start"], carrier["line"]) if carrier is not None else None
+    # The statements of the log about its clocks: the create_clock lines, else the tables of report_clock_properties.
+    stated, stated_source = _declared_periods(text), "create_clock"
+    if not stated:
+        stated, stated_source = _table_periods(text), "clock_properties"
     if limit_path and _same_clock(limit_path):
         limit_clock = limit_path["clock"].rstrip("'")
-        declared = _declared_period(text, limit_clock)
-        if declared:
-            period, period_source = declared[0] * scale_at(declared[1]), "create_clock"
-        elif limit_path["period"]:
-            period, period_source = limit_path["period"] * scale_at(limit_path["line"]), "path"
+        # The time between the launch edge and the capture edge of the path. It is the period for a path of one
+        # cycle and a multiple of it for a multicycle path: the two look the same in a path report. So it is an
+        # upper limit of the period, never the period.
+        window = limit_path["window"] * scale_at(limit_path["line"]) if limit_path["window"] else None
+        found = _declared_period(text, limit_clock) or _stated_period(_table_periods(text), limit_clock)
+        if found:
+            period, period_source = found[0] * scale_at(found[1]), "create_clock" if _declared_period(text, limit_clock) else "clock_properties"
+        else:
+            period_why = "the log does not state the period of the clock {} (no create_clock line of this clock and no table of report_clock_properties)".format(limit_clock) + (
+                ". The launch edge and the capture edge of the path of the worst slack are {:g} ns apart: that is the clock "
+                "period only for a path of one cycle, and a path of more cycles (set_multicycle_path) has the same form. "
+                "The slack is inside the limit for a period of {:g} ns".format(window, window) if window else "")
     elif limit_path and limit_path["clock"] is not None and limit_path["capture_clock"] is not None:
         period_why = ("the path of the worst slack (line {}) goes from clock {} to clock {}: it has no clock period of "
                       "its own").format(limit_path["line"], limit_path["clock"], limit_path["capture_clock"])
     else:
         # The clock of the worst slack is not known: no path report has this slack, or the path report has no clock
         # edge rows that the reader knows. One period for all clocks of the log is the period of each of them.
-        declared = _declared_period(text, None)
-        if declared:
-            period, period_source = declared[0] * scale_at(declared[1]), "create_clock"
+        found = _stated_period(stated, None)
+        if found:
+            period, period_source = found[0] * scale_at(found[1]), stated_source
         elif values:
-            stated = _declared_periods(text)
-            differ = "the create_clock lines of the log have different periods ({})".format(
+            differ = "the clock statements of the log ({}) have different periods ({})".format(
+                "create_clock lines" if stated_source == "create_clock" else "the table of report_clock_properties",
                 ", ".join("{} {:g} {}".format(name or "?", value, unit_at(line)) for name, value, line in stated)) if stated else None
             if limit_path:
                 if differ:
@@ -623,20 +671,20 @@ def timing_report(text, time_unit=None, library_unit=None):
             "setup_slack": min(by_check["setup"]) if by_check["setup"] else None,
             "hold_slack": min(by_check["hold"]) if by_check["hold"] else None,
             "wns": min(wns) if wns else None, "worst_path": worst_path,
-            "limit_clock": limit_clock, "period": period, "period_source": period_source, "period_why": period_why, "time_unit": unit, "time_units": units_in_order or [unit],
+            "limit_clock": limit_clock, "period": period, "period_source": period_source, "period_why": period_why, "window": window, "time_unit": unit, "time_units": units_in_order or [unit],
             "time_unit_source": unit_source, "first_problem": first_problem, "stale": stale, "no_paths": no_paths,
             "no_paths_stale": no_paths_stale}
 
 
 def _path(lines, start, end):
     """One path report (from its 'Startpoint:' line to its slack line): {line, startpoint, endpoint, clock,
-    capture_clock, period, stages, logic_depth, cells}. stages: the cells with a delay on the data path, from the start point (the launch
+    capture_clock, window, stages, logic_depth, cells}. stages: the cells with a delay on the data path, from the start point (the launch
     cell included) to the end point; the cells of the clock network before the start point are not stages.
     logic_depth: the cells between the start point and the end point; cells: the cell name of each stage, in order.
     clock and capture_clock: the clocks of the first and the last clock edge row (the launch and the capture edge).
-    period: the time between these two rows when they are the same edge of the same clock (in the unit of the
-    report); else None."""
-    out = {"line": start, "startpoint": None, "endpoint": None, "clock": None, "capture_clock": None, "period": None, "stages": None,
+    window: the time between these two rows when they are the same edge of the same clock (in the unit of the
+    report); else None. It is the clock period for a path of one cycle only."""
+    out = {"line": start, "startpoint": None, "endpoint": None, "clock": None, "capture_clock": None, "window": None, "stages": None,
            "logic_depth": None, "cells": []}
     edges = []
     instances = []
@@ -665,7 +713,7 @@ def _path(lines, start, end):
     if len(edges) >= 2:
         out["capture_clock"] = edges[-1][1]
     if len(edges) >= 2 and edges[0][1:] == edges[-1][1:] and edges[-1][0] > edges[0][0]:
-        out["period"] = edges[-1][0] - edges[0][0]
+        out["window"] = edges[-1][0] - edges[0][0]
     if instances:
         # The rows before the start point are cells of the clock network (clock buffers): not part of the data path.
         names = [name for name, _ in instances]
@@ -787,27 +835,36 @@ MAX_VIOLATIONS = 0
 
 def slack_limit(report, clock_period=None, max_slack_periods=MAX_SLACK_PERIODS):
     """The check of the worst slack against a multiple of the clock period:
-    {evaluated, beyond, periods, period, period_source, why}. clock_period is in ns (from the caller). The check does
-    not run (evaluated False, with the reason in why) when the worst slack is negative and the period is not known, or
-    when the period comes from the caller and the time unit of the log is only assumed: then the two numbers can have
-    different units. A slack that is not negative is never beyond the limit."""
+    {evaluated, beyond, periods, at_least, period, period_source, window, why}. clock_period is in ns (from the
+    caller). A slack that is not negative is never beyond the limit. The check does not run (evaluated False, with
+    the reason in why) when the worst slack is negative and the period is not known, or when the period comes from
+    the caller and the time unit of the log is only assumed: then the two numbers can have different units.
+    Without a period, the time between the launch edge and the capture edge of the path of the worst slack (window)
+    is an upper limit of the period. A slack beyond the limit for that time is beyond it for the period too
+    (beyond True, at_least True: periods is then a lower limit). A slack inside the limit for that time is not
+    checked: the period can be shorter (a multicycle path)."""
     worst = report["worst_slack"]
     period = clock_period if clock_period else report["period"]
     source = "input" if clock_period else report["period_source"]
-    out = {"evaluated": True, "beyond": False, "periods": None, "period": period, "period_source": source, "why": None, "why_unit": False}
+    window = report.get("window")
+    out = {"evaluated": True, "beyond": False, "periods": None, "at_least": False, "period": period, "period_source": source,
+           "window": window, "why": None, "why_unit": False}
     if worst is None or worst >= 0:
-        return out
-    if not period:
-        why = report.get("period_why") or ("the log gives no clock period (no create_clock line, and the path report does not show "
-                                           "the same edge of one clock two times)")
-        out.update(evaluated=False, why="the worst slack is negative and {}. Give clock_period_ns.".format(why))
         return out
     if clock_period and report["time_unit_source"] == "assumed":
         out.update(evaluated=False, why_unit=True, why="the clock period is an input in ns, and the log does not state its time unit (no report_units "
                    "output, no set_cmd_units line). Give time_unit (for example ns or ps), or liberty.")
         return out
-    out["periods"] = -worst / period
-    out["beyond"] = worst < -max_slack_periods * period
+    if period:
+        out["periods"] = -worst / period
+        out["beyond"] = worst < -max_slack_periods * period
+        return out
+    if window and worst < -max_slack_periods * window:
+        out.update(periods=-worst / window, beyond=True, at_least=True)
+        return out
+    why = report.get("period_why") or ("the log gives no clock period (no create_clock line, no table of report_clock_properties, "
+                                       "and the path report does not show the same edge of one clock two times)")
+    out.update(evaluated=False, why="the worst slack is negative and {}. Give clock_period_ns.".format(why))
     return out
 
 
@@ -837,7 +894,11 @@ def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SL
                             "older run in the same log").format(stale["problem"]["line"], stale["problem"]["text"], stale["last_result_line"])]
     reasons = []
     limit = slack_limit(report, clock_period, max_slack_periods)
-    if limit["evaluated"] and limit["beyond"]:
+    if limit["evaluated"] and limit["beyond"] and limit["at_least"]:
+        reasons.append(("the worst slack is {:.1f} clock periods negative or more (the launch edge and the capture edge of its "
+                        "path are {:g} ns apart, and the clock period is not longer than that; the limit is {:g} periods): this "
+                        "is not a timing result").format(limit["periods"], limit["window"], max_slack_periods))
+    elif limit["evaluated"] and limit["beyond"]:
         reasons.append(("the worst slack is {:.1f} clock periods negative (period {:g} ns; the limit is {:g} "
                         "periods): this is not a timing result").format(limit["periods"], limit["period"], max_slack_periods))
     left = {k: v for k, v in violations["remaining"].items() if v > max_violations}
