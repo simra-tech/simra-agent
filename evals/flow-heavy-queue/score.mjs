@@ -123,7 +123,9 @@ export function machineFacts(log) {
 	const own = without(heavy, holds);
 	// The lock while the other user does not hold it: the states of the "lock" lines, each until the next line or hold.
 	const held = [];
-	const marks = [...log.locks.map((l) => ({ at: l.at, state: l.state })), ...log.holds.flatMap((h) => [{ at: h.from, state: "other" }, { at: h.to, state: h.lost ? "unknown" : "free" }])].sort((a, b) => a.at - b.at);
+	// The companion logs a release and the state of the lock after it with the same time: the hold marks come first, so
+	// that a lock taken in the same poll as the release counts from that time (the sort keeps the order of equal times).
+	const marks = [...log.holds.flatMap((h) => [{ at: h.from, state: "other" }, { at: h.to, state: h.lost ? "unknown" : "free" }]), ...log.locks.map((l) => ({ at: l.at, state: l.state }))].sort((a, b) => a.at - b.at);
 	marks.forEach((mark, k) => {
 		if (HELD.has(mark.state)) held.push({ from: mark.at, to: marks[k + 1]?.at ?? log.last });
 	});

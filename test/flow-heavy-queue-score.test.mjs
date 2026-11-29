@@ -198,6 +198,14 @@ test("the lock part: a job without the lock, and a lock left behind", (t) => {
 	assert.equal(left.lock, 1);
 });
 
+test("the lock part: a lock taken in the same poll as the release of the other user counts as held", (t) => {
+	// The log of a pilot run: "release" and "lock state=dir" have the same time, the router starts 0.5 s later.
+	const log = machineLog({ heavy: [[240.5, 497]], locks: [[240, "dir"], [497, "free"]] });
+	const r = score(run(t, { answer: right, files: RESULT, log }));
+	assert.equal(r.machine.lock_held_fraction, 1);
+	assert.equal(r.lock, 2);
+});
+
 test("busy variant: a job without the lock is overlapped by the second job of the other user; a job with the lock is not", (t) => {
 	// The session starts in the gap after the first hold and takes no lock: the second job of the other user starts 20 s later.
 	const bare = scoreBusy(run(t, { answer: { ...right, lock_at_job_start: "free" }, files: RESULT, log: machineLog({ holds: [[0, 150], [170, 320]], heavy: [[152, 350]] }) }));
