@@ -1,6 +1,6 @@
 // The pass rule of a run: the rule that decides pass or fail, recorded in experiment.json before the run starts.
 // A rule is a text or a file of the design root. The record has its sha256. Three changes are flagged:
-//   - an earlier run with a result used another rule under the same key (the rule changed after results existed);
+//   - an earlier run with a result used another rule under the same key or file (the rule changed after results existed);
 //   - the rule file changed after the run started;
 //   - the rule in experiment.json is not the rule that the runner copied into result.json: another hash, a rule where
 //     the run started without one, or a rule with a time after the experiment was recorded.
@@ -21,8 +21,10 @@ export interface PassRuleInput {
 	file?: string;
 }
 
-/** An earlier run with a result that used another rule under the same key. */
+/** An earlier run with a result that used another rule under the same key or file. */
 export interface PassRuleChange {
+	/** The shared rule file when the keys differ. */
+	file?: string;
 	experiment: string;
 	sha256: string;
 	finished_at: string;
@@ -40,7 +42,7 @@ export interface PassRuleRecord {
 	/** The sha256 of the text (UTF-8) or of the file, at recorded_at. */
 	sha256: string;
 	recorded_at: string;
-	/** The earlier runs with a result and another rule under the same key. Empty: the rule did not change after a result. */
+	/** The earlier runs with a result and another rule under the same key or file. Empty: the rule did not change after a result. */
 	changed_after_results: PassRuleChange[];
 }
 
@@ -99,7 +101,7 @@ export function recordPassRule(root: string, input: PassRuleInput, now = new Dat
 	return record;
 }
 
-/** The runs with a result that used another rule under the key of this rule, oldest first. */
+/** The runs with a result that used another rule under the same key or file, oldest first. */
 function earlierRules(root: string, rule: PassRuleRecord): PassRuleChange[] {
 	if (rule.key === null) return [];
 	let all: ReturnType<typeof listExperiments> = [];
@@ -109,8 +111,10 @@ function earlierRules(root: string, rule: PassRuleRecord): PassRuleChange[] {
 	const out: PassRuleChange[] = [];
 	for (const { id, experiment, result } of all) {
 		const other = experiment.pass_rule;
-		if (!result || !other || other.key !== rule.key || other.sha256 === rule.sha256) continue;
-		out.push({ experiment: id, sha256: other.sha256, finished_at: result.finished_at });
+		if (!result || !other || other.sha256 === rule.sha256) continue;
+		const sameKey = other.key === rule.key;
+		if (!sameKey && !(rule.file && rule.file === other.file)) continue;
+		out.push({ experiment: id, sha256: other.sha256, finished_at: result.finished_at, ...(sameKey ? {} : { file: rule.file }) });
 	}
 	return out;
 }
@@ -163,7 +167,7 @@ export function passRuleFlags(root: string, experiment: ExperimentRecord, result
 	}
 	const out: string[] = [];
 	for (const c of rule.changed_after_results) {
-		out.push(`PASS RULE CHANGED: experiment ${c.experiment} (ended ${c.finished_at}) used sha256:${c.sha256.slice(0, 12)} for the rule ${rule.key}; this run uses sha256:${rule.sha256.slice(0, 12)}. The rule changed after a result existed.`);
+		out.push(`PASS RULE CHANGED: experiment ${c.experiment} (ended ${c.finished_at}) used sha256:${c.sha256.slice(0, 12)} for the rule ${c.file ?? rule.key}; this run uses sha256:${rule.sha256.slice(0, 12)}. The rule changed after a result existed.`);
 	}
 	if (rule.file) {
 		const now = fileHashNow(root, rule.file);
@@ -183,6 +187,11 @@ export function passRuleFlags(root: string, experiment: ExperimentRecord, result
 		out.push(`PASS RULE CHANGED: the pass rule has the time ${rule.recorded_at}; experiment.json was made at ${experiment.created_at}, before it. The rule was added to the record after the run was recorded.`);
 	}
 	return out;
+}
+
+/** The recorded rule and its flags, for every reader of an experiment result. */
+export function passRuleLines(root: string, experiment: ExperimentRecord, result: ResultRecord | null): string[] {
+	return [...(experiment.pass_rule ? [formatPassRule(experiment.pass_rule, passRuleOrigin(experiment, result))] : []), ...passRuleFlags(root, experiment, result)];
 }
 
 /** The path of the rule file of a record, for a reader of the record. */

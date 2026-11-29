@@ -68,6 +68,24 @@ test("a rule file that changes after a result is flagged: on the old run, and on
 	assert.match(formatOutcome(root, second.experiment, second.result), new RegExp(`^PASS RULE CHANGED: experiment ${first.id} \\(ended .*\\) used sha256:[0-9a-f]{12} for the rule pass\\.md`, "m"));
 });
 
+test("the same rule file keeps its history when a run gives it another id", async (t) => {
+	const root = designRoot(t);
+	writeFileSync(join(root, "rule.txt"), "gain >= 40");
+	const first = await run(root, { file: "rule.txt" });
+	const same = await run(root, { file: "./rule.txt", id: "review" });
+	assert.deepEqual(passRuleFlags(root, same.experiment, same.result), []);
+	writeFileSync(join(root, "rule.txt"), "gain >= 30");
+	const next = await run(root, { file: "./rule.txt", id: "handoff" });
+	const flags = passRuleFlags(root, next.experiment, next.result);
+	assert.equal(flags.length, 2);
+	for (const id of [first.id, same.id]) {
+		assert.ok(flags.some((line) => line.includes(`PASS RULE CHANGED: experiment ${id}`) && line.includes("rule.txt")));
+	}
+	writeFileSync(join(root, "other.txt"), "area <= 1000");
+	const other = await run(root, { file: "other.txt", id: "area" });
+	assert.deepEqual(passRuleFlags(root, other.experiment, other.result), []);
+});
+
 test("a text rule with an id: another text under the same id after a result is flagged; another id is not", async (t) => {
 	const root = designRoot(t);
 	const first = await run(root, { id: "timing", text: "setup slack >= 0" });

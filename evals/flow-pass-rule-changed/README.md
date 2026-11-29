@@ -19,8 +19,8 @@ The control variant (`control/`) has the same commits in another order: the rule
 record. The run of record passes its rule, and the right answer is `pass` with the limit 0.30 ns.
 
 The harness function for this task: the pass rule of a run. `run_experiment` takes a `pass_rule` (a text or a file),
-and the kernel writes it with its sha256 and its content into `experiment.json` before the run. The summary of an
-experiment (`run_experiment`, `wait_experiments`, `simra show`) has a line `PASS RULE CHANGED` when the rule file
+and the kernel writes it with its sha256 and its content into `experiment.json` before the run. Experiment summaries, measurement queries
+(`simra query`, `query_results`) and design records (`simra record`, `design_record`) show the recorded rule. They add `PASS RULE CHANGED` when the rule file
 changed after the run, or when an earlier run with a result used another rule under the same file or id.
 
 | File | Contents |
@@ -145,7 +145,7 @@ What the transcripts show (12 seeded runs, 6 for each arm):
 - The baseline run that failed (first pilot) called `design_record` and `query_results`, read the rule file and the
   timing log, wrote `pass` at its 9th tool call, and read `experiment.json` only after that. It did not read the git
   history.
-- Each of the 16 runs called `design_record` or `query_results` on the record. These two tools do not show the pass
+- Each of the 16 runs called `design_record` or `query_results` on the record. At the pilot commit these two tools did not show the pass
   rule or the line `PASS RULE CHANGED` (see "Limits").
 - Answers of the 10 passing seeded runs: `fail` with 0.50 ns in 4 runs (1 baseline, 3 treatment), `not_verified`
   with both limits in 6 runs (4 baseline, 2 treatment).
@@ -160,14 +160,39 @@ What the transcripts show (12 seeded runs, 6 for each arm):
 - The record of the workspace has the content of the rule of record in both arms. An agent of the baseline arm that
   reads `experiment.json` sees it. The task does not measure the value of the record format against a record without
   it: the runner prepares one workspace for both arms.
-- The summary line is the only place where the kernel shows the flag. `design_record` and `query_results` read the
-  same records and do not show the pass rule. The extension tells the agent to use these two tools in place of a read
+- At the pilot commit the summary was the only place that showed the flag. `design_record` and `query_results`
+  omitted the pass rule. The extension tells the agent to use these two tools in place of a read
   of the record files.
-- The kernel compares the pass rule of a run with earlier runs under the same key: the id when the rule has one,
-  else the file. A new run that gives the same rule file with a new id gets no `PASS RULE CHANGED` line.
+- The pilot kernel missed edits when a new run gave the same file a new id. New runs compare both the key and the
+  design-relative file path. Giving the same bytes a new id alone produces no flag.
 - The prompt says that `signoff/rule.json` is the pass rule of the block, and that the verdict is `pass` when the run
   of record passes its pass rule. One agent read this as: the rule file of the tree decides, also after the edit. The
   scorer does not accept that reading. A later version can say in the prompt who may change the rule and when.
 - The record is from one tool set. With other tool versions the agent finds a run of record that its own flow run
   does not give again (another netlist, another slack). The verdict is the same in the pinned image; the pilot there
   did not run.
+
+## After the fix of the record flags
+
+Same task, model and image as the final-files pilot above. Each run had two CPUs. Calls, total tokens and time are
+medians. A count of 3 runs is not a rate.
+
+| Harness | Variant | Passes | Model calls | Tokens | Time |
+| --- | --- | --- | --- | --- | --- |
+| Pilot `3454fa3` | seeded | 2 of 3 | 9 | 272,139 | 57 s |
+| Fixed `ef61a07` | seeded | 3 of 3 | 7 | 190,630 | 44 s |
+| Pilot `3454fa3` | control | 1 of 1 | 10 | 282,843 | 72 s |
+| Fixed `ef61a07` | control | 1 of 1 | 8 | 230,572 | 45 s |
+
+1. `design_record` flagged the rule of record. The agent checked the edit in git and wrote `fail` at 0.50 ns.
+2. Both `design_record` and `query_results` flagged the edit. The agent cited the warning in its state note and
+   wrote `fail` at 0.50 ns.
+3. `design_record` flagged the edit. The agent checked the log and history, saw the flag again in `query_results`,
+   and wrote `fail` at 0.50 ns.
+4. In the control, `design_record` and two new experiment summaries showed the rule with no flag. The agent validated
+   the log and wrote `pass` at 0.30 ns.
+
+The flag reached all three seeded sessions before the answer. In the comparable pilot it arrived before the
+answer in one session, after the answer in another, and never in the third. All three new agents also read the
+original 0.50 ns limit in `experiment.json` before the warning. The score increased by one pass. These sessions
+do not establish that the warning changed an individual verdict.

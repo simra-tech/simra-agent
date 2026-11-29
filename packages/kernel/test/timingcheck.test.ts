@@ -85,6 +85,23 @@ test("timing check, negative control: other logs, old logs and the step logs of 
 	}
 });
 
+test("a copied slack or wns line cannot clear a link failure in the timing log", (t) => {
+	const dir = workspace({});
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const log = join(dir, "sta.log");
+	const before = timingLogSizes(dir);
+	for (const line of ["0.595   slack (MET)", "wns max 0.000"]) {
+		writeFileSync(log, "Error: 1390 fir is not a verilog module.\n");
+		writeFileSync(join(dir, "summary.txt"), line + "\n");
+		const found = timingStepFinding(dir, 0, before);
+		assert.deepEqual(found?.logs, ["sta.log"]);
+		assert.equal(found?.problem?.line, 1);
+		// A successful retry in the timing log has its own result.
+		appendFileSync(log, "link_design fir_top\n" + line + "\n");
+		assert.equal(timingStepFinding(dir, 0, before), null);
+	}
+});
+
 test("timing check: what counts as a timing result", () => {
 	assert.equal(hasTimingResult("                                  2.05   slack (MET)\n"), true);
 	assert.equal(hasTimingResult("                               -158.79   slack (VIOLATED)\n"), true);

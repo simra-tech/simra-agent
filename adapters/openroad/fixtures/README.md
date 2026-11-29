@@ -10,8 +10,8 @@ fixtures (`hold_*.log`, `global_route.log`) are from OpenROAD 26Q1-1024.
 | Fixture | Design and run | Changes to the tool output |
 | --- | --- | --- |
 | `hold_*.log`, `global_route.log` | `examples/acc-sg13g2` and `examples/shreg-sg13g2`, steps of a LibreLane run | middle rows of the long tables removed |
-| `sta_signed_syntax_error.log` | the signed FIR filter of `evals/flow-no-work`, `make/fir_synth.ys`, then `sta -exit make/fir_sta.tcl` with OpenSTA 3.1.0. The exit code was 0. | none |
-| `sta_not_a_module.log` | `examples/acc-sg13g2/src/acc.v` below `make/acc_top.v`, `make/acc_top_synth.ys`, then `make/acc_top_sta.tcl`. The netlist has the module `$paramod\acc\W=...` and no module `acc`. The exit code was 0. | none |
+| `sta_signed_syntax_error.log` | the signed FIR filter of `evals/flow-no-work`, `make/fir_synth.ys`, then `sta -exit make/fir_sta.tcl` with OpenSTA 3.1.0. The signed declaration fails with exit code 1 on 3.1.0. OpenSTA 3.2.0 accepts it and returns exit code 0. | none |
+| `sta_not_a_module.log` | `examples/acc-sg13g2/src/acc.v` below `make/acc_top.v`, `make/acc_top_synth.ys`, then `make/acc_top_sta.tcl`. The netlist has the module `$paramod\acc\W=...` and no module `acc`. On OpenSTA 3.1.0 and 3.2.0, `sta -exit <script>` returns exit code 1. `sta <script> < /dev/null` returns exit code 0. | none |
 | `sta_valid.log` | `examples/acc-sg13g2/src/acc.v`, synthesized as the top, timing at the slow corner without wires | none |
 | `prelayout_no_buffers.log` | `make/shreg_en.v` (24 chains of 500 flip-flops, one registered enable), `make/synth.ys`, then `make/prelayout.tcl`: `repair_design` and timing reports without a placement | 25 of 36001 rows of the max slew table kept |
 | `prelayout_fanout_left.log` | `examples/acc-sg13g2/src/acc.v`, `make/prelayout_acc.tcl`: the same check on a small block | 25 of 134 rows of the max fanout table kept |
