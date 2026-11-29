@@ -26,8 +26,12 @@ const fixtures = join(root, "packages", "kernel", "test", "fixtures");
 const binary = process.env.SIMRA_BINARY && resolve(process.env.SIMRA_BINARY);
 const skip = !binary && "SIMRA_BINARY is not set";
 const has = (cmd) => spawnSync(cmd, ["--version"], { stdio: "ignore" }).status === 0;
-/** The environment without provider keys and without proxy settings of the machine. */
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/_API_KEY$|^(https?|no)_proxy$/i.test(name)));
+/**
+ * The environment without provider keys and without proxy settings of the machine. Python writes no bytecode files:
+ * an adapter of the binary folder that runs here would add __pycache__ to that folder while test/install.test.mjs
+ * packs it with tar ("file changed as we read it").
+ */
+const cleanEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/_API_KEY$|^(https?|no)_proxy$/i.test(name))), PYTHONDONTWRITEBYTECODE: "1" };
 
 /** A temporary folder that the test removes at the end. */
 function tempDir(t, name) {
