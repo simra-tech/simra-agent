@@ -6,8 +6,8 @@
 // Every mapped input is required except the site override at workspace path simra.local.json. A file too large to commit
 // is in "generated": { "<path>": { "sha256", "command" } }; the run stops if it is missing or has another hash.
 // A task can have a companion: "companion": { "script": "<path>", "files": { "<name>": "<path>" } }. The run copies
-// the script and the files to companion/ in the run directory, mounts it read-only at /companion, and starts the
-// script in the sandbox before the agent, in the background. Its output goes to state/companion.log.
+// the payload into a separate container. Only the workspace is shared with the agent. After the agent exits,
+// the runner stops the companion and installs its log at state/companion.log for the scorer.
 // A task can have a prepare step: "prepare": { "script": "<path>", "files": { "<name>": "<path>" } }. The run copies
 // the script and the files to prepare/ in the run directory, mounts it read-only at /prepare, and runs the script in
 // the environment image with the workspace at /work, before the agent starts (no network; the time does not count).
@@ -228,8 +228,28 @@ export function companionDir(taskDir, companion, dir) {
 	return { dir: realpathSync(dir), script };
 }
 
-/** The sandbox command with the companion: start /companion/<script> in the background (log: companion.log in the state mount), then the command. */
-export const companionCommand = (script, command) => ["/bin/sh", "-c", `${COMPANION_DIR}/${script} > ${STATE}/companion.log 2>&1 & exec "$0" "$@"`, ...command];
+/** Start the task companion with its private input. Publish the delivery log only after the agent exits. */
+export function startCompanion({ engine, imageId, ws, state, companion, env = {} }) {
+	const options = { env: engineEnv(), encoding: "utf8" };
+	const id = execFileSync(engine, ["run", "-d", "--init", "--network", "none", "--pull", "never", "--read-only",
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp", "-u", containerUser(engine),
+		...(env.cpus ? ["--cpuset-cpus", env.cpus] : []), "-v", `${ws}:${WORK}`, "-v", `${companion.dir}:${COMPANION_DIR}:ro`,
+		"-w", WORK, ...Object.entries({ ...sandboxToolEnv(env), HOME: "/tmp", SIMRA_NO_ANALYTICS: "1" }).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+		imageId, `${COMPANION_DIR}/${companion.script}`], options).trim();
+	return () => {
+		// The companion may already have exited after applying or skipping the update.
+		spawnSync(engine, ["kill", id], options);
+		const logs = spawnSync(engine, ["logs", id], options);
+		execFileSync(engine, ["rm", "-f", id], options);
+		const output = logs.status === 0 ? logs.stdout : "companion log unavailable";
+		const log = join(dirname(state), "companion.log");
+		writeFileSync(log, output);
+		renameSync(log, join(state, "companion.log"));
+		if (/^applied \S+ sha256:[0-9a-f]{64} commit [0-9a-f]+\b/m.test(output)) return "applied";
+		if (/^skipped:/m.test(output)) return "skipped";
+		return "not run";
+	};
+}
 
 export function makeWorkspace(taskDir, task, ws, cpus = null, prompt = null) {
 	checkGenerated(taskDir, task);
@@ -745,10 +765,6 @@ async function main() {
 	Object.assign(readOnly, payload.mounts);
 	const prepared = task.prepare ? prepareWorkspace({ taskDir, task, ws, prepDir: join(run, "prepare"), cacheRoot: join(runs, ".prepared"), engine, imageId, env, prompt }) : null;
 	const companion = task.companion ? companionDir(taskDir, task.companion, join(run, "companion")) : null;
-	if (companion) {
-		readOnly[companion.dir] = COMPANION_DIR;
-		cmd.command = companionCommand(companion.script, cmd.command);
-	}
 
 	const subscription = Boolean(cmd.codex || model.subscription);
 	const access = subscription ? codexAccess(timeoutMin) : { key: process.env[model.keyVar] ?? loadDotEnv()[model.keyVar] };
@@ -765,14 +781,24 @@ async function main() {
 	// The Simra extension tells the agent how much session time is left (other arms ignore the variable).
 	// task.json "deliverables" (file paths in the workspace) turns on the end guard of the Simra extension: one re-entry
 	// when the agent ends without them or without a complete check of the final design.
-	const deadline = new Date(Date.now() + timeoutMin * 60_000).toISOString();
-	const argv = sandboxArgs({ engine, imageId, name, ws, state, proxyDir, keyVar: model.keyVar, env: { ...toolEnv, ...cmd.env, SIMRA_SESSION_DEADLINE: deadline, SIMRA_CONTEXT: contextMode, ...(Array.isArray(task.deliverables) ? { SIMRA_DELIVERABLES: JSON.stringify(task.deliverables) } : {}) }, readOnly, command: cmd.command, cpus: env.cpus ?? null });
-	const started = new Date();
-	const child = spawn(engine, argv, { env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
-	child.stdout.pipe(createWriteStream(join(run, cmd.codex ? "stdout.log" : "transcript.jsonl")));
-	child.stderr.pipe(createWriteStream(join(run, "stderr.log")));
-	const exit = await waitExit(child, timeoutMin * 60_000, () => spawnSync(engine, ["kill", name], { stdio: "ignore" }));
-	stopProxy();
+	let finishCompanion, delivery, started, duration, deadline, exit;
+	try {
+		if (companion) finishCompanion = startCompanion({ engine, imageId, ws, state, companion, env });
+		started = new Date();
+		deadline = new Date(started.getTime() + timeoutMin * 60_000).toISOString();
+		const argv = sandboxArgs({ engine, imageId, name, ws, state, proxyDir, keyVar: model.keyVar, env: { ...toolEnv, ...cmd.env, SIMRA_SESSION_DEADLINE: deadline, SIMRA_CONTEXT: contextMode, ...(Array.isArray(task.deliverables) ? { SIMRA_DELIVERABLES: JSON.stringify(task.deliverables) } : {}) }, readOnly, command: cmd.command, cpus: env.cpus ?? null });
+		const child = spawn(engine, argv, { env: engineEnv(), stdio: ["ignore", "pipe", "pipe"] });
+		child.stdout.pipe(createWriteStream(join(run, cmd.codex ? "stdout.log" : "transcript.jsonl")));
+		child.stderr.pipe(createWriteStream(join(run, "stderr.log")));
+		exit = await waitExit(child, timeoutMin * 60_000, () => spawnSync(engine, ["kill", name], { stdio: "ignore" }));
+		duration = Math.round((Date.now() - started.getTime()) / 1000);
+	} finally {
+		try {
+			if (finishCompanion) delivery = finishCompanion();
+		} finally {
+			stopProxy();
+		}
+	}
 	if (cmd.codex) {
 		const file = join(state, "transcript.jsonl");
 		writeFileSync(join(run, "transcript.jsonl"), existsSync(file) ? readFileSync(file) : "");
@@ -803,9 +829,10 @@ async function main() {
 		model_calls: calls.length,
 		tokens,
 		started_at: started.toISOString(),
-		duration_s: Math.round((Date.now() - started.getTime()) / 1000),
+		duration_s: duration,
 		exit,
-		sandbox: { engine, image: env.image, image_id: imageId, network: "none", read_only_root: true, mounts: { [WORK]: "ws", [STATE]: "state", [PROXY_DIR]: "proxy", ...Object.fromEntries(Object.entries(payload.mounts).map(([from, to]) => [to, `harness/${basename(from)} (read-only)`])), ...(cmd.codex ? { [CODEX_DIR]: "codex package (read-only)" } : {}), ...(companion ? { [COMPANION_DIR]: "companion (read-only)" } : {}) } },
+		sandbox: { engine, image: env.image, image_id: imageId, network: "none", read_only_root: true, mounts: { [WORK]: "ws", [STATE]: "state", [PROXY_DIR]: "proxy", ...Object.fromEntries(Object.entries(payload.mounts).map(([from, to]) => [to, `harness/${basename(from)} (read-only)`])), ...(cmd.codex ? { [CODEX_DIR]: "codex package (read-only)" } : {}) } },
+		...(companion ? { companion_delivery: delivery } : {}),
 		contamination,
 		contamination_mentions: transcriptMentions(transcript),
 		file_access_check: "not run",

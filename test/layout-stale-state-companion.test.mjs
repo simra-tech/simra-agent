@@ -127,13 +127,13 @@ test("the companion loop starts, sees the report and applies after the delay", (
 });
 
 // The companion in the sandbox of run-arm.mjs (container; SIMRA_TEST_IMAGE, optional SIMRA_TEST_ENGINE podman or
-// docker, default podman): the wrapper of companionCommand starts the script before a fake agent. The fake agent
+// docker, default podman): the companion container shares the workspace with a fake agent. The fake agent
 // writes a complete marker database, waits, and prints the git log and the hash of block.gds.
 const image = process.env.SIMRA_TEST_IMAGE;
 test("the companion in the sandbox commits the new version during the run of the agent (container)", { skip: !image && "SIMRA_TEST_IMAGE is not set", timeout: 300_000 }, async (t) => {
 	const { realpathSync } = await import("node:fs");
 	const { containerImageId } = await import("../packages/kernel/src/environments.ts");
-	const { companionCommand, companionDir, engineEnv, sandboxArgs } = await import("../evals/run-arm.mjs");
+	const { startCompanion, companionDir, engineEnv, sandboxArgs } = await import("../evals/run-arm.mjs");
 	const engine = process.env.SIMRA_TEST_ENGINE ?? "podman";
 	const root = mkdtempSync(join(realpathSync(tmpdir()), "simra-companion-sandbox-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -152,8 +152,14 @@ test("the companion in the sandbox commits the new version during the run of the
 	const c = companionDir(task, { script: script, files: { "companion.json": "companion.json", "v2-seeded.gds": "v2-seeded.gds" } }, join(root, "companion"));
 	const agent = 'mkdir -p drc && printf "<report-database>\\n</report-database>\\n" > drc/x.lyrdb && sleep 12 && git -c safe.directory="*" log --format="%an|%s" -2 && sha256sum block.gds';
 	const imageId = containerImageId(engine, image);
-	const args = sandboxArgs({ engine, imageId, name: `simra-test-companion-${Date.now()}`, ws, state, proxyDir: proxy, readOnly: { [c.dir]: "/companion" }, command: companionCommand(c.script, ["sh", "-c", agent]) });
-	const r = spawnSync(engine, args, { env: engineEnv(), encoding: "utf8" });
+	const args = sandboxArgs({ engine, imageId, name: `simra-test-companion-${Date.now()}`, ws, state, proxyDir: proxy, command: ["sh", "-c", agent] });
+	const finish = startCompanion({ engine, imageId, ws, state, companion: c });
+	let r;
+	try {
+		r = spawnSync(engine, args, { env: engineEnv(), encoding: "utf8" });
+	} finally {
+		assert.equal(finish(), "applied");
+	}
 	assert.equal(r.status, 0, r.stderr);
 	const lines = r.stdout.trim().split("\n");
 	assert.equal(lines[0], `colleague|${MESSAGE}`);
