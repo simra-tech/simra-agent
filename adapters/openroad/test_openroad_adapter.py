@@ -778,6 +778,32 @@ class TimingEvidence(unittest.TestCase):
                 "   4.000   clock k (rise edge)\n  -1.000   slack (VIOLATED)\n")
         self.assertAlmostEqual(self.check(None, text=text)[0]["window"], 4.0)
 
+    def test_spaced_capacitance_rows(self):
+        # Excerpt of report_check_types -max_slew -max_capacitance -max_fanout -violators.
+        table = """max slew
+
+Pin                                        Limit        Slew       Slack
+------------------------------------------------------------------------
+_116_/X                                 1.494935    3.202734   -1.707799 (VIOLATED)
+_052_/X                                 1.494935    2.832969   -1.338034 (VIOLATED)
+
+max capacitance
+
+Pin                                        Limit         Cap       Slack
+------------------------------------------------------------------------
+_116_/X                                 0.186778    0.405537   -0.218759 (VIOLATED)
+
+bus_w[14]                               0.353403    0.535444   -0.182041 (VIOLATED)
+
+_052_/X                                 0.186778    0.358230   -0.171452 (VIOLATED)
+
+"""
+        self.assertEqual(orlog.design_violations(table)["remaining"], {"slew": 2, "capacitance": 3})
+        following_slack = "   -0.250   slack (VIOLATED)\n"
+        self.assertEqual(orlog.design_violations(table + following_slack)["remaining"]["capacitance"], 3)
+        cut = orlog.design_violations(table.rstrip())
+        self.assertEqual((cut["remaining"]["capacitance"], cut["incomplete"][0]["rows"]), (3, 3))
+
     def test_a_table_that_is_cut_off_does_not_erase_a_count(self):
         table = "max fanout\n\nPin  Limit Fanout  Slack\n-----------------\nu1/X  8  12  -4 (VIOLATED)\n\n"
         self.assertEqual(orlog.design_violations(table)["remaining"], {"fanout": 1})
@@ -1071,6 +1097,50 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertIsNone(response["measurements"]["worst_slack_ns"]["value"])
         self.assertEqual(response["report"][0], "timing check: not run")
         self.assertTrue(response["diagnostics"][0]["message"].startswith("not run: "))
+
+    def test_silent_placed_electrical_check(self):
+        # Lines from a placed OpenROAD run with the electrical and following commands echoed.
+        placed = """[INFO RSZ-0034] Found 1 slew violations.
+[INFO RSZ-0035] Found 1 fanout violations.
+[INFO RSZ-0038] Inserted 112 buffers in 1 nets.
+worst slack max 5.349
+"""
+        command = "+ report_check_types -max_slew -max_capacitance -max_fanout -violators\n"
+        following = "+ report_worst_slack -max -digits 3\nworst slack max 5.349\n"
+        with tempfile.TemporaryDirectory() as work:
+            def timing(log):
+                return run_files(work, "timing", {"log": "placed.log", "time_unit": "ns"}, {"placed.log": log})
+
+            complete = timing(placed + command + following)
+            self.assertEqual(complete["status"], "completed")
+            m = complete["measurements"]
+            self.assertEqual(m["worst_slack_ns"]["value"], 5.349)
+            for kind in ("slew", "capacitance", "fanout"):
+                count = m["max_{}_violations".format(kind)]
+                self.assertEqual((count["status"], count["value"]), ("measured", 0))
+
+            partial = timing(placed + "+ report_check_types -max_slew -violators -digits 3\n" + following)
+            m = partial["measurements"]
+            self.assertEqual(m["max_slew_violations"]["value"], 0)
+            for kind in ("capacitance", "fanout"):
+                count = m["max_{}_violations".format(kind)]
+                self.assertEqual((count["status"], count["value"]), ("missing", None))
+                self.assertIn("not run", count["reason"])
+
+            # An unfiltered report with no rule selection checks all electrical rules.
+            again = timing(placed + "max slew violation count 8\n+ report_check_types -violators\n\n" + following)
+            self.assertEqual(again["measurements"]["max_slew_violations"]["value"], 0)
+            self.assertEqual(again["status"], "completed")
+
+            for tail in ("", command, command + "Error: failed\n" + following,
+                         "+ report_check_types -max_capacitance -violators\n" + following,
+                         command.rstrip() + " > other.rpt\n" + following,
+                         command.rstrip() + " -net one_net\n" + following):
+                with self.subTest(tail=tail):
+                    result = timing(placed + tail)
+                    self.assertEqual(result["report"][0], "timing check: not run")
+                    self.assertIsNone(result["measurements"]["worst_slack_ns"]["value"])
+                    self.assertIsNone(result["measurements"]["max_slew_violations"]["value"])
 
     def test_repair_without_a_violation_report(self):
         text = orlog.read_text(os.path.join(FIX, "seeded_repair.log"))

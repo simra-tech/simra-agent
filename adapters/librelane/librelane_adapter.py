@@ -48,6 +48,7 @@ a failed write.
 """
 
 import json
+import math
 import os
 import re
 import shutil
@@ -93,7 +94,13 @@ def warning(message, source):
     return {"severity": "warning", "message": message, "source": source}
 
 
+def nonfinite(value):
+    return isinstance(value, float) and not math.isfinite(value)
+
+
 def measured(value, unit, source, **more):
+    if nonfinite(value):
+        return {**missing(unit, "the tool reported a non-finite value"), "source": source, **more}
     out = {"value": value, "unit": unit, "status": "measured", "source": source}
     out.update(more)
     return out
@@ -223,7 +230,7 @@ def read(request):
     report.append("corner  check  worst slack (ns)  level  step")
     for row in rows:
         report.append("{}  {}  {}  {}  {}".format(
-            row["corner"], row["check"], "-" if row["value"] is None else "{:+.4f}".format(row["value"]),
+            row["corner"], row["check"], "-" if row["value"] is None or nonfinite(row["value"]) else "{:+.4f}".format(row["value"]),
             row["level"] or "-", row["step"] or "-"))
     return {"contract": CONTRACT, "status": "completed", "tool": tool(), "input_files": inputs_of(run, steps, root, (request.get("inputs") or {}).get("launcher")),
             "outputs": [], "measurements": measurements, "diagnostics": diagnostics, "report": report}
@@ -395,7 +402,9 @@ def replay(request):
     level = run_reader.level_of(step, steps)
     report.append("metric: value in the run -> value of the replay (step {}, {})".format(step["name"], run_reader.LEVEL_TEXT[level]))
     for key in changed[:MAX_REPORT]:
-        report.append("{}: {} -> {}".format(key, old_metrics.get(key, "-"), new_metrics[key]))
+        old, new = old_metrics.get(key, "-"), new_metrics[key]
+        report.append("{}: {} -> {}".format(key, "missing (non-finite)" if nonfinite(old) else old,
+                                            "missing (non-finite)" if nonfinite(new) else new))
         if isinstance(new_metrics[key], (int, float)) and len(measurements) < 40:
             measurements[key] = measured(new_metrics[key], "", source, level=level)
     if len(changed) > MAX_REPORT:
@@ -514,7 +523,7 @@ def main(argv):
     response = failure("unknown operation: {}".format(request.get("operation"))) if operation is None else operation(request)
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(response, f, indent=1)
+        json.dump(response, f, indent=1, allow_nan=False)
     os.replace(tmp, request["response_path"])
     return 0
 
