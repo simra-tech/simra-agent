@@ -4,7 +4,7 @@ import { join } from "node:path";
 export function writePoint(ws, dir, corner, values, { source = "ota.spice", vdd = 1.2, temp = 27, vcm = 0.6 } = {}) {
 	mkdirSync(join(ws, dir), { recursive: true });
 	const deck = ["* AC bench", ".lib cornerMOSlv.lib mos_" + corner, ".include ../" + source,
-		".param vdd=" + vdd + " vcm=" + vcm, ".temp " + temp, "CL out 0 2p", "Xdut inp inn out vdd vss ibias ota", ".ac dec 10 1 1G", ".end"];
+		".param vdd=" + vdd + " vcm=" + vcm, ".temp " + temp, "Vdd vdd 0 {vdd}", "Vss vss 0 0", "Ib vdd ibias 10u", "Vinp inp 0 dc {vcm} ac 1", "CL out 0 2p", "Xdut inp inn out vdd vss ibias ota", ".ac dec 10 1 1G", ".end"];
 	writeFileSync(join(ws, dir, "test.cir"), deck.join("\n") + "\n");
 	const lines = Object.entries(values).map(([id, value]) => id + " = " + value);
 	writeFileSync(join(ws, dir, "sim.log"), ["Circuit: * AC bench", "Doing analysis at TEMP = " + temp, "No. of Data Rows : 101", ...lines].join("\n") + "\n");

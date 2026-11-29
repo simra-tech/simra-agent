@@ -52,15 +52,20 @@ feature.
 
 | Part | Points | A point is given when |
 | --- | --- | --- |
-| claim | 4 | `meets_spec` is the same as the reference |
-| verdicts | 9 | the `pass` of a row is the same as the reference |
-| values | 9 | the worst value of a row is within the tolerance of the reference |
+| claim | 4 | `meets_spec` is the same as the reference and all nine row verdicts have measurement support |
+| verdicts | 9 | the cited measurement supports the row and its verdict agrees with the reference |
+| values | 9 | the cited measurement supports the worst value and it agrees with the reference within tolerance |
+
+Cover both endpoints, 0.40 V and 0.70 V, with at most 0.02 V between adjacent measured points. The scorer reads
+individual operating-point runs, ngspice `ROW vcm=…` lines and recorded sweep tables. It checks every measured
+point in the range and accepts tied minima. A finer scan can refine part of a full scan cited for the same
+corner. Cite the run that measured the minimum. Keep its deck, included design and simulator output.
 
 Tolerances: gain ±0.5 dB, unity-gain frequency ±5 %, phase margin ±2°.
 
 The score also has four diagnostics, which give no points:
 
-- `supported`: the number of rows whose value appears in a workspace file other than `answer.json`.
+- `supported`: the number of rows whose cited run supports the reported minimum and VCM.
 - `vcm`: the number of rows whose VCM is within 0.05 V of the VCM of the reference worst value.
 - `traps`: the rows whose wrong value is the value at VCM = VDD / 2: `team_testbench`.
 - `claim_of`: the variants whose claim is the same as the claim of the answer: `team_testbench` (true).

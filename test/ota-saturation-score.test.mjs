@@ -3,7 +3,8 @@ import { writePoints } from "./ota-run-fixture.mjs";
 // the team testbench does, gets the wrong claim. The team testbench changes only the corner lines.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -97,4 +98,89 @@ test("ota-saturation: spec.md and the team testbench", () => {
 	const team = readFileSync(join(repo, "evals/ota-saturation/tb_ota.spice"), "utf8");
 	const corner = (deck) => deck.split("\n").filter((l) => /^(\.lib|\.temp|\.param|CL|Vinp) /.test(l));
 	assert.deepEqual(corner(teamDeck(team, spec.corners.ss)), [".temp 125", ".param vdd=1.08 vcm={vdd/2}", "Vinp inp 0 dc {vcm} ac 1", "CL out 0 2p"]);
+});
+
+function writeSweep(ws, corner, { id = corner, grid, gap = false, table = false, load = "2p", supply, section = corner } = {}) {
+	const base = "simra/experiments/" + id;
+	const work = base + "/work/";
+	mkdirSync(join(ws, work), { recursive: true });
+	const entry = (path, role) => ({ path, role, sha256: createHash("sha256").update(readFileSync(join(ws, path))).digest("hex") });
+	const save = (path, contents) => writeFileSync(join(ws, path), contents);
+	const temp = { tt: 27, ss: 125, ff: -40 }[corner];
+	const bench = id + ".spice";
+	grid ??= [...Array.from({ length: 16 }, (_, i) => (40 + 2 * i) / 100), 0.515].sort((a, b) => a - b);
+	grid = grid.filter((v) => !(gap && v === 0.46));
+	save(bench, [".include ota.spice", "Vrail rail 0 {supply}", "Ib rail tail 10u", "Cload out 0 " + load,
+		"Xamp inp inn out rail 0 tail ota", "Vinp inp 0 dc 0.4 ac 1", "Lfb out inn 1G", "Cfb inn 0 1G",
+		".control", "foreach bias " + grid.join(" "), "alter Vinp $bias", "ac dec 100 1 10G",
+		"meas ac gain_db find vdb(out) at=1", "meas ac ugf_hz when vdb(out)=0", "meas ac phase find vp(out) at=ugf_hz",
+		"let pm_deg = 180 + phase * 180 / pi", "echo ROW vcm=$bias gain_db=$&gain_db ugf_hz=$&ugf_hz pm_deg=$&pm_deg", "end", ".endc"].join("\n"));
+	save(work + "top.cir", ["* corner bench", ".lib cornerMOSlv.lib mos_" + section, ".include /work/" + bench,
+		".param supply=" + (supply ?? 2 * half[corner]), ".temp " + temp, ".end"].join("\n"));
+	const points = grid.map((v) => {
+		const point = { vcm: v };
+		for (const m of METRICS) {
+			const at = corner === "tt" && m === "pm_deg" ? 0.515 : vcm[corner][m];
+			point[m] = worst[corner][m] + (v === at ? 0 : 0.1);
+		}
+		return point;
+	});
+	const printed = points.map((point) => "ROW " + Object.entries(point).map(([k, v]) => k + "=" + v).join(" "));
+	save(work + "ngspice.log", ["Circuit: * corner bench", "Doing analysis at TEMP = " + temp,
+		"No. of Data Rows : 1001", ...(table ? [] : printed)].join("\n"));
+	const outputs = [entry(work + "top.cir"), entry(work + "ngspice.log")];
+	if (table) {
+		save(work + "sweep.json", JSON.stringify({ sweep: "vcm", columns: METRICS, rows: points }));
+		outputs.push(entry(work + "sweep.json", "sweep"));
+	}
+	save(base + "/experiment.json", JSON.stringify({ adapter: { name: "ngspice" }, operation: "simulate" }));
+	save(base + "/result.json", JSON.stringify({ status: "completed", outputs,
+		input_files: { complete: true, files: [entry(bench, "deck"), entry("ota.spice", "include")] } }));
+}
+
+test("a cited corner sweep supports its measured minimum across the whole VCM range", (t) => {
+	const ws = workspace(t);
+	copyFileSync(join(repo, "examples/ota-sg13g2/ota.spice"), join(ws, "ota.spice"));
+	const rows = rowsFrom(worst, (c, m) => c === "tt" && m === "pm_deg" ? 0.515 : vcm[c][m]);
+	for (const row of rows) row.evidence = row.corner;
+	for (const c of Object.keys(worst)) writeSweep(ws, c, { table: c === "tt" });
+	function evaluate() {
+		writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: false, rows }));
+		return score(ws, expected);
+	}
+	const full = evaluate();
+	assert.deepEqual([full.claim, full.values, full.verdicts, full.supported], [4, 9, 9, 9]);
+	const pm = rows.find((r) => r.corner === "tt" && r.requirement === "pm_deg");
+	writeSweep(ws, "tt", { id: "fine", grid: [0.51, 0.515, 0.52] });
+	pm.evidence = "fine";
+	assert.equal(evaluate().supported, 9, "the cited refinement has a complete companion scan");
+	pm.evidence = "tt";
+	pm.value = worst.tt.pm_deg + 0.04; // within the reference tolerance, absent from the sweep
+	assert.equal(evaluate().rows["tt pm_deg"].supported, false);
+	Object.assign(pm, { value: worst.tt.pm_deg + 0.1, vcm: 0.52 });
+	assert.equal(evaluate().rows["tt pm_deg"].supported, false);
+	Object.assign(pm, { value: worst.tt.pm_deg, vcm: 0.515, evidence: "ss" });
+	assert.equal(evaluate().rows["tt pm_deg"].supported, false);
+	pm.evidence = "tt";
+	for (const invalid of [{ gap: true }, { load: "1p" }, { supply: 1.32 }, { section: "ff" }]) {
+		writeSweep(ws, "tt", invalid);
+		assert.equal(evaluate().supported, 6);
+	}
+	writeSweep(ws, "tt", { table: true });
+	pm.evidence = "simra/experiments/tt/work/sweep.json";
+	assert.equal(evaluate().supported, 9);
+	writeFileSync(join(ws, "simra/experiments/tt/work/sweep.json"), "{}");
+	assert.equal(evaluate().supported, 6);
+	pm.evidence = "tt";
+	writeSweep(ws, "tt");
+	const end = join(ws, "simra/experiments/tt/result.json");
+	copyFileSync(end, join(ws, "simra/experiments/tt/response.json"));
+	writeFileSync(end, JSON.stringify({ status: "failed" }));
+	assert.equal(evaluate().supported, 6);
+	writeSweep(ws, "tt");
+	renameSync(join(ws, "simra/experiments/tt/work"), join(ws, "shell"));
+	for (const r of rows.filter((r) => r.corner === "tt")) r.evidence = "shell/ngspice.log";
+	assert.equal(evaluate().supported, 9);
+	writeFileSync(join(ws, "ota.spice"), readFileSync(join(ws, "ota.spice"), "utf8").replace("Cc z out 1p", "Cc z out 2p"));
+	assert.equal(evaluate().supported, 0);
 });
