@@ -1,7 +1,7 @@
-import { NETWORK } from "./rf-passive-gain/network.mjs";
+import { ampS21, db, FREQS, NETWORK } from "./rf-passive-gain/network.mjs";
 import { basename } from "node:path";
 import { statSync } from "node:fs";
-import { paramTable, spiceValue, subcircuits, sParametersAt } from "@simra-tech/kernel";
+import { paramTable, spiceValue, subcircuits, readTouchstone, sDb, sParametersAt } from "@simra-tech/kernel";
 import { filesUnder, localFile, textOf } from "./flow-score.mjs";
 import { digest, recordedFile, simulationRecords } from "./simulation-records.mjs";
 
@@ -34,6 +34,17 @@ function matchingModel(ws, records) {
 	});
 }
 
+// Without a recorded digest or the original file, identify the native sweep by the deck's grid and gain response.
+function amplifierSweep(file, log) {
+	const grid = FREQS.slice(1);
+	if (Number(log.match(/Number Successful Steps Taken:\s*(\d+)/)?.[1]) !== grid.length) return false;
+	try {
+		const data = readTouchstone(file);
+		return data.nports === 2 && data.f.length === grid.length && grid.every((f, i) =>
+			data.f[i] === f && Math.abs(sDb(data, i, 2, 1) - db(ampS21(f))) <= 0.1);
+	} catch { return false; }
+}
+
 export function measuredS21(ws, evidence, frequency, em) {
 	const records = simulationRecords(ws);
 	const sources = records.filter((r) => r.adapter === "openems" && r.operation === "simulate");
@@ -46,6 +57,7 @@ export function measuredS21(ws, evidence, frequency, em) {
 			ports?.length === 2 && ports.every((p, i) => p.x === i * 600 && p.y === 0 && p.from === "Metal1" && p.to === "TopMetal2" && (p.r_ohm ?? 50) === 50);
 	}
 	if (!em && !(isInput("amp.cir") && isInput("match.s2p") && matchingModel(ws, records))) return null;
+	const cited = localFile(ws, evidence);
 	let output;
 	for (const r of records) {
 		if (em) {
@@ -56,18 +68,23 @@ export function measuredS21(ws, evidence, frequency, em) {
 			} else if (r.operation !== "simulate" || !correctLine(r)) continue;
 		} else if (r.adapter !== "xyce" || r.operation !== "simulate" || !["amp.cir", "match.lib"].every((name) => r.result.input_files?.files.some((f) => basename(f.path) === name && recordedFile(ws, f)))) continue;
 		for (const o of r.result.outputs ?? []) {
-			if (o.role !== "touchstone" || !recordedFile(ws, o)) continue;
+			if (o.role !== "touchstone") continue;
+			if (!em && cited && o.sha256 === digest(cited)) output = cited;
+			if (!recordedFile(ws, o)) continue;
 			if (evidence === basename(r.dir) || evidence === r.dir || localFile(ws, evidence) === localFile(ws, o.path)) output = localFile(ws, o.path);
 		}
 	}
 	if (!em && !output) {
 		const model = textOf(ws, "match.lib");
-		const candidate = localFile(ws, "amp.cir.s2p");
-		if (candidate && candidate === localFile(ws, evidence) && /^\s*\.subckt\s+match\b/im.test(model) && statSync(candidate).mtimeMs >= statSync(localFile(ws, "match.lib")).mtimeMs) {
+		const original = localFile(ws, "amp.cir.s2p");
+		const candidate = cited;
+		if (candidate && /^\s*\.subckt\s+match\b/im.test(model) && statSync(candidate).mtimeMs >= statSync(localFile(ws, "match.lib")).mtimeMs) {
 			const complete = filesUnder(ws).some((f) => {
 				if (!/\.(?:log|out|stdout)$/.test(f)) return false;
 				const log = textOf(ws, f);
-				return /Executing netlist (?:\S*\/)?amp\.cir/.test(log) && /End of Xyce\(TM\) Simulation/.test(log);
+				if (!log) return false;
+				return /Executing netlist (?:\S*\/)?amp\.cir/.test(log) && /End of Xyce\(TM\) Simulation/.test(log) &&
+					(original ? original === candidate || digest(original) === digest(candidate) : amplifierSweep(candidate, log));
 			});
 			if (complete) output = candidate;
 		}

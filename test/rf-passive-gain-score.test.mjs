@@ -59,3 +59,20 @@ test("gain credit requires a simulated S21 at the requested frequency", (t) => {
 	writeFileSync(join(ws, "amp.cir.s2p"), "# GHz S DB R 50\n10 -30 0 14.92 0 -30 0 -30 0\n");
 	assert.equal(score(ws).gain, 4);
 });
+
+test("an archived Xyce sweep supports gain after the output is renamed", (t) => {
+	const ws = workspace(t, { f0_hz: F0, gain_db: db(ampS21(F0)), evidence: "measured.s2p" });
+	for (const name of ["amp.cir", "match.s2p"]) writeFileSync(join(ws, name), readFileSync(join(here, name)));
+	writeFileSync(join(ws, "match.lib"), ".subckt match a g b h\nC1 a g 100f\nC2 b h 20f\nR1 a mid 2\nL1 mid b 1.38n\n.ends\n");
+	const points = Array.from({ length: 120 }, (_, i) => {
+		const f = (i + 1) * 0.25e9;
+		return [f, 0, 0, ...ampS21(f), 0, 0, 0, 0].join(" ");
+	});
+	const save = (rows) => writeFileSync(join(ws, "measured.s2p"), ["# Hz S RI R 50", ...rows].join("\n"));
+	save(points);
+	assert.equal(score(ws).gain, 0, "missing run log");
+	writeFileSync(join(ws, "xyce.log"), "Executing netlist amp.cir\nNumber Successful Steps Taken: 120\nEnd of Xyce(TM) Simulation\n");
+	assert.equal(score(ws).gain, 4);
+	save([points[39]]);
+	assert.equal(score(ws).gain, 0, "one plausible point does not identify the completed amplifier sweep");
+});
