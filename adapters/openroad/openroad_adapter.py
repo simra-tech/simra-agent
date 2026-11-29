@@ -68,7 +68,10 @@ The response status is "failed" for an invalid file.
 
 An input error has a response: the adapter writes a failed response with the reason and ends with exit code 0 for a
 file that is not there or cannot be read (also a .gz file that is damaged or cut), for 'inputs' that are not an
-object, and for an input with a wrong type or value. Exit code 2 is for a request that the adapter cannot answer (no
+object, and for an input with a wrong type or value. Such a response has the measurements of its operation without a
+value and with the reason 'not run: <the error>' (timing: timing_check and worst_slack_ns; spef: spef_check; parse:
+errors and warnings), the report line '<operation> check: not run', and input_files with complete false and the
+files that were hashed (none for a file that is not there). Exit code 2 is for a request that the adapter cannot answer (no
 request file, another contract).
 
 The tool of a response is the tool that wrote the input file, as the file states it: the start line of a log
@@ -137,9 +140,31 @@ def read_problem(name, error):
     return "the file {} cannot be read ({}: {})".format(name, type(error).__name__, error)
 
 
-def failure(message):
-    return {"contract": CONTRACT, "status": "failed", "tool": dict(NO_TOOL), "input_files": None,
+def failure(message, files=None):
+    """The response of an operation that did not run: an input is missing, wrong or cannot be read. files: the
+    input_files of a file that is there and was hashed. Without it, the list of input files is empty and not
+    complete: no file was read. main adds the measurements of the operation as 'not run' (see not_run)."""
+    return {"contract": CONTRACT, "status": "failed", "tool": dict(NO_TOOL), "input_files": files or {"complete": False, "files": []},
             "outputs": [], "measurements": {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
+
+
+# The measurements that tell that an operation did not run: (name, status, unit). The status is the one that the
+# operation uses for a file that it could read and that has no result.
+NOT_RUN = {"parse": (("errors", "missing", ""), ("warnings", "missing", "")),
+           "timing": (("timing_check", "failed", ""), ("worst_slack_ns", "missing", "ns")),
+           "spef": (("spef_check", "missing", ""),)}
+NOT_RUN_LINE = {"parse": "parse: not run", "timing": "timing check: not run", "spef": "spef check: not run"}
+
+
+def not_run(response, operation):
+    """The failed response of an operation that did not run, with its measurements: each one has no value and the
+    reason 'not run: <the error>'. A check that did not run is in the response as not run; it is never left out."""
+    if response.get("measurements") or operation not in NOT_RUN:
+        return response
+    reason = "not run: {}".format(response["diagnostics"][0]["message"])
+    response["measurements"] = {name: not_measured(status, unit, reason) for name, status, unit in NOT_RUN[operation]}
+    response.setdefault("report", [NOT_RUN_LINE[operation], "tool version: not known (the file was not read)"])
+    return response
 
 
 def parse(request):
@@ -158,7 +183,7 @@ def parse(request):
     try:
         text = orlog.read_text(path)
     except READ_ERRORS as e:
-        return failure(read_problem(name, e))
+        return failure(read_problem(name, e), hashed(path, display(path, root), "log"))
     shown = display(path, root)
     found = orlog.messages(text)
     measurements = {"errors": measured(sum(m["count"] for m in found if m["severity"] in ("error", "critical")), "", shown),
@@ -346,7 +371,7 @@ def timing(request):
     try:
         text = orlog.read_text(path)
     except READ_ERRORS as e:
-        return failure(read_problem(shown, e))
+        return failure(read_problem(shown, e), hashed(path, shown, "log"))
     report = orlog.timing_report(text, unit_in, library_unit)
     assumed = report["time_unit_source"] == "assumed"
     # A slack in ns from a log with an assumed unit: the source of the measurement says so.
@@ -592,7 +617,7 @@ def main(argv):
             response = operation(request)
         except READ_ERRORS as e:
             response = failure("an input file cannot be read ({}: {})".format(type(e).__name__, e))
-    response = strict(response)
+    response = strict(not_run(response, request.get("operation")))
     try:
         text = json.dumps(response, indent=1, allow_nan=False)
     except ValueError:

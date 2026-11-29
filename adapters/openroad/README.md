@@ -156,6 +156,18 @@ or cut), for `inputs` that are not an object, and for an input with a wrong type
 `failed` response with the reason and ends with exit code 0. A Liberty file of `parse` that cannot be read is a
 warning: its corner is `not checked`, and `input_files.complete` is `false`.
 
+An operation that did not run says so in its measurements. The failed response of an input error has the
+measurements of its operation without a value and with the reason `not run: <the error>`:
+
+| Operation | Measurements of a response that did not run |
+| --- | --- |
+| `timing` | `timing_check` (failed), `worst_slack_ns` (missing) |
+| `spef` | `spef_check` (missing) |
+| `parse` | `errors`, `warnings` (missing) |
+
+Its `input_files` has `complete: false` and the files that were hashed: none for a file that is not there, the
+file for one that is there and cannot be read. The first report line is `<operation> check: not run`.
+
 The `tool` of a response is the tool that wrote the input file, as the file states it: the start line of a log
 (`OpenSTA 3.2.0 4e6ff54479 Copyright ...`, `OpenROAD <version>`; the last one of a log that a script appends to),
 or the `*PROGRAM` and `*VERSION` lines of a SPEF file. `tool.source` is the line. A file that does not state its

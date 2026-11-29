@@ -1537,6 +1537,43 @@ class TimingAndSpefOperations(unittest.TestCase):
                              ("completed", False, "missing"))
             self.assertIn("the Liberty file slow.lib.gz cannot be read", bad["diagnostics"][0]["message"])
 
+    def test_an_operation_without_its_input_is_not_run(self):
+        """A file that is not there: the check of the operation is in the response as 'not run', and the list of
+        input files is empty and not complete. A response without the check would say nothing about it."""
+        with tempfile.TemporaryDirectory() as work:
+            for operation, key, checks in (("spef", "spef", {"spef_check": "missing"}),
+                                           ("timing", "log", {"timing_check": "failed", "worst_slack_ns": "missing"}),
+                                           ("parse", "log", {"errors": "missing", "warnings": "missing"})):
+                with self.subTest(operation=operation):
+                    response = run_files(work, operation, {key: "no-such-input"}, {})
+                    self.assertEqual((response["status"], response["input_files"]), ("failed", {"complete": False, "files": []}))
+                    self.assertEqual({name: m["status"] for name, m in response["measurements"].items()}, checks)
+                    for m in response["measurements"].values():
+                        self.assertIsNone(m["value"])
+                        self.assertTrue(m["reason"].startswith("not run: the "), m["reason"])
+                        self.assertIn("no-such-input is not there", m["reason"])
+                    self.assertIn("not run", response["report"][0])
+                    self.assertIn("no-such-input is not there", response["diagnostics"][0]["message"])
+                    # The same for an input with a wrong value and for a request without the input.
+                    for inputs in ({}, {key: 5}):
+                        response = run_files(work, operation, inputs, {})
+                        self.assertEqual(sorted(response["measurements"]), sorted(checks))
+                        self.assertIn("not run: ", list(response["measurements"].values())[0]["reason"])
+            # A log that is there and cannot be read is in the list of input files, with its hash.
+            response = run_files(work, "timing", {"log": "x.log.gz"}, {"x.log.gz": "not gzip data\n"})
+            self.assertEqual([(f["path"], f["role"], f["bytes"]) for f in response["input_files"]["files"]], [("x.log.gz", "log", 14)])
+            self.assertTrue(response["measurements"]["timing_check"]["reason"].startswith("not run: the file x.log.gz cannot be read"))
+            # A wrong limit: the check did not run, and the response says so.
+            response = run_files(work, "timing", {"log": "x.log", "max_violations": -1}, {"x.log": "worst slack max 0.5\n"})
+            self.assertEqual(response["measurements"]["timing_check"]["reason"], "not run: input 'max_violations' must be a number that is not negative")
+            # Control: the same request with the file and a good limit has the check with a result.
+            response = run_files(work, "timing", {"log": "x.log", "max_violations": 0}, {"x.log": "worst slack max 0.5\n"})
+            self.assertEqual((response["status"], response["measurements"]["timing_check"]["value"], response["input_files"]["complete"]),
+                             ("completed", 1, True))
+            # An operation that the adapter does not have has no measurement to give.
+            response = run_files(work, "route", {}, {})
+            self.assertEqual((response["status"], response["measurements"], response["input_files"]), ("failed", {}, {"complete": False, "files": []}))
+
     def test_spef_cut_inside_a_net(self):
         text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))
         with tempfile.TemporaryDirectory() as work:
