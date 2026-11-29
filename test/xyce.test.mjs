@@ -51,6 +51,13 @@ r1 x 0 1k
 .measure tran vend find v(x) at=0.5u
 `;
 
+// The tone is on node in. Node out has no path to it: Xyce gives exactly 0 V, which is 0 W and no number in dBm.
+const QUIET = `* a 1 GHz tone on node in; node out has no path to it
+vin in 0 sin(0 0.2 1e9)
+rs in 0 50
+rout out 0 50
+`;
+
 const LIN = `* series 50 ohm between two 50 ohm ports: S21 = S12 = 2/3, S11 = S22 = 1/3 at every frequency
 p1 a 0 port=1 z0=50
 p2 b 0 port=2 z0=50
@@ -202,6 +209,21 @@ for (const [env, { config, skip }] of Object.entries(environments)) {
 		assert.deepEqual(data.columns, ["p_out_h1_dbm", "p_out_h2_dbm", "p_out_h3_dbm", "gain_out_db"]);
 		const reduced = reduceSweep(data.rows.map((r) => ({ x: r.pin_dbm, y: r.gain_out_db })), { kind: "compression", db: 1 });
 		assert.ok(Math.abs(reduced.value - m.p1db_in_out_dbm.value) < 1e-9, `${reduced.value} vs ${m.p1db_in_out_dbm.value}`);
+	});
+
+	test(`xyce hb: a port with 0 W is missing with a reason, and the response is strict JSON (${env})`, { skip, timeout: 120_000 }, async (t) => {
+		const root = setup(t, { "quiet.cir": QUIET });
+		const { result, id } = await runExperiment({ root, adapter: "xyce", operation: "hb", environment: env, inputs: {
+			deck: "quiet.cir", tones: [1e9], harmonics: 3, ports: { in: { node: "in", r_ohm: 50 }, out: { node: "out", r_ohm: 50 } } } });
+		assert.equal(result.status, "completed", why(result));
+		const m = result.measurements;
+		assert.deepEqual([m.p_out_h1_dbm.value, m.p_out_h1_dbm.unit, m.p_out_h1_dbm.status], [null, "dBm", "missing"]);
+		assert.match(m.p_out_h1_dbm.reason, /0 W/);
+		// JSON.parse refuses -Infinity: the files of the experiment must parse.
+		for (const file of ["response.json", "work/hb.json"]) JSON.parse(readFileSync(join(root, "simra/experiments", id, file), "utf8"));
+		// Control: 0.2 V of amplitude on 50 ohm is 0.4 mW.
+		assert.equal(m.p_in_h1_dbm.status, "measured");
+		assert.ok(Math.abs(m.p_in_h1_dbm.value - 10 * Math.log10(0.4)) < 1e-6, `P(in) ${m.p_in_h1_dbm.value}`);
 	});
 
 	test(`xyce hb: a point without a result in the wall time is a timeout, never a value (${env})`, { skip, timeout: 120_000 }, async (t) => {

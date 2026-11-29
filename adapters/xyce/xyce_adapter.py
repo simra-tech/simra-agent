@@ -402,7 +402,7 @@ def parse(request):
                     "netlist_errors": m(sum(1 for f in found if f["severity"] == "error")),
                     "devices": m(sum(d["count"] for d in devices)) if devices else {"value": None, "unit": None, "status": "missing"}}
     with open(os.path.join(work_dir, "parse.json"), "w") as fh:
-        json.dump({"exit_code": code, "devices": devices, "findings": found, "gap_devices": gap_devices}, fh, indent=2)
+        json.dump({"exit_code": code, "devices": devices, "findings": found, "gap_devices": gap_devices}, fh, indent=2, allow_nan=False)
         fh.write("\n")
     report = ["devices: " + (", ".join("{} level {} ({}) x{}".format(d["letter"], d["level"], d["model"], d["count"]) for d in devices) or
                              "no device count (the netlist did not reach the topology step)")]
@@ -452,6 +452,8 @@ def measure_files(work_dir, stem, failed_in_log=None):
                 except ValueError:
                     value = None
                 reason = None
+                if value is not None and not math.isfinite(value):
+                    value, reason = None, "the measure file gives {}: not a finite number".format(m.group(2))
                 if value is not None and m.group(1).upper() in failed:
                     value, reason = None, (
                         "Xyce reports {} = FAILED in its log; the number {} of the measure file is not a result (with "
@@ -730,12 +732,17 @@ def at_frequency(rows, freq, tol):
     return None
 
 
+NO_POWER = "the power is 0 W: it has no value in dBm"
+
+
 def dbm(p_w):
-    return 10 * math.log10(p_w / 1e-3) if p_w > 0 else -math.inf
+    """The power in dBm, or None for 0 W: minus infinity is not a JSON number, and a response must be strict JSON."""
+    return 10 * math.log10(p_w / 1e-3) if p_w > 0 else None
 
 
 def hb_point(rows, ports, products, dc_currents, tones):
-    """{"p": {port: {product: dBm}}, "i": {source: A}} of one point, or (None, reason) when a product is missing.
+    """{"p": {port: {product: dBm or None for 0 W}}, "i": {source: A}} of one point, or (None, reason) when a product
+    is missing.
     hb_fd is two-sided: the amplitude at f > 0 is 2 |X(f)|, so P = (2 |X|)^2 / (2 R) = 2 |X|^2 / R."""
     tol = 1e-6 * max(tones)
     out = {"p": {}, "i": {}}
@@ -769,6 +776,8 @@ def p1db(points, port):
         if not pt["ok"]:
             return None, None, "sweep point {:g} dBm did not converge before 1 dB compression was reached".format(pt["pin"])
         g = pt["gain"][port]
+        if g is None:
+            return None, None, "sweep point {:g} dBm has no gain ({})".format(pt["pin"], NO_POWER)
         if g <= g0 - 1.0:
             if k == 0:
                 return None, None, "no point before compression"
@@ -905,7 +914,8 @@ def hb(request, extra_prints=None):
                 if extra_prints:
                     point["fd_csv"] = os.path.basename(csv)
                 if gain:
-                    point["gain"] = {port: point["p"][port][first] - value for port, _ in spec["ports"]}
+                    point["gain"] = {port: None if point["p"][port][first] is None else point["p"][port][first] - value
+                                     for port, _ in spec["ports"]}
         return point
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=spec["parallel"]) as pool:
@@ -916,7 +926,7 @@ def hb(request, extra_prints=None):
             diagnostics.append({"severity": "error", "source": "adapter", "message": "point {}{}: {}: {}".format(
                 p["index"], "" if not sweep else " ({} = {:g})".format(sweep["param"], p["value"]), p["status"], p["reason"])})
     ok = [p for p in points if p["status"] == "converged"]
-    if ok and all(v < -200 for p in ok for port in p["p"].values() for v in port.values()):
+    if ok and all(v is None or v < -200 for p in ok for port in p["p"].values() for v in port.values()):
         diagnostics.append({"severity": "warning", "source": "adapter", "message": (
             "no signal above -200 dBm at any port and product: a circuit without a source at the tone (for example an "
             "oscillator) converges to its DC state in Xyce HB with no error; Xyce has no autonomous HB")})
@@ -924,13 +934,17 @@ def hb(request, extra_prints=None):
     measurements = {}
 
     def put(name, unit, getter):
-        """A scalar (no sweep) or <name>.min and <name>.max (sweep). Any point that did not converge makes them failed."""
+        """A scalar (no sweep) or <name>.min and <name>.max (sweep). Any point that did not converge makes them failed.
+        A converged point with 0 W has no value in dBm or dB: the measurement is missing, with the reason."""
         vals = [(p, getter(p)) for p in points]
         bad = [p for p in points if p["status"] != "converged"]
+        zero = [p for p, v in vals if p["status"] == "converged" and v is None]
         if not sweep:
             p, v = vals[0]
             measurements[name] = {"value": v if not bad else None, "unit": unit, "status": "measured" if not bad else "failed",
                                   "source": "work/hb.json"}
+            if zero:
+                measurements[name].update(status="missing", reason=NO_POWER)
             return
         for side, pick in (("min", min), ("max", max)):
             key = "{}.{}".format(name, side)
@@ -938,6 +952,11 @@ def hb(request, extra_prints=None):
                 measurements[key] = {"value": None, "unit": unit, "status": "failed", "source": "work/hb.json", "at": None,
                                      "reason": "{} of {} sweep points did not converge (first: {} = {:g})".format(
                                          len(bad), len(points), sweep["param"], bad[0]["value"])}
+                continue
+            if zero:
+                measurements[key] = {"value": None, "unit": unit, "status": "missing", "source": "work/hb.json", "at": None,
+                                     "reason": "{} of {} sweep points have no value (first: {} = {:g}): {}".format(
+                                         len(zero), len(points), sweep["param"], zero[0]["value"], NO_POWER)}
                 continue
             p, v = pick(vals, key=lambda pv: pv[1])
             measurements[key] = {"value": v, "unit": unit, "status": "measured", "source": "work/hb.json", "at": {sweep["param"]: p["value"]}}
@@ -952,8 +971,9 @@ def hb(request, extra_prints=None):
             put("gain_{}_db".format(port), "dB", lambda p, port=port: p["gain"][port] if p["status"] == "converged" else None)
             p0 = points[0]
             measurements["gain_ss_{}_db".format(port)] = (
-                {"value": p0["gain"][port], "unit": "dB", "status": "measured", "source": "work/hb.json", "at": {sweep["param"]: p0["value"]}}
-                if p0["status"] == "converged" else {"value": None, "unit": "dB", "status": "failed"})
+                {"value": None, "unit": "dB", "status": "failed"} if p0["status"] != "converged" else
+                {"value": None, "unit": "dB", "status": "missing", "source": "work/hb.json", "reason": NO_POWER} if p0["gain"][port] is None else
+                {"value": p0["gain"][port], "unit": "dB", "status": "measured", "source": "work/hb.json", "at": {sweep["param"]: p0["value"]}})
             seq = [{"pin": p["value"], "ok": p["status"] == "converged", "gain": p.get("gain", {})} for p in points]
             pin, pout, why = p1db(seq, port)
             for key, v in (("p1db_in_{}_dbm".format(port), pin), ("p1db_out_{}_dbm".format(port), pout)):
@@ -988,15 +1008,17 @@ def hb(request, extra_prints=None):
         table = {"sweep": sweep["param"], "columns": columns,
                  "rows": [dict([(sweep["param"], p["value"])] + [(c, cell(p, c)) for c in columns]) for p in points]}
         with open(os.path.join(work_dir, "sweep.json"), "w") as fh:
-            json.dump(table, fh, indent=2)
+            json.dump(table, fh, indent=2, allow_nan=False)
             fh.write("\n")
     with open(os.path.join(work_dir, "hb.json"), "w") as fh:
         json.dump({"tones_hz": spec["tones"], "harmonics": spec["harmonics"], "startup_periods": spec["startup"],
-                   "ports": dict(spec["ports"]), "products": spec["products"], "sweep": sweep, "points": points}, fh, indent=2)
+                   "ports": dict(spec["ports"]), "products": spec["products"], "sweep": sweep, "points": points}, fh, indent=2,
+                  allow_nan=False)
         fh.write("\n")
     report = ["point {}{}: {}{}".format(p["index"], "" if not sweep else " {}={:g}".format(sweep["param"], p["value"]), p["status"],
                                          "" if p["status"] != "converged" else ", " + ", ".join(
-                                             "{} {} {:.2f} dBm".format(port, first, p["p"][port][first]) for port, _ in spec["ports"]))
+                                             "{} {} {}".format(port, first, "0 W" if p["p"][port][first] is None else
+                                                               "{:.2f} dBm".format(p["p"][port][first])) for port, _ in spec["ports"]))
               for p in points][:60]
     status = "completed" if len(ok) == len(points) else "failed"
     return respond(ctx, status, outputs_of(work_dir, root), measurements, diagnostics, commands, report)
@@ -1021,10 +1043,16 @@ def main(argv):
     operation = {"parse": parse, "simulate": simulate, "hb": hb, "probe_devices": device_probe.probe_devices,
                  "hb_limits": run_hb_limits, "device_crosscheck": run_crosscheck}.get(request.get("operation"))
     response = operation(request) if operation else failure(None, "unknown operation: {}".format(request.get("operation")))
+    # Strict JSON: NaN and Infinity are not JSON, and a consumer (JSON.parse) rejects the whole response for one of them.
+    try:
+        text = json.dumps(response, indent=2, allow_nan=False)
+    except ValueError:
+        text = json.dumps(failure(response.get("tool"), (
+            "the result of operation {} holds a number that is not finite (NaN or infinity); JSON cannot carry it, so no "
+            "value of this run is reported").format(request.get("operation"))), indent=2)
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(response, f, indent=2)
-        f.write("\n")
+        f.write(text + "\n")
     os.rename(tmp, request["response_path"])
     return 0
 

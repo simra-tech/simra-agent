@@ -8,6 +8,7 @@ import shutil
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 import xyce_adapter as adapter
 
@@ -67,18 +68,27 @@ class LogTest(unittest.TestCase):
 
 
 FAKE_XYCE = """#!/usr/bin/env python3
-# A stand-in for Xyce. It copies the measure files of a real run to the names that Xyce gives them (<deck>.mt0 ...),
-# prints the log of that run and exits with FAKE_XYCE_EXIT.
+# A stand-in for Xyce. It copies the measure files of a real run to the names that Xyce gives them (<deck>.mt0 ...)
+# and the hb_fd file of a real run to <deck without .cir>.csv, prints the log of that run and exits with FAKE_XYCE_EXIT.
 import os, shutil, sys
 if sys.argv[1:] == ["-v"]:
     print("Xyce Release 7.10-opensource")
     sys.exit(0)
 for path in [p for p in os.environ.get("FAKE_XYCE_FILES", "").split(":") if p]:
     shutil.copy(path, sys.argv[-1] + "." + path.rsplit(".", 1)[1])
+if os.environ.get("FAKE_XYCE_CSV"):
+    shutil.copy(os.environ["FAKE_XYCE_CSV"], sys.argv[-1][:-4] + ".csv")
 if os.environ.get("FAKE_XYCE_LOG"):
     sys.stdout.write(open(os.environ["FAKE_XYCE_LOG"]).read())
 sys.exit(int(os.environ.get("FAKE_XYCE_EXIT", "0")))
 """
+
+
+def strict_json(text):
+    """json.loads that refuses NaN, Infinity and -Infinity (Python reads them by default; JSON has no such number)."""
+    def refuse(name):
+        raise ValueError("{} is not JSON".format(name))
+    return json.loads(text, parse_constant=refuse)
 
 
 class SimulateTest(unittest.TestCase):
@@ -104,16 +114,18 @@ class SimulateTest(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.saved)
 
-    def run_op(self, operation, inputs, files=(), log=None, deck=None, code=0):
-        """(response, experiment directory). files and log are what the stand-in Xyce writes; deck is the text of
-        the file tb.cir in the design root (None: no file)."""
+    def run_op(self, operation, inputs, files=(), log=None, deck=None, code=0, csv=None):
+        """(response, experiment directory). files, log and csv (an hb_fd file) are what the stand-in Xyce writes; deck
+        is the text of the file tb.cir in the design root (None: no file). The response is read as strict JSON: a NaN
+        or an Infinity in it is an error, as it is for JSON.parse."""
         self.count += 1
         exp = os.path.join(self.root, "simra", "experiments", "e{}".format(self.count))
         os.makedirs(os.path.join(exp, "work"))
         if deck is not None:
             with open(os.path.join(self.root, "tb.cir"), "w") as f:
                 f.write(deck)
-        os.environ.update({"FAKE_XYCE_FILES": ":".join(files), "FAKE_XYCE_LOG": log or "", "FAKE_XYCE_EXIT": str(code)})
+        os.environ.update({"FAKE_XYCE_FILES": ":".join(files), "FAKE_XYCE_LOG": log or "", "FAKE_XYCE_EXIT": str(code),
+                           "FAKE_XYCE_CSV": csv or ""})
         request = {"contract": adapter.CONTRACT, "experiment": "e", "adapter": "xyce", "operation": operation,
                    "inputs": inputs, "root": self.root, "work_dir": os.path.join(exp, "work"),
                    "response_path": os.path.join(exp, "response.json")}
@@ -121,7 +133,7 @@ class SimulateTest(unittest.TestCase):
             json.dump(request, f)
         self.assertEqual(adapter.main(["xyce_adapter.py", os.path.join(exp, "request.json")]), 0)
         with open(request["response_path"]) as f:
-            return json.load(f), exp
+            return strict_json(f.read()), exp
 
     def test_a_measure_that_the_log_reports_as_failed_is_failed(self):
         # fixtures/measfail0.*: with ".options measure measfail=0" Xyce writes 0 (or default_val) for a failed
@@ -205,6 +217,63 @@ class SimulateTest(unittest.TestCase):
         r, _ = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"amps": "A"}}, files=self.stepped_run(1)[:1])
         self.assertEqual(r["measurements"]["amps"], {"value": -1e-3, "unit": "A", "status": "measured", "source": "work/top.cir.mt0:1"})
         self.assertEqual([d for d in r["diagnostics"] if d["severity"] == "warning"], [])
+
+
+    def test_hb_of_a_port_with_0_w_is_strict_json_and_missing(self):
+        # fixtures/hb-quiet.csv: Xyce HB of fixtures/hb-quiet.cir. The tone is on node in; node out has no path to it,
+        # and Xyce prints exactly 0 for it. 0 W is minus infinity in dBm, which JSON cannot carry.
+        with open(os.path.join(FIXTURES, "hb-quiet.cir")) as f:
+            deck = f.read()
+        ports = {"in": {"node": "in", "r_ohm": 50}, "out": {"node": "out", "r_ohm": 50}}
+        r, exp = self.run_op("hb", {"deck": "tb.cir", "tones": [1e9], "harmonics": 3, "ports": ports}, deck=deck,
+                             csv=os.path.join(FIXTURES, "hb-quiet.csv"))
+        self.assertEqual(r["status"], "completed", r["diagnostics"])
+        m = r["measurements"]
+        for name in ("p_out_h1_dbm", "p_out_h2_dbm", "p_out_h3_dbm"):
+            self.assertEqual((m[name]["value"], m[name]["unit"], m[name]["status"]), (None, "dBm", "missing"), name)
+            self.assertIn("0 W", m[name]["reason"])
+        with open(os.path.join(exp, "work", "hb.json")) as f:
+            self.assertIsNone(strict_json(f.read())["points"][0]["p"]["out"]["h1"])
+        self.assertIn("out h1 0 W", r["report"][0])
+        # Control: the driven port of the same run. 0.2 V of amplitude on 50 ohm is 0.4 mW.
+        self.assertEqual(m["p_in_h1_dbm"]["status"], "measured")
+        self.assertAlmostEqual(m["p_in_h1_dbm"]["value"], 10 * math.log10(0.4), places=6)
+        self.assertNotIn("reason", m["p_in_h1_dbm"])
+        # A sweep with the same file at each point: the quiet port has no gain and no compression point.
+        sweep = {"param": "pin_dbm", "values": [-10, -10], "available_power_dbm": True}
+        r, exp = self.run_op("hb", {"deck": "tb.cir", "tones": [1e9], "harmonics": 3, "ports": ports, "sweep": sweep},
+                             deck=deck, csv=os.path.join(FIXTURES, "hb-quiet.csv"))
+        m = r["measurements"]
+        for name in ("p_out_h1_dbm.min", "p_out_h1_dbm.max", "gain_out_db.min", "gain_ss_out_db", "p1db_in_out_dbm"):
+            self.assertEqual((m[name]["value"], m[name]["status"]), (None, "missing"), name)
+            self.assertIn("0 W", m[name]["reason"])
+        self.assertEqual(m["gain_ss_in_db"]["status"], "measured")
+        self.assertAlmostEqual(m["gain_ss_in_db"]["value"], 10 * math.log10(0.4) + 10, places=6)
+        with open(os.path.join(exp, "work", "sweep.json")) as f:
+            rows = strict_json(f.read())["rows"]
+        self.assertEqual([row["p_out_h1_dbm"] for row in rows], [None, None])
+
+    def test_a_response_is_strict_json_whatever_the_operation_returns(self):
+        # No number of a response may be NaN or infinity. If one is, the response says so and gives no value.
+        def infinite(request):
+            return {"contract": adapter.CONTRACT, "status": "completed", "tool": {"name": "Xyce", "version": "x"},
+                    "input_files": None, "outputs": [], "diagnostics": [],
+                    "measurements": {"x": {"value": float("inf"), "unit": "V", "status": "measured"}}}
+        with mock.patch.object(adapter, "parse", infinite):
+            r, _ = self.run_op("parse", {})
+        self.assertEqual((r["status"], r["measurements"]), ("failed", {}))
+        self.assertIn("not finite", r["diagnostics"][0]["message"])
+        with mock.patch.object(adapter, "parse", lambda request: dict(infinite(request), measurements={})):
+            r, _ = self.run_op("parse", {})
+        self.assertEqual(r["status"], "completed")
+
+    def test_a_measure_file_with_a_number_that_is_not_finite(self):
+        with open(os.path.join(self.tmp, "top.cir.mt0"), "w") as f:
+            f.write("A = nan\nB = 1.5\n")
+        got = adapter.measure_files(self.tmp, "top.cir")
+        self.assertEqual(got["A"][0][0], None)
+        self.assertIn("not a finite number", got["A"][0][2])
+        self.assertEqual(got["B"][0][:3], (1.5, "work/top.cir.mt0:2", None))
 
 
 class GuardTest(unittest.TestCase):

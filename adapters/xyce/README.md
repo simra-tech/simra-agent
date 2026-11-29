@@ -8,6 +8,8 @@ The xyce adapter runs Xyce and gives typed results. It has three operations:
   `.LIN` analysis writes a Touchstone file with the role `touchstone`.
 - `hb`: harmonic balance, one Xyce process per sweep point. It gives the power per harmonic or mixing product,
   DC supply currents, and with a power sweep the gain and P1dB.
+  A port with exactly 0 W has no value in dBm: the measurement is `missing` (value `null`) with the reason, never
+  `-Infinity`. Every response and every JSON output file is strict JSON (no `NaN`, no `Infinity`).
 - `hb_limits`: the hb run of an experiment with the terminal voltages and lead currents of each HBT, and the operating
   limits of the technology pack on the cycle means and on the peak voltages over one period (the gate `limits` of a
   check on an hb experiment). It reads the limits and the HBT cells from the pack section of the ngspice adapter
