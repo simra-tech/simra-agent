@@ -33,7 +33,8 @@
 //    (model name, thinking settings, tokens).
 // 4. Run the agent once with the task prompt, in a container of the environment image (see sandboxArgs).
 //    Write its event stream to transcript.jsonl.
-// 5. Score ws/ and write score.json.
+// 5. Score ws/ when every call matches the requested model and effort. Record missing or conflicting evidence
+//    in model_compliance. A run without a match has score_status "not run", score null and a nonzero CLI exit.
 // 6. Mark the run as contaminated if the transcript names the answers, this repository or another run.
 //
 // The sandbox: no network, a read-only root file system, no capabilities, and only ws/ (at /work),
@@ -72,6 +73,9 @@ import { containerImageId, containerUser } from "../packages/kernel/src/environm
 
 import { HARNESS_DIRS, harnessPayload, imagePayload } from "./harness-payload.mjs";
 
+import { modelCompliance } from "./model-policy.mjs";
+export { modelCompliance };
+
 const repo = new URL("../", import.meta.url).pathname;
 export const DUMMY_KEY = "sk-dummy-the-proxy-adds-the-real-key";
 export const WORK = "/work";
@@ -108,6 +112,7 @@ export const SUBSCRIPTION_PLACEHOLDER = [{ alg: "none", typ: "JWT" }, { "https:/
 export const MODELS = {
 	"deepseek/deepseek-flash": {
 		keyVar: "DEEPSEEK_API_KEY",
+		path: "/chat/completions",
 		upstream: "https://api.deepseek.com",
 		pi: { deepseek: { baseUrl: BASE_URL } },
 		opencode: {
@@ -130,6 +135,7 @@ export const MODELS = {
 	"openai/gpt-6.1-sol": {
 		keyVar: "OPENAI_API_KEY",
 		upstream: "https://api.openai.com/v1",
+		path: "/responses",
 		codex: "gpt-6.1-sol",
 		pi: { openai: { baseUrl: BASE_URL } },
 		opencode: {
@@ -157,6 +163,7 @@ export const MODELS = {
 		keyVar: "OPENAI_API_KEY",
 		subscription: true,
 		upstream: SUBSCRIPTION_UPSTREAM,
+		path: "/codex/responses",
 		codex: "gpt-6.2-sol",
 		pi: {
 			"openai-codex": {
@@ -415,11 +422,11 @@ export function engineEnv() {
  * the engine's host address. proxyDir is the volume. The sandbox itself still has no network. The relay has the
  * default network but no key and no host files. While the run lasts, any process on this host can use the proxy port.
  */
-export async function startProxy(run, key, upstream, { engine, imageId, relay = PROXY_RELAY, headers } = {}) {
+export async function startProxy(run, key, upstream, { engine, imageId, relay = PROXY_RELAY, headers, policy } = {}) {
 	const log = join(run, "models.jsonl");
 	const spawnProxy = (where) =>
 		spawn(process.execPath, [join(repo, "evals", "model-proxy.mjs"), where, log, ...(upstream ? [upstream] : [])], {
-			env: { PATH: process.env.PATH, MODEL_API_KEY: key, ...(headers ? { MODEL_API_HEADERS: JSON.stringify(headers) } : {}) },
+			env: { PATH: process.env.PATH, MODEL_API_KEY: key, ...(policy ? { MODEL_POLICY: JSON.stringify(policy) } : {}), ...(headers ? { MODEL_API_HEADERS: JSON.stringify(headers) } : {}) },
 			stdio: ["ignore", "ignore", "inherit"],
 		});
 	if (!relay) {
@@ -602,10 +609,14 @@ export function reserveRun(runs, taskName, arm, stamp) {
 /** Persist the terminal record even when the task scorer throws. Older records have only score. */
 export async function writeScore(run, summary, score) {
 	let result;
-	try {
-		result = { score: await score(join(run, "ws"), undefined, WORK), score_status: "completed" };
-	} catch (error) {
-		result = { score: null, score_status: "failed", score_error: String(error) };
+	if (summary.model_compliance && summary.model_compliance !== "matched") {
+		result = { score: null, score_status: "not run", score_error: `model compliance: ${summary.model_compliance}` };
+	} else {
+		try {
+			result = { score: await score(join(run, "ws"), undefined, WORK), score_status: "completed" };
+		} catch (error) {
+			result = { score: null, score_status: "failed", score_error: String(error) };
+		}
 	}
 	writeFileSync(join(run, "score.json"), `${JSON.stringify({ ...summary, ...result }, null, 2)}\n`);
 	return result;
@@ -688,7 +699,12 @@ async function main() {
 	const subscription = Boolean(cmd.codex || model.subscription);
 	const access = subscription ? codexAccess(timeoutMin) : { key: process.env[model.keyVar] ?? loadDotEnv()[model.keyVar] };
 	if (!access.key) throw new Error(`${model.keyVar} is not set`);
-	const { proxyDir, stop: stopProxy } = await startProxy(run, access.key, upstream, { engine, imageId, headers: access.headers });
+	const policy = {
+		model: cmd.codex ? model.codex : modelId.split("/")[1],
+		effort: "high",
+		path: cmd.codex ? "/responses" : model.path,
+	};
+	const { proxyDir, stop: stopProxy } = await startProxy(run, access.key, upstream, { engine, imageId, headers: access.headers, policy });
 
 	const name = `simra-arm-${runName}`;
 	const toolEnv = sandboxToolEnv(env);
@@ -728,6 +744,9 @@ async function main() {
 		task: task.name,
 		arm,
 		model: modelId,
+		model_policy: policy,
+		model_compliance: modelCompliance(policy, calls),
+		reasoning_efforts: [...new Set(calls.map((c) => c.reasoning_effort ?? null))],
 		model_access: cmd.codex || model.subscription ? "subscription" : "api",
 		...(cmd.codex ? { codex_version: cmd.version } : {}),
 		request_models: [...new Set(calls.map((c) => c.request_model))],
@@ -749,8 +768,8 @@ async function main() {
 		end_state: endState(ws, task),
 	};
 	const result = await writeScore(run, summary, score);
-	if (result.score_status === "failed") {
-		console.error(`${run}: scoring failed: ${result.score_error}`);
+	if (result.score_status !== "completed") {
+		console.error(`${run}: scoring ${result.score_status}: ${result.score_error}`);
 		process.exitCode = 1;
 		return;
 	}

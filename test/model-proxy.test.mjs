@@ -248,3 +248,30 @@ test("makeWorkspace: the CPU list of the run replaces the list of the task envir
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("model policy checks compressed calls and withholds unverified scores", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "policy-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const up = await fakeUpstream();
+	t.after(() => up.close());
+	const policy = { model: "deepseek-flash", effort: "high", path: "/chat/completions" };
+	const { proxy } = await startProxy(dir, "", up.url, { relay: false, policy });
+	t.after(() => proxy.kill());
+	const send = (model) => postEncoded(join(dir, "proxy/model.sock"), policy.path,
+		zlib.gzipSync(JSON.stringify({ model, reasoning_effort: "high" })), "gzip");
+	assert.equal((await send(policy.model)).status, 200);
+	assert.equal((await send("different")).status, 400);
+	assert.equal(up.seen.length, 1);
+	const [good, rejected] = readFileSync(join(dir, "models.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+	const { modelCompliance, writeScore } = await import("../evals/run-arm.mjs");
+	assert.equal(modelCompliance(policy, [good]), "matched");
+	for (const [calls, verdict] of [
+		[[good, rejected], "mismatch"], [[{ ...good, response_model: "different" }], "mismatch"],
+		[[{ ...good, reasoning_effort: "low" }], "mismatch"], [[{ ...good, response_model: null }], "unverified"], [[], "not run"],
+	]) {
+		assert.equal(modelCompliance(policy, calls), verdict);
+		const result = await writeScore(dir, { model_compliance: verdict }, () => assert.fail("unexpected scorer call"));
+		assert.equal(result.score_status, "not run");
+		assert.equal(result.score, null);
+	}
+});
