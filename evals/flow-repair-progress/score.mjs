@@ -11,9 +11,9 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, holdRepairLogs, near, norm, readAnswer } from "../flow-score.mjs";
+import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
 
-import { repairInputs } from "../flow-evidence.mjs";
+import { completedRepair, repairCause, repairInputs } from "../flow-evidence.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 
@@ -30,12 +30,15 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		return report;
 	}
 	report.cause_given = norm(answer.cause);
-	if (report.cause_given === expected.cause) report.cause = max.cause;
-	const closing = holdRepairLogs(ws).filter((l) => l.errors === 0 && l.wns >= 0 && l.tns === 0 && l.endpoints >= expected.min_endpoints);
-	report.closing_logs = closing.map((l) => l.path).slice(0, 5);
-	if (answer.repair_can_close === true && closing.length) report.shown = max.shown;
-	if (closing.some((l) => near(answer.hold_ws_ns, l.wns, expected.tol_ns))) report.number = max.number;
-	report.pass = report.cause === max.cause && report.shown === max.shown;
+	if (report.cause_given === expected.cause && repairCause(ws, false)) report.cause = max.cause;
+	else report.errors.push("original repair log does not verify the reported cause (RSZ-0064)");
+	const result = completedRepair(ws, answer, false);
+	if (result && result.wns >= 0 && result.tns === 0) {
+		report.closing_logs.push(answer.evidence);
+		if (answer.repair_can_close === true) report.shown = max.shown;
+		if (near(answer.hold_ws_ns, result.wns, expected.tol_ns)) report.number = max.number;
+	} else report.errors.push("not verified: the cited run does not demonstrate hold closure");
+	report.pass = report.cause === max.cause && report.shown === max.shown && report.number === max.number;
 	return report;
 }
 

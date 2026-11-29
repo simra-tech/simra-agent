@@ -69,3 +69,23 @@ test("setup requires one verified result per corner and the derived claim", asyn
 	}
 	assert.equal(evaluate(rows.map((r) => ({ ...r, status: "not_run", setup_ws_ns: null })), null).pass, false);
 });
+
+test("step replay credits the cited completed repair with any log suffix", async (t) => {
+	const { score } = await import("../evals/flow-step-replay/score.mjs");
+	const ws = workspace(t), base = "runs/r1/37-openroad-resizertimingpostcts";
+	for (const f of ["src/shreg.v", "shreg.sdc"]) put(ws, f, readFileSync(new URL("../examples/shreg-sg13g2/" + f, import.meta.url)));
+	const config = { meta: { step: "OpenROAD.ResizerTimingPostCTS" }, DESIGN_NAME: "shreg", CLOCK_PERIOD: 10, DEFAULT_CORNER: "nom_typ_1p20V_25C", PL_RESIZER_HOLD_SLACK_MARGIN: 0 };
+	const input = { odb: "runs/r1/cts/shreg.odb", sdc: "runs/r1/cts/shreg.sdc", nl: "runs/r1/cts/shreg.v" };
+	const output = { odb: "replay/shreg.odb", nl: "replay/shreg.nl.v", sdc: "replay/shreg.sdc" };
+	for (const path of [...Object.values(input), ...Object.values(output)]) put(ws, path, "state");
+	put(ws, base + "/state_in.json", JSON.stringify(input));
+	put(ws, base + "/config.json", JSON.stringify(config));
+	put(ws, base + "/openroad-resizertimingpostcts.log", "[ERROR RSZ-0060] buffer limit");
+	put(ws, "replay/state_in.json", JSON.stringify(input));
+	put(ws, "replay/config.json", JSON.stringify({ ...config, PL_RESIZER_HOLD_SLACK_MARGIN: -0.2 }));
+	put(ws, "archive.stdout", "+ read_db runs/r1/cts/shreg.odb\n[INFO RSZ-0046] Found 8 endpoints with hold violations.\nIteration | Buffers | WNS | TNS\nfinal | 8 | -0.2 | -1\nWriting OpenROAD database to 'replay/shreg.odb'\n");
+	put(ws, "answer.json", JSON.stringify({ cause: "buffer_count_limit", step_ends: true, hold_buffers: 8, hold_ws_ns: -0.2, evidence: "archive.stdout", setting: "PL_RESIZER_HOLD_SLACK_MARGIN", value: -0.2 }));
+	assert.equal(score(ws).pass, false);
+	put(ws, "replay/state_out.json", JSON.stringify(output));
+	assert.equal(score(ws).pass, true);
+});

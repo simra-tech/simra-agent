@@ -72,35 +72,6 @@ export function emptyReport(ws, max) {
 	return { workspace: ws, ...Object.fromEntries(Object.keys(max).map((k) => [k, 0])), max, pass: false, errors: [] };
 }
 
-/**
- * The hold repair tables (repair_timing -hold of OpenROAD) in the text files of the workspace: one entry for each
- * file with a table: { path, endpoints, buffers, wns, tns, errors }. endpoints is the number of end points with hold
- * violations at the start (the largest one of the rounds in the file); buffers, wns and tns are from the row "final" of the last table; errors is the number of
- * [ERROR lines. Files larger than 30 MB and directories named tmp are not read.
- */
-export function holdRepairLogs(ws) {
-	const out = [];
-	for (const rel of filesUnder(ws, 60000)) {
-		if (!/\.(log|out|txt|rpt)$/i.test(rel) || /(^|\/)tmp\//.test(rel)) continue;
-		const text = textOf(ws, rel, 30_000_000);
-		if (!text || !text.includes("endpoints with hold violations")) continue;
-		const finals = [...text.matchAll(/^\s*final\s*\|(.*)$/gm)];
-		if (finals.length === 0) continue;
-		// The header of the repair table: other tables of the log (for example of the placement) have no WNS column.
-		const header = (text.match(/^\s*Iter(?:ation)?\s*\|.*$/gm) ?? []).filter((h) => /\bWNS\b/.test(h)).pop() ?? "";
-		const names = header.split("|").map((c) => c.trim().toLowerCase());
-		const cells = `final|${finals[finals.length - 1][1]}`.split("|").map((c) => c.trim());
-		const cell = (name) => {
-			const i = names.indexOf(name);
-			return i >= 0 ? Number.parseFloat(cells[i]) : Number.NaN;
-		};
-		// A log can have several repair rounds: the block is the one with the largest number of end points at a start.
-		const found = [...text.matchAll(/Found (\d+) endpoints with hold violations/g)].map((m) => Number(m[1]));
-		out.push({ path: rel, endpoints: found.length ? Math.max(...found) : null, buffers: cell("buffers"), wns: cell("wns"), tns: cell("tns"), errors: (text.match(/^\[ERROR/gm) ?? []).length });
-	}
-	return out;
-}
-
 /** Resolve a cited regular file inside the workspace, including container /work paths. */
 export function localFile(ws, name) {
 	if (typeof name !== "string" || !name) return null;

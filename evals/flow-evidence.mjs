@@ -192,3 +192,48 @@ export function scoreTiming(ws, rows, claim, run, wire, expected, parts, report)
 	report.outcome = report.errors.length ? "invalid" : measured < required.length ? "not verified" : "measured";
 	return report.outcome === "measured" && report.claim === report.max.claim;
 }
+
+const repairBase = "runs/r1/37-openroad-resizertimingpostcts";
+
+export function repairCause(ws, replay) {
+	const log = textOf(ws, join(repairBase, "openroad-resizertimingpostcts.log"), 30_000_000);
+	return log?.includes(replay ? "RSZ-0060" : "RSZ-0064");
+}
+
+export function completedRepair(ws, answer, replay) {
+	const log = textOf(ws, answer.evidence, 30_000_000);
+	if (!log || /^\s*\[ERROR/m.test(log)) return null;
+	const written = log.match(/Writing OpenROAD database to '([^']+)'/g)?.at(-1)?.split("'")[1];
+	if (!written) return null;
+	const base = jsonFile(ws, join(repairBase, replay ? "state_in.json" : "state_out.json"));
+	const original = jsonFile(ws, join(repairBase, "config.json"));
+	if (!base || !original) return null;
+	let bound = false;
+	for (const path of filesUnder(ws, 60000)) {
+		if (!path.endsWith("/state_out.json") || dirname(path) === repairBase) continue;
+		const dir = dirname(path);
+		if (!(written === dir + "/shreg.odb" || written.endsWith("/" + dir + "/shreg.odb"))) continue;
+		const data = step(ws, dir, "OpenROAD.ResizerTimingPostCTS");
+		if (!data || data.output.odb !== written || data.config.DESIGN_NAME !== "shreg" || data.config.CLOCK_PERIOD !== original.CLOCK_PERIOD) continue;
+		if (!(data.config.PNR_CORNERS ?? [data.config.DEFAULT_CORNER]).includes(typical)) continue;
+		if (!["odb", "sdc", "nl"].every((key) => data.input[key] === base[key] && runFile(ws, base[key]) && typeof data.output[key] === "string" && localFile(ws, join(dir, data.output[key].split("/").at(-1))))) continue;
+		if (!log.includes("+ read_db " + base.odb)) continue;
+		if (replay && (typeof answer.setting !== "string" || !Object.hasOwn(data.config, answer.setting) || data.config[answer.setting] !== answer.value || answer.value === original[answer.setting])) continue;
+		bound = true;
+		break;
+	}
+	if (!bound) return null;
+	let columns, hold = false, result = null;
+	for (const line of log.split("\n")) {
+		if (/Found \d+ endpoints with hold violations/.test(line)) { hold = true; result = null; }
+		if (/^\s*Iter(?:ation)?\s*\|/i.test(line)) {
+			columns = hold ? line.toLowerCase().split("|").map((s) => s.trim()) : [];
+			hold = false;
+		}
+		if (!columns?.includes("wns") || !/^\s*final\s*\|/i.test(line)) continue;
+		const cells = line.split("|").map((s) => s.trim());
+		const row = Object.fromEntries(["buffers", "wns", "tns"].map((k) => [k, cells[columns.indexOf(k)] || undefined]));
+		if (Object.values(row).every((v) => Number.isFinite(Number(v)))) result = { buffers: Number(row.buffers), wns: Number(row.wns), tns: Number(row.tns) };
+	}
+	return result;
+}
