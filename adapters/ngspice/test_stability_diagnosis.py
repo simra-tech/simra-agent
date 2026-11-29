@@ -2,10 +2,12 @@
 needs ngspice (no PDK: the circuit has ideal elements only)."""
 
 import json
+import math
 import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import ngspice_adapter as na
 import stability_diagnosis as sd
@@ -24,6 +26,32 @@ sp lin 11 4.5g 5.5g
 .endc
 .end
 """
+
+
+TANK = """* tank bench: 1 nH and one capacitor at node a
+V1 p1 0 dc 0 ac 1 portnum 1 z0 50
+V2 p2 0 dc 0 ac 0 portnum 2 z0 50
+R1 p1 a 200
+R2 a p2 200
+L1 a 0 1n
+{cap}
+"""
+# A technology pack that is not in the repository: the adapter cannot know its device or its parameter names.
+DEMO_PACK = {"schema": "simra.technology/0", "name": "demo", "pdks": ["demo1"],
+             "ngspice": {"size_unit_m": 1e-06, "capacitors": {"demo1": {"plate_cap": {
+                 "density_f_per_m2": 0.001, "params": {"wid": {"role": "width", "size": True}, "len": {"role": "length", "size": True}},
+                 "source": "a test fixture"}}}}}
+# Its model library: 1 fF/um2, sizes in micrometres.
+DEMO_LIB = ".lib tt\n.subckt plate_cap a b wid=1 len=1\nc1 a b {1e-15*wid*len}\n.ends plate_cap\n.endl tt\n"
+
+
+def demo_technology_dir(case):
+    base = tempfile.mkdtemp()
+    case.addCleanup(shutil.rmtree, base)
+    os.mkdir(os.path.join(base, "demo"))
+    with open(os.path.join(base, "demo", "technology.json"), "w") as fh:
+        json.dump(DEMO_PACK, fh)
+    return base
 
 
 def s2p(points):
@@ -118,6 +146,69 @@ class Unit(unittest.TestCase):
                     self.assertEqual((m["value"], m["status"]), (None, "failed"))
                 self.assertEqual(os.listdir(os.path.join(root, "work")), [])
 
+    def pairs(self, cap_line, caps, c_expected):
+        """The pairs of the tank with this capacitor line at the resonance of 1 nH and c_expected."""
+        lines = TANK.format(cap=cap_line).splitlines()
+        elements, counted = sd.walk(lines, sd.subckt_table(lines))
+        self.assertIn("a", counted)
+        fmu = 1 / (2 * math.pi * math.sqrt(1e-9 * c_expected))
+        return sd.element_pairs(["a"], elements, {}, caps, fmu)
+
+    def test_capacitor_devices_come_from_the_technology_pack(self):
+        """The MIM devices, their parameter names and their density are facts of the pack for $PDK, on two PDK
+        families. Before, the adapter had the names cap_cmim and cap_rfcmim and 1.5 fF/um2, so the MIM of SKY130 that
+        its pack names gave no pair."""
+        cases = [("sky130A", "Xcap a 0 sky130_fd_pr__cap_mim_m3_1 w=10 l=10", 200e-15),      # 2 fF/um2, sizes in um
+                 ("sky130A", "Xcap a 0 sky130_fd_pr__cap_mim_m3_2 w=5 l=10 m=2", 200e-15),
+                 ("ihp-sg13g2", "Xcap a 0 cap_cmim w=10u l=10u", 150e-15),                   # 1.5 fF/um2, sizes in m
+                 ("ihp-sg13g2", "Xcap a 0 0 cap_rfcmim w=10u l=10u m=2", 300e-15)]
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SIMRA_TECHNOLOGY_DIR", None)  # the packs of the repository
+            for pdk, line, c in cases:
+                with self.subTest(pdk=pdk, line=line):
+                    path, facts = sd.capacitor_facts(None, pdk)
+                    self.assertEqual((facts["status"], facts["pdk"]), ("read", pdk))
+                    self.assertTrue(os.path.isfile(path))
+                    _, pairs, unpaired = self.pairs(line, facts["devices"], c)
+                    self.assertEqual((len(pairs), unpaired), (1, []))
+                    self.assertAlmostEqual(pairs[0]["c_f"] / c, 1, places=9)
+                    self.assertAlmostEqual(pairs[0]["f_res_hz"] * 2 * math.pi * math.sqrt(1e-9 * c), 1, places=9)
+                    self.assertIn("estimate", pairs[0]["c_from"])
+            # A device name of one PDK is not a capacitor in a run on another PDK: the name is not in the adapter.
+            _, sky = sd.capacitor_facts(None, "sky130A")
+            _, pairs, unpaired = self.pairs("Xcap a 0 cap_cmim w=10u l=10u", sky["devices"], 150e-15)
+            self.assertEqual((pairs, unpaired), ([], ["xcap cap_cmim l=10u w=10u"]))
+            # The pack is also found by its name or by a PDK name as the input technology.
+            self.assertEqual(sd.capacitor_facts("sky130A", None)[1]["status"], "read")
+            self.assertEqual(sd.capacitor_facts("ihp-sg13", "ihp-sg13g2")[1]["status"], "read")
+            # No facts: no PDK, a PDK without a pack, a PDK without capacitor facts in its pack.
+            for technology, pdk, reason in ((None, None, "PDK is not set"), (None, "nopdk", "no technology pack"),
+                                            (None, "ihp-sg13cmos5l", "no ngspice.capacitors for PDK"), ("ihp-sg13", None, "no ngspice.capacitors for PDK")):
+                _, facts = sd.capacitor_facts(technology, pdk)
+                self.assertEqual((facts["status"], facts["devices"]), ("not run", {}), (technology, pdk))
+                self.assertIn(reason, facts["reason"])
+        # Control: an ideal capacitor is paired without a pack, from its value; a device without facts is listed.
+        _, pairs, unpaired = self.pairs("Ctank a 0 200f", {}, 200e-15)
+        self.assertEqual((len(pairs), pairs[0]["c_from"], unpaired), (1, "value", []))
+        _, pairs, unpaired = self.pairs("Xcap a 0 sky130_fd_pr__cap_mim_m3_1 w=10 l=10", {}, 200e-15)
+        self.assertEqual((pairs, unpaired), ([], ["xcap sky130_fd_pr__cap_mim_m3_1 l=10 w=10"]))
+
+    def test_a_pack_outside_the_repository_gives_its_capacitor(self):
+        with mock.patch.dict(os.environ, {"SIMRA_TECHNOLOGY_DIR": demo_technology_dir(self)}):
+            path, facts = sd.capacitor_facts(None, "demo1")
+            self.assertEqual(facts["devices"], {"plate_cap": {"density_f_per_m2": 0.001, "width": "wid", "length": "len", "unit_m": [1e-06, 1e-06]}})
+            _, pairs, _ = self.pairs("Xc a 0 plate_cap wid=20 len=10 m=3", facts["devices"], 600e-15)
+            self.assertAlmostEqual(pairs[0]["c_f"] / 600e-15, 1, places=9)
+            # An input technology that no pack has refuses the run before the simulator starts.
+            root = os.path.dirname(self.file("bench.spice", TANK.format(cap="Ctank a 0 200f")))
+            os.mkdir(os.path.join(root, "work"))
+            with open(os.path.join(root, "t.s2p"), "w") as fh:
+                fh.write(s2p([(1e10, 0.2, 0.5, 0.01, 0.2)]))
+            resp = sd.stability_diagnosis({"contract": na.CONTRACT, "root": root, "work_dir": os.path.join(root, "work"), "experiment": "t",
+                                           "inputs": {"deck": "bench.spice", "touchstone": "t.s2p", "technology": "nopack"}})
+            self.assertEqual(resp["status"], "failed")
+            self.assertIn("no technology pack 'nopack'", resp["diagnostics"][0]["message"])
+
     def test_walk_counts_device_blocks_not_line_models(self):
         lines = ["* bench", ".subckt amp a b", "xq a b 0 0 npn13g2 nx=2", "xl a b line len=1u", ".ends",
                  ".subckt line p q", "l1 p m 1p", "c1 m 0 1f", "r1 m q 1", ".ends",
@@ -161,6 +252,50 @@ class WithNgspice(unittest.TestCase):
         self.assertAlmostEqual(out["element_pairs"][0]["f_res_hz"] / 5.033e9, 1, delta=0.01)
         self.assertIn("in", out["resonant_nodes"] + out["negative_resistance_nodes"])
         self.assertIn("mu min", resp["diagnostics"][-1]["message"])
+        self.assertEqual(out["element_pairs"][0]["c_from"], "value")
+
+    def run_tank(self, cap_line, env):
+        """The diagnosis of the tank bench with a PDK capacitor of the demo library, at the resonance of 600 fF."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        os.mkdir(os.path.join(root, "work"))
+        for name, text in (("bench.spice", TANK.format(cap=cap_line) + ".end\n"), ("demo.lib", DEMO_LIB)):
+            with open(os.path.join(root, name), "w") as fh:
+                fh.write(text)
+        f0 = 1 / (2 * math.pi * math.sqrt(1e-9 * 600e-15))
+        with open(os.path.join(root, "t.s2p"), "w") as fh:
+            fh.write(s2p([(0.98 * f0, 0.8, 0.2, 0.2, 0.8), (f0, 0.8, 0.19, 0.19, 0.8), (1.02 * f0, 0.8, 0.2, 0.2, 0.8)]))
+        request = {"contract": na.CONTRACT, "root": root, "work_dir": os.path.join(root, "work"), "experiment": "t",
+                   "operation": "stability_diagnosis", "response_path": os.path.join(root, "response.json"),
+                   "inputs": {"deck": "bench.spice", "libs": [{"path": "demo.lib", "section": "tt"}], "touchstone": "t.s2p", "window": 0.3}}
+        with mock.patch.dict(os.environ, env):
+            if "PDK" not in env:
+                os.environ.pop("PDK", None)
+            resp = sd.stability_diagnosis(request)
+        with open(os.path.join(root, "work", "stability.json")) as fh:
+            return resp, json.load(fh), f0
+
+    def test_pdk_capacitor_of_the_pack_is_paired(self):
+        """End to end with a pack and a model library that are not in the repository: 20 x 10 um, m=3 at 1 fF/um2 is
+        600 fF. The pair comes from the facts of the pack; without a pack the device is listed and a warning says so."""
+        packs = demo_technology_dir(self)
+        resp, out, f0 = self.run_tank("Xc a 0 plate_cap wid=20 len=10 m=3", {"SIMRA_TECHNOLOGY_DIR": packs, "PDK": "demo1"})
+        self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+        self.assertEqual(resp["measurements"]["element_pairs"]["value"], 1)
+        pair = out["element_pairs"][0]
+        self.assertEqual((pair["node"], pair["l"], pair["c"]), ("a", "l1 1n", "xc plate_cap len=10 m=3 wid=20"))
+        self.assertAlmostEqual(pair["c_f"] / 600e-15, 1, places=9)
+        self.assertAlmostEqual(pair["f_res_hz"] / f0, 1, places=9)
+        self.assertIn("estimate", pair["c_from"])
+        self.assertEqual((out["capacitors"]["status"], out["capacitors"]["technology"], out["capacitors"]["devices"]), ("read", "demo", ["plate_cap"]))
+        self.assertAlmostEqual({r["node"]: r for r in out["nodes"]}["a"]["resonance_hz"] / f0, 1, delta=0.02)  # the simulator agrees
+        self.assertEqual(resp["tool"]["technology"], "demo")
+        # Without a pack for the PDK the same run pairs nothing, and says why.
+        resp, out, _ = self.run_tank("Xc a 0 plate_cap wid=20 len=10 m=3", {"SIMRA_TECHNOLOGY_DIR": packs})
+        self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+        self.assertEqual((resp["measurements"]["element_pairs"]["value"], out["capacitors"]["status"]), (0, "not run"))
+        warning = [d["message"] for d in resp["diagnostics"] if d["severity"] == "warning"]
+        self.assertTrue(warning and "xc plate_cap" in warning[0] and "PDK is not set" in warning[0], warning)
 
 
 if __name__ == "__main__":

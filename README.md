@@ -1233,6 +1233,12 @@ their elements, and the pairs of an ideal L and a capacitor that resonate within
 pilot (μ −0.93 at 57 GHz) it gives Re Zin −34.4 Ω and a resonance at 61 GHz on the base node of the first HBT, whose
 elements include a 150 µm base-bias line: the cause that the agent found by hand.
 
+A capacitor of a pair is an ideal C or a capacitor device of the PDK. The device names, their size parameters and
+their capacitance per area come from the technology pack of `$PDK` (`ngspice.capacitors`, or the input `technology`);
+the adapter has none of them. The capacitance of a device is an estimate (density × width × length × m), and the pair
+says so in `c_from`. Without these facts for the PDK, only the ideal C is paired: `capacitors.status` of
+`work/stability.json` is then `not run` with the reason, and a warning names the PDK devices on the suspect nodes.
+
 The Touchstone file is a version 1 2-port S-parameter file (name `.s2p`, as `wrs2p` of ngspice writes it). The option
 line has the defaults of the Touchstone specification: GHz, S, MA and R 50 for a word that is not there. The operation
 refuses another file: Y, Z, G or H parameters, another port count (for example `.s3p`), Touchstone version 2, a

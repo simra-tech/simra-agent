@@ -5,7 +5,8 @@ Inputs: deck (the S-parameter bench of the stage: two ngspice RF ports, "V... po
 wrs2p of ngspice writes it), libs, params, temp_c (as simulate),
 band_hz (optional [f_lo, f_hi]: the band of the mu check; default the band of the Touchstone file), window (optional,
 default 0.15: the analysis band around the worst frequency, +-15 %), points (optional, default 31), max_nodes
-(optional, default 200).
+(optional, default 200), technology (optional: the name of a technology pack, or a PDK name in its "pdks"; the default
+is the pack whose "pdks" has $PDK. It gives the capacitor devices of step 4).
 
 Method:
 1. mu of the Touchstone 2-port in the band: the worst frequency f_mu, mu there, the bands with mu < 1, and the input
@@ -19,9 +20,14 @@ Method:
    A node with Re Z < 0 near f_mu has a negative resistance (a loop with gain closes through it). A node whose Im Y
    crosses zero near f_mu resonates there.
 4. Element pairs: on each suspect node (negative Re Z, or a resonance within the window), each ideal L and each
-   capacitor (ideal C, cap_cmim, cap_rfcmim with 1.5 fF/um^2 for the MIM) whose resonance 1 / (2 pi sqrt(L C)) is
-   within +-30 % of f_mu. Lines, fitted models and the device capacitances are listed as elements of the node, not
-   paired: their reactance is not a single L or C.
+   capacitor whose resonance 1 / (2 pi sqrt(L C)) is within +-30 % of f_mu. A capacitor is an ideal C, or a capacitor
+   device of the technology pack (ngspice.capacitors.<$PDK>: the device name, its width and length parameters and its
+   capacitance per area; the size unit is ngspice.size_unit_m). The capacitance of a device is an estimate: density x
+   width x length x m, without the perimeter part; the pair says so (c_from). The adapter has no device name and no
+   density of a PDK. Without a pack for $PDK, or without ngspice.capacitors for it, only the ideal C is paired: the
+   result says so (capacitors.status "not run", with the reason), and a warning names the PDK devices on the suspect
+   nodes. Lines, fitted models and the device capacitances are listed as elements of the node, not paired: their
+   reactance is not a single L or C.
 
 The result is a diagnosis, not a verdict: the nodes and pairs are where to look. A node with Re Z < 0 can be the
 input of the active device itself; the element pairs come from the ideal L and the capacitors only.
@@ -46,7 +52,6 @@ import ngspice_adapter as na
 from monte_carlo import inline_deck
 
 SCHEMA = "simra.stability_diagnosis/0"
-MIM_F_PER_M2 = 1.5e-3  # 1.5 fF/um^2, the MIM of IHP SG13G2 (cap_cmim), for the pairs only
 MEASUREMENTS = (("mu_min", None), ("f_mu_min_hz", "Hz"), ("bands_mu_below_1", None), ("negative_resistance_nodes", None),
                 ("resonant_nodes", None), ("element_pairs", None))
 TS_UNITS = {"HZ": 1.0, "KHZ": 1e3, "MHZ": 1e6, "GHZ": 1e9}
@@ -290,15 +295,81 @@ def number(text, params):
     return params.get(m.group(1).lower()) if m else None
 
 
-def capacitance(e, params):
+def capacitor_facts(technology, pdk):
+    """(pack path or None, facts): the capacitor devices of the technology pack for this PDK. facts has "status" ("read",
+    or "not run" with "reason"), "technology", "pdk" and "devices": {device name in lower case: {"density_f_per_m2",
+    "width", "length" (the instance parameter names, lower case), "unit_m" (the length of a size without suffix)}}.
+    The pack is the one that the input technology names, or else the pack whose "pdks" has $PDK."""
+    facts = {"status": "not run", "technology": None, "pdk": pdk, "devices": {}}
+    if not technology and not pdk:
+        return None, dict(facts, reason="$PDK is not set and the input technology is not given")
+    path, pack, error = na.find_technology(technology, pdk, section="capacitors")
+    if error:
+        return None, dict(facts, reason=error)
+    facts["technology"] = pack.get("name")
+    section = pack["ngspice"]["capacitors"] or {}
+    key = pdk if pdk in section else technology if technology in section else None
+    if key is None:
+        return path, dict(facts, reason="technology pack {} has no ngspice.capacitors for PDK '{}' (it has: {})".format(
+            pack.get("name"), pdk, ", ".join(sorted(section)) or "none"))
+    facts["pdk"] = key
+    unit = pack["ngspice"].get("size_unit_m", 1)
+    for name, entry in section[key].items():
+        role = {v.get("role"): (k.lower(), unit if v.get("size") else 1) for k, v in (entry.get("params") or {}).items()}
+        if entry.get("density_f_per_m2") and "width" in role and "length" in role:
+            facts["devices"][name.lower()] = {"density_f_per_m2": entry["density_f_per_m2"], "width": role["width"][0],
+                                              "length": role["length"][0], "unit_m": [role["width"][1], role["length"][1]]}
+    facts["status"] = "read"
+    return path, facts
+
+
+def capacitance(e, params, caps):
+    """The capacitance of an element in F, or None: the value of an ideal C, or density x width x length x m of a
+    capacitor device of the technology pack (caps: "devices" of capacitor_facts). m is the multiplier of an X line."""
     if e["kind"] == "c":
         return number(e["value"], params)
-    if e["device"] in ("cap_cmim", "cap_rfcmim"):
-        w, l = number(e["params"].get("w", ""), params), number(e["params"].get("l", ""), params)
+    fact = caps.get(e["device"]) if e["device"] else None
+    if fact:
+        w, l = number(e["params"].get(fact["width"], ""), params), number(e["params"].get(fact["length"], ""), params)
         if w and l:
             m = number(e["params"].get("m", "1"), params) or 1
-            return MIM_F_PER_M2 * w * l * m
+            return fact["density_f_per_m2"] * w * fact["unit_m"][0] * l * fact["unit_m"][1] * m
     return None
+
+
+def describe(e):
+    if e["kind"] == "x":
+        what = e["device"] or e["subckt"]
+        ps = " ".join("{}={}".format(k, v) for k, v in sorted(e["params"].items()))
+        return "{} {}{}".format(e["name"], what, " " + ps if ps else "")
+    return "{} {}".format(e["name"], e["value"])
+
+
+def element_pairs(suspects, elements, params, caps, fmu):
+    """(suspect rows, pairs, unpaired PDK devices): on each suspect node its elements, and each pair of an ideal L and
+    a capacitor (capacitance()) whose resonance is within +-30 % of fmu. The third list has the X lines to a PDK
+    device on these nodes that are not capacitors of the pack: they are listed, not paired."""
+    on_node = {}
+    for e in elements:
+        if not e["design"]:
+            continue  # the inside of a line or fitted model: its instance line is listed instead
+        for n in e["nodes"]:
+            on_node.setdefault(n, []).append(e)
+    suspect_rows, pairs, unpaired = [], [], []
+    for n in suspects:
+        els = on_node.get(n, [])
+        suspect_rows.append({"node": n, "elements": [describe(e) for e in els]})
+        unpaired += [describe(e) for e in els if e["device"] and e["device"] not in caps and describe(e) not in unpaired]
+        ls = [(e, number(e["value"], params)) for e in els if e["kind"] == "l"]
+        cs = [(e, capacitance(e, params, caps)) for e in els if e["kind"] == "c" or e["device"] in caps]
+        for le, lv in ls:
+            for ce, cv in cs:
+                if lv and cv and lv > 0 and cv > 0:
+                    fr = 1 / (2 * math.pi * math.sqrt(lv * cv))
+                    if abs(fr / fmu - 1) <= 0.3:
+                        pairs.append({"node": n, "l": describe(le), "c": describe(ce), "l_h": lv, "c_f": cv, "f_res_hz": fr,
+                                      "c_from": "value" if ce["kind"] == "c" else "density x area of {} (estimate)".format(ce["device"])})
+    return suspect_rows, pairs, unpaired
 
 
 def deck_params(lines):
@@ -357,6 +428,13 @@ def stability_diagnosis(request):
         return refusal(tool, "refused: mu is not computed from {}: {}".format(ts, e))
     if not f:
         return refusal(tool, "no 2-port data in {}".format(ts))
+    technology = inputs.get("technology")
+    if technology is not None and not isinstance(technology, str):
+        return refusal(tool, "input 'technology' must be the name of a technology pack or of a PDK")
+    pack_path, caps = capacitor_facts(technology, os.environ.get("PDK"))
+    if technology and caps["status"] != "read":
+        return refusal(tool, caps["reason"])
+    tool["technology"] = caps["technology"]
     band = inputs.get("band_hz") or [f[0], f[-1]]
     window = float(inputs.get("window", 0.15))
     points = int(inputs.get("points", 31))
@@ -425,34 +503,12 @@ def stability_diagnosis(request):
     resonant = [r for r in node_rows if r.get("resonance_hz") and not r.get("negative_resistance")]
     suspects = [r["node"] for r in negative] + [r["node"] for r in sorted(resonant, key=lambda r: -r["abs_z_peak_ohm"])][:10]
 
-    on_node = {}
-    for e in elements:
-        if not e["design"]:
-            continue  # the inside of a line or fitted model: its instance line is listed instead
-        for n in e["nodes"]:
-            on_node.setdefault(n, []).append(e)
-    def describe(e):
-        if e["kind"] == "x":
-            what = e["device"] or e["subckt"]
-            ps = " ".join("{}={}".format(k, v) for k, v in sorted(e["params"].items()))
-            return "{} {}{}".format(e["name"], what, " " + ps if ps else "")
-        return "{} {}".format(e["name"], e["value"])
-    suspect_rows, pairs = [], []
-    for n in suspects:
-        els = on_node.get(n, [])
-        suspect_rows.append({"node": n, "elements": [describe(e) for e in els]})
-        ls = [(e, number(e["value"], params)) for e in els if e["kind"] == "l"]
-        cs = [(e, capacitance(e, params)) for e in els if e["kind"] == "c" or e["device"] in ("cap_cmim", "cap_rfcmim")]
-        for le, lv in ls:
-            for ce, cv in cs:
-                if lv and cv and lv > 0 and cv > 0:
-                    fr = 1 / (2 * math.pi * math.sqrt(lv * cv))
-                    if abs(fr / fmu - 1) <= 0.3:
-                        pairs.append({"node": n, "l": describe(le), "c": describe(ce), "l_h": lv, "c_f": cv, "f_res_hz": fr})
+    suspect_rows, pairs, unpaired = element_pairs(suspects, elements, params, caps["devices"], fmu)
 
     result = {"schema": SCHEMA, "touchstone": ts, "band_hz": band, "mu": summary, "window_hz": [lo, hi], "ports": nports,
               "nodes": node_rows, "negative_resistance_nodes": [r["node"] for r in negative],
-              "resonant_nodes": [r["node"] for r in resonant], "suspects": suspect_rows, "element_pairs": pairs}
+              "resonant_nodes": [r["node"] for r in resonant], "suspects": suspect_rows, "element_pairs": pairs,
+              "capacitors": dict(caps, devices=sorted(caps["devices"]))}
     path = os.path.join(work, "stability.json")
     with open(path, "w") as fh:
         json.dump(result, fh, indent=1)
@@ -463,6 +519,10 @@ def stability_diagnosis(request):
         diagnostics.append({"severity": "error", "source": "work/stability.log", "message": "the impedance run gave no node impedance (exit code {})".format(code)})
     if nports != 2:
         diagnostics.append({"severity": "warning", "source": "adapter", "message": "the deck has {} RF ports (portnum); the method expects 2".format(nports)})
+    if caps["status"] != "read" and unpaired:
+        diagnostics.append({"severity": "warning", "source": "adapter", "message": (
+            "the L-C pairs have the ideal capacitors only: the capacitor devices of the PDK are not known ({}). The devices "
+            "on the suspect nodes are listed, not paired: {}").format(caps["reason"], "; ".join(unpaired[:6]))})
     head_msg = "mu min {:.4g} at {:.4g} GHz".format(summary["mu"], fmu / 1e9)
     if summary["mu"] >= 1:
         head_msg += " (mu >= 1 in the band: nothing to diagnose; the nodes are at the worst frequency)"
@@ -480,7 +540,8 @@ def stability_diagnosis(request):
     if negative:
         head_msg += "; negative Re Z at {}".format(", ".join("{} ({:.3g} ohm at {:.4g} GHz)".format(r["node"], r["re_z_min_ohm"], r["f_re_z_min_hz"] / 1e9) for r in negative[:5]))
     if pairs:
-        head_msg += "; L-C pairs near f_mu: {}".format("; ".join("{} with {} ({:.4g} GHz)".format(p["l"], p["c"], p["f_res_hz"] / 1e9) for p in pairs[:5]))
+        head_msg += "; L-C pairs near f_mu: {}".format("; ".join("{} with {} ({:.4g} GHz{})".format(
+            p["l"], p["c"], p["f_res_hz"] / 1e9, "" if p["c_from"] == "value" else ", C from the area") for p in pairs[:5]))
     diagnostics.append({"severity": "info", "source": "work/stability.json", "message": head_msg})
     return {"contract": na.CONTRACT, "status": status, "tool": tool, "input_files": None,
             "outputs": [{"path": na.display_path(path, root), "sha256": na.sha256(path), "bytes": os.path.getsize(path), "role": "stability_diagnosis"},
