@@ -7,7 +7,8 @@ import { KERNEL_COMMANDS } from "../src/index.ts";
 
 test("KERNEL_COMMANDS is the set of commands of cli.ts", () => {
 	const source = readFileSync(new URL("../src/cli.ts", import.meta.url), "utf8");
-	const branches = [...source.matchAll(/^\tif \(command === "([a-z-]+)"/gm)].map((m) => m[1]);
+	// "ledger" has its own options, so cli.ts tests the first argument before it reads the options.
+	const branches = [...source.matchAll(/^\tif \((?:command|argv\[0\]) === "([a-z-]+)"/gm)].map((m) => m[1]);
 	assert.ok(branches.length >= 16, `only ${branches.length} command branches found in cli.ts`);
 	assert.deepEqual([...KERNEL_COMMANDS].sort(), [...new Set(branches)].sort());
 	// Each command has a line in the usage text.
