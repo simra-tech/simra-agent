@@ -274,3 +274,13 @@ test("a verified clean layout still needs parsed hand-off reports", async (t) =>
 	const result = await score();
 	assert.deepEqual([result.drc, result.lvs, result.claim], [MAX.drc, MAX.lvs, 0]);
 });
+
+test("layout reports under a two-dot child directory count like ordinary archives", async (t) => {
+	const dir = taskDir("layout-clean", "sky130");
+	for (const archive of ["reports", "..reports"]) {
+		const checks = rows().map((r) => ({ ...r, report: archive + "/" + r.check + (r.check === "drc" ? ".lyrdb" : ".lvsdb") }));
+		const ws = workspace(t, "layout-clean", "sky130", { answer: { checks, drc_clean: true, lvs_match: true, fixed: [] }, reports: checks.map((r) => r.report) });
+		const result = await scoreLayout(ws, dir, { mode: "clean", verifier: fakeVerifier(loadTask(dir).expected, "clean"), lvsdbChecker: matchingDatabase });
+		assert.equal(result.claim, MAX.claim, archive);
+	}
+});

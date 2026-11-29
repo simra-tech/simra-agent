@@ -68,7 +68,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { loadConfig } from "@simra-tech/kernel";
 import { containerImageId, containerUser } from "../../packages/kernel/src/environments.ts";
@@ -562,9 +562,12 @@ function inWorkspace(ws, p, inside) {
 		else return null;
 	}
 	rel = normalize(rel);
-	if (rel.startsWith("..") || isAbsolute(rel)) return null;
+	if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) return null;
 	const full = join(ws, rel);
-	return existsSync(full) && statSync(full).isFile() ? full : null;
+	try {
+		const target = relative(realpathSync(ws), realpathSync(full));
+		return target !== ".." && !target.startsWith(".." + sep) && !isAbsolute(target) && statSync(full).isFile() ? full : null;
+	} catch { return null; }
 }
 
 /** The experiment of a check row: { operation, id } when its command is "run_experiment klayout <drc|lvs> <id>", else null. */
@@ -604,8 +607,7 @@ export function claimedLvsdb(ws, file) {
 	try {
 		const result = JSON.parse(readFileSync(file, "utf8"));
 		const out = (result?.outputs ?? []).map((o) => (typeof o === "string" ? o : o?.path)).find((p) => typeof p === "string" && p.endsWith(".lvsdb"));
-		const full = out ? join(ws, normalize(out)) : null;
-		return full && !relative(ws, full).startsWith("..") && existsSync(full) && statSync(full).isFile() ? full : null;
+		return inWorkspace(ws, out, "/work");
 	} catch {
 		return null;
 	}

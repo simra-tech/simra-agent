@@ -164,3 +164,5 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
 4. Run `node evals/run-arm.mjs evals/layout-drc-fix/<pdk> <arm> [--model <id>] --timeout-min 30`.
 
 Hand-off credit requires a parsed report from the final GDS. Archive each wrapper database with its adjacent .run file, which records the GDS digest, report digest and deck exit code. Experiment records can supply the hashes instead. A byte-identical independently verified report also counts. Report the original marker count for each repaired rule. Earlier pilot scores used the previous scorer.
+
+Report paths may use local archive names such as ..reports. Their resolved destinations must be regular files inside the workspace.
