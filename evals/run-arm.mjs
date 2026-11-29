@@ -75,6 +75,7 @@ import { containerImageId, containerUser } from "../packages/kernel/src/environm
 
 import { HARNESS_DIRS, harnessPayload, imagePayload } from "./harness-payload.mjs";
 
+import { tokenTotals } from "./model-usage.mjs";
 import { modelCompliance } from "./model-policy.mjs";
 export { modelCompliance };
 
@@ -753,10 +754,7 @@ async function main() {
 	const log = join(run, "models.jsonl");
 	const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 	// Chat Completions API: prompt_tokens / completion_tokens. Responses API: input_tokens / output_tokens.
-	const tokens = calls.reduce(
-		(a, c) => ({ prompt: a.prompt + (c.usage?.prompt_tokens ?? c.usage?.input_tokens ?? 0), completion: a.completion + (c.usage?.completion_tokens ?? c.usage?.output_tokens ?? 0) }),
-		{ prompt: 0, completion: 0 },
-	);
+	const tokens = tokenTotals(calls);
 	// The sandbox prevents access to host files. These checks remain as a second line.
 	const transcript = readFileSync(join(run, "transcript.jsonl"), "utf8");
 	const contamination = [

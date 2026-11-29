@@ -14,6 +14,8 @@
 
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { requestCompliance } from "./model-policy.mjs";
+import { scanResponse } from "./model-usage.mjs";
 import * as zlib from "node:zlib";
 
 /** The text of a request body, decoded for the log. null when the encoding is unknown or the bytes do not decode. */
@@ -28,8 +30,6 @@ function requestText(body, encoding) {
 	}
 }
 
-import { requestCompliance } from "./model-policy.mjs";
-
 const policy = process.env.MODEL_POLICY ? JSON.parse(process.env.MODEL_POLICY) : null;
 const [port, logPath, upstream = "https://api.deepseek.com"] = process.argv.slice(2);
 const key = process.env.MODEL_API_KEY;
@@ -37,23 +37,6 @@ const extraHeaders = JSON.parse(process.env.MODEL_API_HEADERS || "{}");
 if (!port || !logPath) {
 	console.error("usage: node evals/model-proxy.mjs <port | socket path> <log.jsonl> [upstream]");
 	process.exit(2);
-}
-
-/** Model name and usage from a JSON body or from the "data:" lines of a server-sent event stream. */
-function scanResponse(text) {
-	let response_model = null;
-	let usage = null;
-	const bodies = text.trimStart().startsWith("{") ? [text] : text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => l.slice(6));
-	for (const body of bodies) {
-		try {
-			const j = JSON.parse(body);
-			// Responses API stream: the model and the usage are in the "response.completed" event.
-			const r = j.type === "response.completed" ? j.response : j;
-			response_model ??= r.model ?? null;
-			if (r.usage) usage = r.usage;
-		} catch {}
-	}
-	return { response_model, usage };
 }
 
 const server = createServer(async (req, res) => {

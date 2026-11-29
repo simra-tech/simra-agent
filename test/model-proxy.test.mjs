@@ -275,3 +275,18 @@ test("model policy checks compressed calls and withholds unverified scores", asy
 		assert.equal(result.score, null);
 	}
 });
+
+test("token totals include terminal and compact events and preserve unknown usage", async () => {
+	const { scanResponse, tokenTotals } = await import("../evals/model-usage.mjs");
+	const response = { model: "fixture", usage: { input_tokens: 8, output_tokens: 2 } };
+	const chat = { model: "fixture", usage: { prompt_tokens: 4, completion_tokens: 0 } };
+	const calls = [
+		scanResponse(`data: ${JSON.stringify({ type: "response.incomplete", response })}\n\n`),
+		scanResponse(`data:${JSON.stringify(chat)}\r\n\r\n`),
+		scanResponse(`data: ${JSON.stringify(chat)}\n\n`),
+	];
+	assert.deepEqual(calls.map((c) => c.response_model), ["fixture", "fixture", "fixture"]);
+	assert.deepEqual(tokenTotals(calls), { prompt: 16, completion: 2 });
+	assert.deepEqual(tokenTotals([...calls, { usage: { output_tokens: 1 } }]), { prompt: null, completion: 3 });
+	assert.deepEqual(tokenTotals([]), { prompt: 0, completion: 0 });
+});
