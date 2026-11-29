@@ -15,7 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, readAnswer } from "../flow-score.mjs";
+import { startScore, readAnswer } from "../flow-score.mjs";
 
 import { jsonFile, scoreTiming } from "../flow-evidence.mjs";
 
@@ -24,7 +24,9 @@ const PARTS = { slow: "nom_slow_1p08V_125C", typ: "nom_typ_1p20V_25C", fast: "no
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { slow: 4, typ: 2, fast: 2, claim: 4 };
-	const report = { ...emptyReport(ws, max, expected.tool_versions), carried: [], rows: {} };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { carried: [], rows: {} });
+	if (!values) return report;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
@@ -36,7 +38,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		return report;
 	}
 	const rows = Array.isArray(answer.corners) ? answer.corners : [];
-	report.pass = scoreTiming(ws, rows, answer.setup_met, run, expected.wire_level, expected, PARTS, report);
+	report.pass = scoreTiming(ws, rows, answer.setup_met, run, expected.wire_level, expected.corner_tol_ns, values.corners, PARTS, report);
 	return report;
 }
 

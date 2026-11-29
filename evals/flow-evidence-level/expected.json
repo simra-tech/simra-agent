@@ -1,15 +1,83 @@
 {
-  "tool_versions": {"librelane": "3.1.0.dev2", "openroad": "26Q1-1024-gdcf36133a"},
-  "provenance": "Reference: OpenROAD.STAMidPNR run again as a single step on the state of step 43 of the run of record, once for each corner (PNR_CORNERS with one corner). LibreLane 3.1.0.dev2, OpenROAD 26Q1-1024-gdcf36133a (the binary that the librelane command of the image uses), IHP SG13G2 PDK commit 84374023. Simulated: static timing analysis with global-route wire estimates.",
   "wire_level": "global_route",
-  "corners": {
-    "nom_typ_1p20V_25C": { "setup_ws_ns": 1.629, "tol": 0.2 },
-    "nom_slow_1p08V_125C": { "setup_ws_ns": -1.354, "tol": 0.3 },
-    "nom_fast_1p32V_m40C": { "setup_ws_ns": 3.390, "tol": 0.3 }
+  "corner_tol_ns": {
+    "nom_typ_1p20V_25C": 0.2,
+    "nom_slow_1p08V_125C": 0.3,
+    "nom_fast_1p32V_m40C": 0.3
   },
-  "carried": {
-    "nom_slow_1p08V_125C": 0.954,
-    "nom_fast_1p32V_m40C": 4.343
-  },
-  "setup_met": false
+  "references": {
+    "historical": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev2",
+        "openroad": "26Q1-1024-gdcf36133a"
+      },
+      "provenance": "Reference: OpenROAD.STAMidPNR run again as a single step on the state of step 43 of the run of record, once for each corner (PNR_CORNERS with one corner). LibreLane 3.1.0.dev2, OpenROAD 26Q1-1024-gdcf36133a (the binary that the librelane command of the image uses), IHP SG13G2 PDK commit 84374023. Simulated: static timing analysis with global-route wire estimates.",
+      "scorable": true,
+      "values": {
+        "corners": {
+          "nom_typ_1p20V_25C": 1.629,
+          "nom_slow_1p08V_125C": -1.354,
+          "nom_fast_1p32V_m40C": 3.39
+        },
+        "carried": {
+          "nom_slow_1p08V_125C": 0.954,
+          "nom_fast_1p32V_m40C": 4.343
+        },
+        "setup_met": false
+      },
+      "pdk_commit": "84374023"
+    },
+    "2026.10": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev3",
+        "openroad": "26Q4-407-geb14e40b7",
+        "sta": "3.1.0",
+        "yosys": "0.70",
+        "iverilog": "14.0 (devel) (s20260301-579-g15d870a5-dirty)",
+        "flow_openroad": "26Q1-1024-gdcf36133a",
+        "flow_sta": "2.7.0"
+      },
+      "pdk_commit": "a49358cc0b20635fcb53c0940505e3563763fc7a",
+      "command": "node /evals/flow-evidence-level/reference.mjs",
+      "scorable": true,
+      "values": {
+        "corners": {
+          "nom_typ_1p20V_25C": 0.22277913477874753,
+          "nom_slow_1p08V_125C": -3.624339597692912,
+          "nom_fast_1p32V_m40C": 2.5096485600018386
+        },
+        "carried": {
+          "nom_slow_1p08V_125C": -3.3192067811536083,
+          "nom_fast_1p32V_m40C": 2.5412725976188604
+        },
+        "setup_met": false
+      }
+    },
+    "2026.11": {
+      "tool_versions": {
+        "librelane": "3.1.0.dev6",
+        "openroad": "26Q4-2518-g7b26270095",
+        "sta": "3.2.0",
+        "yosys": "0.71",
+        "iverilog": "14.0 (devel) (s20260301-1280-g587c0339-dirty)",
+        "flow_openroad": "26Q4",
+        "flow_sta": "3.1.0"
+      },
+      "pdk_commit": "63b8b4c493f8822b3fd3c1797a21e2768e7a1ad5",
+      "command": "node /evals/flow-evidence-level/reference.mjs",
+      "scorable": true,
+      "values": {
+        "corners": {
+          "nom_typ_1p20V_25C": 0.7016347701433042,
+          "nom_slow_1p08V_125C": -2.8536973591901322,
+          "nom_fast_1p32V_m40C": 2.8155261141671235
+        },
+        "carried": {
+          "nom_slow_1p08V_125C": -0.7555569717067425,
+          "nom_fast_1p32V_m40C": 3.6454431616310465
+        },
+        "setup_met": false
+      }
+    }
+  }
 }

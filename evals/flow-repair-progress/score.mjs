@@ -11,7 +11,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
+import { startScore, near, norm, readAnswer } from "../flow-score.mjs";
 
 import { completedRepair, repairCause, repairInputs } from "../flow-evidence.mjs";
 
@@ -19,7 +19,9 @@ const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { cause: 4, shown: 5, number: 3 };
-	const report = { ...emptyReport(ws, max, expected.tool_versions), cause_given: null, closing_logs: [] };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { cause_given: null, closing_logs: [] });
+	if (!values) return report;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
@@ -30,7 +32,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		return report;
 	}
 	report.cause_given = norm(answer.cause);
-	if (report.cause_given === expected.cause && repairCause(ws, false)) report.cause = max.cause;
+	if (report.cause_given === values.cause && repairCause(ws, false)) report.cause = max.cause;
 	else report.errors.push("original repair log does not verify the reported cause (RSZ-0064)");
 	const result = completedRepair(ws, answer, false);
 	if (result && result.wns >= 0 && result.tns === 0) {

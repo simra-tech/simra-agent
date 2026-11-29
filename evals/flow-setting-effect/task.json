@@ -9,5 +9,5 @@
     "simra.config.json": "../../examples/acc-sg13g2/simra.config.json",
     "simra.local.json": "../../examples/acc-sg13g2/simra.local.json"
   },
-  "prepare": { "script": "prepare.sh", "files": { "acc_v1.v": "../../examples/acc-sg13g2/src/acc.v", "acc_v2.v": "files/acc_v2.v" } }
+  "prepare": { "script": "prepare.sh", "files": { "toolset.mjs": "../flow-evidence-level/toolset.mjs", "acc_v1.v": "../../examples/acc-sg13g2/src/acc.v", "acc_v2.v": "files/acc_v2.v" } }
 }

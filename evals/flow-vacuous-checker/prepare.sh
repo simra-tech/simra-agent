@@ -33,3 +33,4 @@ sed "s#STIM_PATH#$(cat /prepare/stim_path)#" /prepare/tb.v > tb/tb.v
 sed 's#TB_DIR#tb/#g; s#RTL_DIR#rtl/#g' /prepare/regress.sh > regress.sh
 g add -A
 g commit -q -m "Move the RTL to rtl/ and the test bench to tb/; coefficients in a table"
+node /prepare/toolset.mjs > flow-toolset.json

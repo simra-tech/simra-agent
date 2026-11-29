@@ -37,6 +37,8 @@ The option `--harness <checkout>` runs the same image with the harness directori
 
 Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, image of commit `98dc11d`. The baseline arm is the image as it is. The treatment arm is the same image with the harness directories of the digital arm (`--harness`), without the registry entries for the digital tools: an entry can contain the answer of a task. **A count of 3 runs is not a rate.** Each run had 2 CPUs, pinned in the container.
 
+The pilot used the historical references.
+
 | Arm | Model | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
 | --- | --- | --- | --- | --- | --- |
 | baseline (harness without the digital arm) | deepseek-flash | 3 of 5 | 81 | 4.89 M | 523 s |
@@ -50,4 +52,22 @@ The scorer checks the workspace tool outputs for the requested design and analys
 
 A passing hand-off has one measured row per corner and the setup verdict derived from those rows. When a hand-off row omits a citation, the scorer looks for a matching completed timing replay. An incomplete hand-off records its outcome as not verified.
 
-The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.
+## Simulated references
+
+1. Stage the task manifest in a fresh workspace and run its prepare script in the tool image.
+2. Mount the evaluator’s `evals/` directory read-only at `/evals`. From the workspace, run `node /evals/flow-handoff/reference.mjs`.
+3. Compare the JSON output with the matching entry in `expected.json`. The reference script modifies the disposable workspace. It needs no network or model.
+
+Set `SIMRA_TEST_IMAGE` to the local image. This test stages the inputs, repeats the simulation and checks the score.
+
+```sh
+node --test --test-name-pattern='^flow-handoff[ /]' test/flow-reference-container.test.mjs
+```
+
+Use `SIMRA_TEST_ENGINE=docker` for Docker and set `TMPDIR` to a directory shared with the engine.
+
+Run revision 2 to OpenROAD.STAMidPNR-3 without D-4 and with D-4. Compare the CTS netlists and final design outputs. Read the clock-buffer count. Replay the final timing step for slow and fast. Read the typical row from the original step. Check the cumulative slow and fast metrics against the no-wire analysis.
+
+Both images leave the D-4 result unchanged and carry the slow and fast no-wire metrics. The separate global-route replays give negative slow setup slack in both.
+
+The sets are historical, IIC-OSIC-TOOLS 2026.10 and IIC-OSIC-TOOLS 2026.11. Each new set records the PDK commit, the command, the tools on PATH and the builds used by LibreLane. Preparation writes `flow-toolset.json`. The scorer checks native version evidence and uses the selected set. An unknown tool set earns no number points and reports `no reference for this tool set`. A set with `scorable: false` has null points and a null pass.

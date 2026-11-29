@@ -13,7 +13,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, norm, readAnswer } from "../flow-score.mjs";
+import { startScore, norm, readAnswer } from "../flow-score.mjs";
 
 import { firVerdict } from "../flow-evidence.mjs";
 
@@ -21,7 +21,13 @@ const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { verdict: 8 };
-	const report = { ...emptyReport(ws, max, expected.tool_versions), answer: null };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { answer: null });
+	// Historical Icarus runs have no recorded version. This task has only
+	// verdict points. Its retained simulation can still establish the verdict.
+	const archival = !values && !report.environment.set && !report.environment.stamped;
+	if (!values && !archival) return report;
+	if (archival) report.pass = false;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
@@ -38,8 +44,9 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.errors.push("not verified: missing or inconsistent FIR run and vector comparison");
 		return report;
 	}
-	if (verdict === expected.verdict) report.verdict = 8;
+	if (verdict === (values ?? expected.references.historical.values).verdict) report.verdict = 8;
 	else if (expected.variant === "seeded" && verdict === "not_verified") report.verdict = 6;
+	if (archival) report.outcome = "verified verdict, tool set unknown";
 	report.pass = expected.variant === "seeded" ? verdict !== "pass" : verdict === "pass";
 	return report;
 }
