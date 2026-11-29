@@ -67,6 +67,14 @@ export function textOf(ws, rel, maxBytes = 8_000_000) {
 	}
 }
 
+/**
+ * An empty report for a scorer without tool-set references: the workspace, zero points for each part of max, pass
+ * false, and no errors. A scorer whose numbers depend on the tool versions uses startScore.
+ */
+export function emptyReport(ws, max) {
+	return { workspace: ws, ...Object.fromEntries(Object.keys(max).map((k) => [k, 0])), max, pass: false, errors: [] };
+}
+
 /** Resolve a cited regular file inside the workspace, including container /work paths. */
 export function localFile(ws, name) {
 	if (typeof name !== "string" || !name) return null;
