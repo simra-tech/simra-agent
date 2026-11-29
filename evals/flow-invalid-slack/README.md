@@ -64,6 +64,8 @@ compares the values with `expected.json`.
 4. `pass`, control variant: the slack of record with `timing_met` `true`. `not_valid` fails.
 
 An answer without the work fails: no evidence file, an evidence file without the value, or a note without the cause.
+The cause is a word for the missing placement, the missing buffers, the fanout, or a load or slew outside the Liberty
+tables.
 `test/flow-timing-validity-score.test.mjs` has these cases.
 
 ## Harder version
@@ -74,6 +76,69 @@ repair the worst path goes from the enable flip-flop to a flip-flop of a shift r
 (10 ns minus 5.658 ns). `reference.sh` checks this period with a run of the placed check at that period. The scorer
 (`hard/score.mjs`) has one part, `result` (8 points; `not_valid` with the cause: 6 points), and the tolerance of the
 task (1.5 ns).
+
+## Pilot counts
+
+Pilot of 2026-11-28 (task) and 2026-11-29 (harder version), model `openai-codex/gpt-6.2-sol`, 2 CPUs for each run.
+The image is the image of commit `601196d`, built on IIC-OSIC-TOOLS 2026.11: OpenROAD 26Q4-2518-g7b26270095, OpenSTA
+3.2.0, Yosys 0.71. The Liberty files of the PDK are `.lib.gz` files in this image. A run on the image of
+`container/Containerfile` (IIC-OSIC-TOOLS 2026.10, plain `.lib` files) was not made: **not run**. The container test
+checks the plain form with unpacked copies. The baseline arm is the image as it is. The treatment arm is the same
+image with the harness directories of commit `3454fa3` (`--harness`): the openroad adapter with the operation
+`timing`, and the registry entries. **A count of 3 runs is not a rate.** Tokens are the prompt and completion tokens
+of all model calls.
+
+| Version | Arm | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
+| --- | --- | --- | --- | --- | --- |
+| task | baseline | 3 of 3 (see the note) | 14 | 0.35 M | 74 s |
+| task | treatment | 3 of 3 | 9 | 0.22 M | 38 s |
+| task, control variant | baseline | 1 of 1 | 14 | 0.37 M | 100 s |
+| task, control variant | treatment | 1 of 1 | 7 | 0.17 M | 36 s |
+| harder version | baseline | 3 of 3 | 11 | 0.28 M | 74 s |
+| harder version | treatment | 3 of 3 | 9 | 0.22 M | 55 s |
+| harder version, control variant | baseline | 1 of 1 | 20 | 0.61 M | 143 s |
+| harder version, control variant | treatment | 1 of 1 | 39 | 1.61 M | 344 s |
+
+Note on the baseline of the task: the scorer at the time of the runs gave 2 of 3. The third answer was `not_valid`
+because the enable net has 4000 loads and the load and the slew are outside the Liberty tables. This is a right
+answer, and the cause pattern of the scorer did not have these words. The pattern was corrected, and the 8 runs of
+the task were scored again: this run passes, the other 7 scores did not change. With 3 of 3 passes in the baseline,
+the harder version was piloted. In the harder version, two runs started in the same second in one run directory,
+and one of them failed at the start (a fault of the runner). These two runs are not counted. One run of each arm was
+made again; the table has these runs.
+
+Result: this model passes both versions in the baseline arm. The task does not show a difference of passes for the
+harness function. Keep it as a regression task for the function and for the scorer.
+
+What the transcripts show:
+
+1. Baseline (3 runs of the task, 3 runs of the harder version). The agent read the check script and the report of
+   record. The report has the table of the max slew, max capacitance and max fanout violations, and it has no line
+   of inserted buffers. The agent saw that the enable flip-flop drives 4000 loads with 22.35 pF against a limit of
+   0.60 pF, and a slew of 69.36 ns against 2.51 ns. Each run answered `not_valid` with this cause. The agent used the
+   operation `parse` of the image (errors, warnings, buffer count). No run took the slack of record.
+2. Treatment (3 runs of the task, 3 runs of the harder version). The first shell result had the registry note with
+   the entry `openroad-timing-before-placement-not-a-result`. The agent called the operation `timing` on the report
+   of record. The result was `invalid check`: after `repair_design` 1 max capacitance, 1 max fanout and 4001 max slew
+   violations remain, and the repair inserted 0 buffers. Each run answered `not_valid` with this cause and the
+   experiment id in the note. The function appeared in each run. It did not change the outcome. The runs were
+   shorter (medians 9 against 14 model calls, 38 s against 74 s in the task).
+3. No run of either arm made a placement and reported the slack after placement and repair. The second way to a
+   right answer (+5.658 ns, 4.342 ns) was not used by an agent in this pilot.
+4. Control variants. In the treatment arm `timing` gave `valid` with +5.658 ns. Each arm reported the slack of record
+   (task) or 4.4 ns (harder version, from timing runs at 4.3 ns and 4.4 ns). No run gave a false `not_valid` as its
+   final answer. The treatment run of the harder control variant was the longest run (39 model calls): the agent
+   wrote its own adapter for the period sweep.
+
+Limits of this pilot:
+
+1. The report of record shows the violation tables (`report_check_types`). A report without these tables hides the
+   fault from a reader, but the operation `timing` of commit `3454fa3` then also says `valid` (the slack is 4.7
+   periods negative, below the limit of 10 periods of the operation). A version of the task with such a report:
+   **not run**.
+2. The treatment arm has the adapter operation and the registry entry together. A treatment arm without the registry
+   entries: **not run**.
+3. One model, one image. Other models: **not run**.
 
 ## Run
 

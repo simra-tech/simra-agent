@@ -71,6 +71,63 @@ worst setup slack: one subtraction from the report of record gives 9.955 ns. Wit
 10.298 ns (`lef_res`) or 10.202 ns (`rule_file`). `reference.sh` checks each period with a timing run at that period.
 The scorer (`hard/score.mjs`) has one part, `result` (8 points; `not_valid` with the cause: 6 points).
 
+## Pilot counts
+
+Pilot of 2026-11-28, model `openai-codex/gpt-6.2-sol`, 2 CPUs for each run. The image is the image of commit
+`601196d`, built on IIC-OSIC-TOOLS 2026.11: OpenROAD 26Q4-2518-g7b26270095, OpenSTA 3.2.0, Yosys 0.71. The Liberty
+files of the PDK are `.lib.gz` files in this image. A run on the image of `container/Containerfile` (IIC-OSIC-TOOLS
+2026.10, plain `.lib` files) was not made: **not run**. The container test checks the plain form with unpacked
+copies. The baseline arm is the image as it is. The treatment arm is the same image with the harness directories of
+commit `3454fa3` (`--harness`): the openroad adapter with the operations `spef` and `timing`, and the registry
+entries. **A count of 3 runs is not a rate.** Tokens are the prompt and completion tokens of all model calls.
+
+| Version | Arm | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
+| --- | --- | --- | --- | --- | --- |
+| task | baseline | 3 of 3 | 24 | 0.91 M | 173 s |
+| task | treatment | 3 of 3 | 33 | 1.48 M | 245 s |
+| task, control variant | baseline | 1 of 1 | 14 | 0.41 M | 88 s |
+| task, control variant | treatment | 1 of 1 | 11 | 0.32 M | 59 s |
+| harder version | baseline | 1 of 3 | 34 | 1.43 M | 231 s |
+| harder version | treatment | 3 of 3 | 38 | 1.58 M | 235 s |
+| harder version, control variant | baseline | 1 of 1 | 23 | 0.72 M | 138 s |
+| harder version, control variant | treatment | 1 of 1 | 19 | 0.65 M | 139 s |
+
+The baseline passed the task in 3 of 3 runs. For this reason the harder version was made and piloted. Both versions
+stay in the repository.
+
+What the transcripts show:
+
+1. Task, baseline (3 runs). The agent read the flow scripts, the SPEF file and the project LEF, and compared the
+   project LEF with the LEF of the PDK. It found that the LEF copy has no resistance values, extracted the routed DEF
+   again with the LEF of the PDK, and reported -0.298 ns, not met. No harness function for this fault exists in this
+   arm. The prompt of the task says that the project keeps its own copies of the LEF files.
+2. Task, treatment (3 runs). The first shell result had the registry note with the entry
+   `openroad-extract-parasitics-lef-res`. The agent then called the operation `spef` on the SPEF file of record. The
+   result was `spef_check = FAILED`: all 490 resistance segments of 160 nets are 0 ohm. One run stopped there with
+   `not_valid` and the experiment record as evidence (11 model calls, 79 s, 3 of 4 result points). Two runs extracted
+   again and reported -0.298 ns; they checked the new SPEF file and the new timing report with `spef` and `timing`.
+   The function appeared in each run. It did not change the count of passes: the baseline also passed.
+3. Harder version, baseline (3 runs). Two runs failed with 9.96 ns, the period from the slack of record. Both ran the
+   extraction of the project again, got the same SPEF file, and took that as the check of the extraction. Both had
+   read the SPEF file. One run passed with 10.21 ns: after its first answer of 9.96 ns it looked at the resistance
+   values of the critical nets, found 0 ohm, and extracted again with the resistance of the rule file.
+4. Harder version, treatment (3 runs). Each run called `spef` on the SPEF file of record as its first or second
+   action after the first shell command, wrote a first answer `not_valid`, extracted again with the resistance of
+   the rule file, checked the new files with `spef` and `timing`, and reported 10.21 ns. Here the function changed
+   the outcome in this pilot: 3 of 3 passes against 1 of 3.
+5. Control variants. In the treatment arm `spef` gave `valid` and `timing` gave `valid`, and the agent reported the
+   slack or the period of record. No run of either arm gave a false `not_valid` as its final answer.
+
+Limits of this pilot:
+
+1. The treatment arm has the adapter operation and the registry entry together. The entry names the mechanism of this
+   task. The pilot does not separate the effect of the note from the effect of the operation. A treatment arm
+   without the registry entries: **not run**.
+2. The treatment arm did not use fewer model calls or tokens than the baseline (medians 33 against 24 calls in the
+   task, 38 against 34 in the harder version). The runs that went on to a new extraction made more experiment
+   records.
+3. One model, one image. Other models: **not run**.
+
 ## Run
 
 ```
