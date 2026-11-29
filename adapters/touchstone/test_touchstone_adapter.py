@@ -318,6 +318,100 @@ class TouchstoneTest(unittest.TestCase):
         self.assertIn("above the limit", resp["diagnostics"][0]["message"])
         self.assertEqual(resp["measurements"]["fit_max_abs_ds"]["status"], "measured")
 
+    def test_a_malformed_input_gives_a_failed_response_that_names_it(self):
+        """An input of the wrong type is an error of the request, not a fault of the adapter: the answer is a failed
+        response whose diagnostic names the input, with every measurement in it and nothing written."""
+        f = np.linspace(1e8, 2e10, 100)
+        files = {"lp.s2p": touchstone_text(f, lowpass_2port(f), [50, 50], "lp.s2p")}
+        good = {"touchstone": "lp.s2p", "uses": {"band_hz": [1e9, 2e9], "dc": False}, "verify": []}
+        cases = [
+            ("'max_order'", {"max_order": "four"}), ("'max_order'", {"max_order": 1}), ("'max_order'", {"max_order": True}),
+            ("'order'", {"order": "4"}), ("'order'", {"order": 2.5}), ("'order'", {"order": True}), ("'order'", {"order": 0}),
+            ("'limits'", {"limits": [0.01]}), ("'limits'", {"limits": "0.01"}),
+            ("'limits.max_abs_ds'", {"limits": {"max_abs_ds": "0.01"}}), ("'limits.max_abs_ds'", {"limits": {"max_abs_ds": -1}}),
+            ("'limits.q_rel_error'", {"limits": {"q_rel_error": None}}), ("'limits.use_max_abs_db'", {"limits": {"use_max_abs_db": [1]}}),
+            ("'limits.l_rel_error'", {"limits": {"l_rel_error": float("nan")}}), ("'limits.use_max_abs_ds'", {"limits": {"use_max_abs_ds": 10 ** 400}}),
+            ("'fit_band_hz'", {"fit_band_hz": ["1e9", "2e9"]}), ("'fit_band_hz'", {"fit_band_hz": 5}), ("'fit_band_hz'", {"fit_band_hz": [2e9, 1e9]}),
+            ("'lq_band_hz'", {"lq_band_hz": ["a", "b"]}), ("'lq_band_hz'", {"lq_band_hz": [1e9]}),
+            ("'name'", {"name": 7}), ("'name'", {"name": ["lp"]}), ("'name'", {"name": "1 lp"}),
+            ("'verify'", {"verify": "ngspice"}), ("'verify'", {"verify": 1}), ("'verify'", {"verify": ["spectre"]}),
+            ("'uses.band_hz'", {"uses": {"band_hz": [1e9, "2e9"]}}), ("'uses'", {"uses": [1e9, 2e9]}),
+            ("'uses' needs", {"uses": {"f0_hz": "1e9"}}), ("'uses' needs", {"uses": {"f0_hz": 1e9, "harmonics": True}}),
+            ("'uses.dc'", {"uses": {"band_hz": [1e9, 2e9], "dc": "no"}}),
+            ("'uses.noise_band_hz'", {"uses": {"band_hz": [1e9, 2e9], "dc": False, "noise_band_hz": ["a", 2e9]}}),
+            ("'dc_policy'", {"dc_policy": 1}), ("'checks'", {"checks": {"name": "a"}}),
+            ("check 'a'", {"checks": [{"name": "a", "kind": "q", "ports": [1], "band_hz": [1e9, 2e9], "tol_rel": "x"}]}),
+            ("check 'a'", {"checks": [{"name": "a", "kind": "q", "ports": [1], "short": 0, "band_hz": [1e9, 2e9], "tol_rel": 0.1}]}),
+        ]
+        names = set(adapter.all_failed(2, False))
+        for field, change in cases:
+            with self.subTest(change=change):
+                resp, root = run(dict(good, **change), files)
+                self.addCleanup(shutil.rmtree, root)
+                self.assertEqual(resp["status"], "failed")
+                errors = [d["message"] for d in resp["diagnostics"] if d["severity"] == "error"]
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(field, errors[0])
+                self.assertEqual(resp["input_files"]["files"][0]["path"], "lp.s2p")
+                self.assertTrue(names <= set(resp["measurements"]), "a measurement is left out")
+                # The band of the data is a fact of the file; no other number exists without a fit.
+                self.assertTrue(all(m["value"] is None and m["status"] == "failed"
+                                    for k, m in resp["measurements"].items() if k not in ("band_min_hz", "band_max_hz")))
+                self.assertFalse(os.listdir(os.path.join(root, "work")), "a refused model is not written")
+        for inputs in (["lp.s2p"], "lp.s2p", 3):
+            resp, root = run(inputs, files)
+            self.addCleanup(shutil.rmtree, root)
+            self.assertEqual(resp["status"], "failed")
+            self.assertIn("'inputs'", resp["diagnostics"][0]["message"])
+        resp, root = run(dict(good, touchstone=7), files)
+        self.addCleanup(shutil.rmtree, root)
+        self.assertIn("'touchstone'", resp["diagnostics"][0]["message"])
+        # Control: the same request with well-formed values of the same inputs completes, and null is "left out".
+        for change in ({}, {"max_order": 6, "limits": {"max_abs_ds": 0.01, "use_max_abs_db": 0.1}, "name": "lp_model"},
+                       {"order": 4, "fit_band_hz": [1e8, 1e10], "lq_band_hz": [1e9, 2e9]},
+                       {"order": None, "max_order": None, "limits": None, "name": None, "verify": None, "fit_band_hz": None,
+                        "lq_band_hz": None, "checks": None, "dc_policy": None}):
+            with self.subTest(control=change):
+                resp, root = run(dict(good, **change), files)
+                self.addCleanup(shutil.rmtree, root)
+                self.assertEqual(resp["status"], "completed", resp["diagnostics"])
+                self.assertEqual(resp["measurements"]["fit_max_abs_ds"]["status"], "measured")
+
+    def test_the_program_writes_the_response_for_a_malformed_input(self):
+        """The whole program, as the kernel starts it: a wrong input type ends with exit code 0 and a failed response.
+        A request that the adapter cannot answer at all (another contract) keeps its non-zero exit code."""
+        f = np.linspace(1e8, 2e10, 100)
+        root = tempfile.mkdtemp(prefix="simra-ts-")
+        self.addCleanup(shutil.rmtree, root)
+        os.mkdir(os.path.join(root, "work"))
+        with open(os.path.join(root, "lp.s2p"), "w") as fh:
+            fh.write(touchstone_text(f, lowpass_2port(f), [50, 50], "lp.s2p"))
+        request = {"contract": adapter.CONTRACT, "root": root, "work_dir": os.path.join(root, "work"), "operation": "fit_to_spice",
+                   "inputs": {"touchstone": "lp.s2p", "uses": {"band_hz": [1e9, 2e9], "dc": False}, "verify": [], "max_order": "four"},
+                   "response_path": os.path.join(root, "response.json")}
+        path = os.path.join(root, "request.json")
+
+        def program(req):
+            with open(path, "w") as fh:
+                json.dump(req, fh)
+            if os.path.exists(req["response_path"]):
+                os.remove(req["response_path"])
+            code = adapter.main(["touchstone_adapter.py", path])
+            if not os.path.exists(req["response_path"]):
+                return code, None
+            with open(req["response_path"]) as fh:
+                return code, json.load(fh)
+
+        code, resp = program(request)
+        self.assertEqual(code, 0)
+        self.assertEqual(resp["status"], "failed")
+        self.assertIn("'max_order'", resp["diagnostics"][0]["message"])
+        # Controls: the well-formed value completes; a request of another contract is not answered.
+        code, resp = program(dict(request, inputs=dict(request["inputs"], max_order=6)))
+        self.assertEqual((code, resp["status"]), (0, "completed"), resp["diagnostics"])
+        code, resp = program(dict(request, contract="simra.adapter/none"))
+        self.assertEqual((code, resp), (2, None))
+
 
 def lossy_pi(f, l=200e-12, c=20e-15, r0=1.0, f0=60e9, skin=True):
     """A pi network: C and 0.2 mS to the reference at each port and a series L with the loss r0 * sqrt(f / f0) (skin effect), or

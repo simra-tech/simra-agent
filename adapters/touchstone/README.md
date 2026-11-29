@@ -55,6 +55,7 @@ The adapter needs Python 3.6 or later and numpy. ngspice and Xyce are necessary 
 | --- | --- |
 | the file is not valid: a frequency that does not increase, a point that does not start on a new line, numbers after the last full point, a line after the network data that is not noise data | failed: the file cannot be read, with the line and the reason |
 | noise data in the file | warning: the count, not used |
+| an input of the wrong type or value (for example `max_order: "four"`, `limits` as a list, `verify: "ngspice"`) | failed: the diagnostic names the input. The adapter writes the response and ends with exit code 0. An input given as `null` counts as left out; a limit given as `null` is refused |
 | no `uses` | refused: the adapter cannot check the band |
 | data band does not cover `uses` | refused, with the band of the data and the missing frequencies |
 | `uses.dc` true, no 0 Hz point, no `dc_policy` | refused |
@@ -70,7 +71,8 @@ The adapter needs Python 3.6 or later and numpy. ngspice and Xyce are necessary 
 
 - `test_touchstone_adapter.py` (numpy only; one test also needs ngspice, two need reference data): parse and
   write, network and noise data, fit of a closed-form low-pass 2-port and a 3-port star, passivity enforcement, the
-  order search, the refusals, the band-of-use checks, and the subcircuit solved with a small nodal solver.
+  order search, the refusals, the malformed inputs, the band-of-use checks, and the subcircuit solved with a small
+  nodal solver.
 - `test/touchstone-fit.test.mjs`: the adapter through the kernel runner, 2-port and 3-port, re-simulated in ngspice
   and Xyce. The local case needs ngspice, Xyce and numpy on the host; the container case needs `SIMRA_TEST_IMAGE`.
 - `evals/rf-passive-gain`: a demo task that uses the subcircuit in a Xyce deck. With the environment image

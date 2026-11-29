@@ -7,6 +7,7 @@ Operation "fit_to_spice": a Touchstone file (S-parameters of a passive N-port, f
 a passive SPICE subcircuit out, with a typed error report. See README.md and rational.py for the method.
 
 The adapter refuses (status "failed", an error diagnostic with the reason, every measurement failed) when:
+  - an input has the wrong type or value (the diagnostic names the input; the response is written, exit code 0);
   - the caller does not say which frequencies the simulation will use (input "uses");
   - the data band does not cover these frequencies (for example the harmonics of a harmonic-balance run);
   - the simulation solves a DC point and the data has no DC point, unless the caller accepts the DC value of the
@@ -78,6 +79,43 @@ def failure(tool, message, measurements=None, input_files=None, outputs=None, re
     return response
 
 
+def is_number(x):
+    """A finite JSON number; true and false are not numbers."""
+    try:
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    except OverflowError:   # an integer too large for a float
+        return False
+
+
+def is_band(x):
+    return isinstance(x, list) and len(x) == 2 and all(is_number(v) for v in x)
+
+
+LIMITS = ("max_abs_ds", "use_max_abs_ds", "use_max_abs_db", "l_rel_error", "q_rel_error")
+SIMULATORS = ("ngspice", "xyce")
+
+
+def input_error(inputs):
+    """The first input with a wrong type or value, as a message that names the field, or None. The inputs that have
+    their own check with a longer message (touchstone, uses, dc_policy, lq_band_hz, fit_band_hz, checks) are not here."""
+    limits = inputs.get("limits")
+    if limits is not None and not isinstance(limits, dict):
+        return "input 'limits' must be an object, for example {\"max_abs_ds\": 0.01}"
+    for key in LIMITS:
+        if key in (limits or {}) and not (is_number(limits[key]) and limits[key] > 0):
+            return "input 'limits.%s' must be a positive number" % key
+    for key, least in (("order", 1), ("max_order", 2)):
+        value = inputs.get(key)
+        if value is not None and not (isinstance(value, int) and not isinstance(value, bool) and value >= least):
+            return "input '%s' must be an integer of %d or more (the number of poles)" % (key, least)
+    if inputs.get("name") is not None and not isinstance(inputs["name"], str):
+        return "input 'name' must be a SPICE name (letters, digits, _)"
+    verify = inputs.get("verify")
+    if verify is not None and not (isinstance(verify, list) and all(v in SIMULATORS for v in verify)):
+        return "input 'verify' must be a list of \"ngspice\" and \"xyce\" (an empty list: no re-simulation)"
+    return None
+
+
 def entry_name(i, j, n):
     return "s%d%d" % (i + 1, j + 1) if n <= 9 else "s%d_%d" % (i + 1, j + 1)
 
@@ -111,11 +149,11 @@ def used_frequencies(uses):
         return None, None, "input 'uses.dc' must be true or false"
     if "band_hz" in uses:
         band = uses["band_hz"]
-        if not (isinstance(band, list) and len(band) == 2 and all(isinstance(x, (int, float)) for x in band) and 0 < band[0] <= band[1]):
+        if not (is_band(band) and 0 < band[0] <= band[1]):
             return None, None, "input 'uses.band_hz' must be [f_lo, f_hi] with 0 < f_lo <= f_hi"
         return [("band low end", float(band[0])), ("band high end", float(band[1]))], dc, None
     f0, h = uses.get("f0_hz"), uses.get("harmonics", 1)
-    if not isinstance(f0, (int, float)) or f0 <= 0 or not isinstance(h, int) or h < 1:
+    if not is_number(f0) or f0 <= 0 or not isinstance(h, int) or isinstance(h, bool) or h < 1:
         return None, None, "input 'uses' needs band_hz, or f0_hz (> 0) with harmonics (an integer >= 1)"
     return [("harmonic %d" % k, float(k * f0)) for k in range(1, h + 1)], dc, None
 
@@ -273,7 +311,7 @@ def parse_checks(checks, n):
         if not isinstance(name, str) or not re.match(r"^[A-Za-z_]\w*$", name) or name in names:
             return None, "input 'checks': each check needs its own 'name' (letters, digits, _)"
         names.add(name)
-        ports, short, band, tol = c.get("ports"), c.get("short") or [], c.get("band_hz"), c.get("tol_rel")
+        ports, short, band, tol = c.get("ports"), [] if c.get("short") is None else c["short"], c.get("band_hz"), c.get("tol_rel")
         ok_port = lambda p: isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= n
         if c.get("kind") not in CHECK_KINDS:
             return None, "check '%s': kind must be \"q\" (|Im Z| / Re Z) or \"re_z\" (Re Z)" % name
@@ -281,9 +319,9 @@ def parse_checks(checks, n):
             return None, "check '%s': ports must be [i] or [i, j], port numbers from 1 to %d" % (name, n)
         if not (isinstance(short, list) and all(ok_port(p) for p in short) and not set(short) & set(ports)):
             return None, "check '%s': short must list ports other than the ports of the check" % name
-        if not (isinstance(band, list) and len(band) == 2 and all(isinstance(x, (int, float)) for x in band) and 0 < band[0] <= band[1]):
+        if not (is_band(band) and 0 < band[0] <= band[1]):
             return None, "check '%s': band_hz must be [f_lo, f_hi] with 0 < f_lo <= f_hi" % name
-        if not (isinstance(tol, (int, float)) and not isinstance(tol, bool) and tol > 0):
+        if not (is_number(tol) and tol > 0):
             return None, "check '%s': tol_rel must be a positive number (for example 0.05)" % name
         out.append({"name": name, "kind": c["kind"], "ports": ports, "short": short, "band": [float(band[0]), float(band[1])], "tol": float(tol)})
     return out, None
@@ -326,6 +364,8 @@ def fit_to_spice(request):
     root, work_dir = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
     tool = {"name": "simra-touchstone", "version": "0.1.0"}
+    if not isinstance(inputs, dict):
+        return failure(tool, "'inputs' of the request must be an object")
     try:
         import numpy as np
         import rational
@@ -346,14 +386,17 @@ def fit_to_spice(request):
     n, z0 = data["nports"], data["z0"]
     f, s = data["f"], data["s"]
     lq_band = inputs.get("lq_band_hz")
-    lq = isinstance(lq_band, list) and len(lq_band) == 2 and n <= 2
+    lq = is_band(lq_band) and lq_band[0] <= lq_band[1] and n <= 2
     if lq_band is not None and not lq:
         return failure(tool, "input 'lq_band_hz' must be [f_lo, f_hi] and needs a 1-port or a 2-port", all_failed(n, False), files)
     measurements = all_failed(n, lq)
+    error = input_error(inputs)
+    if error:
+        return failure(tool, error, measurements, files)
     band = inputs.get("fit_band_hz")
     if band is not None:
-        if not (isinstance(band, list) and len(band) == 2 and band[0] < band[1]):
-            return failure(tool, "input 'fit_band_hz' must be [f_lo, f_hi]", measurements, files)
+        if not (is_band(band) and band[0] < band[1]):
+            return failure(tool, "input 'fit_band_hz' must be [f_lo, f_hi] with f_lo < f_hi", measurements, files)
         keep = (f >= band[0] * (1 - REL_TOL)) & (f <= band[1] * (1 + REL_TOL))
         f, s = f[keep], s[keep]
         if len(f) < 4:
@@ -376,8 +419,7 @@ def fit_to_spice(request):
     noise_band = (inputs.get("uses") or {}).get("noise_band_hz")
     noise_f0 = None
     if noise_band is not None:
-        if not (isinstance(noise_band, list) and len(noise_band) == 2 and all(isinstance(x, (int, float)) for x in noise_band)
-                and 0 < noise_band[0] <= noise_band[1]):
+        if not (is_band(noise_band) and 0 < noise_band[0] <= noise_band[1]):
             return failure(tool, "input 'uses.noise_band_hz' must be [f_lo, f_hi] with 0 < f_lo <= f_hi", measurements, files)
         noise_f0 = math.sqrt(noise_band[0] * noise_band[1])
         if (noise_band[1] - noise_band[0]) / noise_f0 > NOISE_REL_BAND:
@@ -398,9 +440,7 @@ def fit_to_spice(request):
     if not re.match(r"^[A-Za-z_]\w*$", name):
         return failure(tool, "input 'name' must be a SPICE name (letters, digits, _)", measurements, files)
     order_in = inputs.get("order")
-    max_order = int(inputs.get("max_order", 40))
-    if order_in is not None and (not isinstance(order_in, int) or order_in < 1):
-        return failure(tool, "input 'order' must be a positive integer (the number of poles)", measurements, files)
+    max_order = 40 if inputs.get("max_order") is None else inputs["max_order"]
     candidates = [order_in] if order_in else list(range(2, max_order + 1, 2))
 
     use_ds_limit = float(limits.get("use_max_abs_ds", max_ds))
@@ -578,7 +618,7 @@ def fit_to_spice(request):
         model_ts = os.path.join(work_dir, "%s.model.s%dp" % (name, n))
         rational.write_touchstone(model_ts, f, s_fit, z0, ["S of the rational model %s at the data frequencies (simulated)" % name])
         # Re-simulation of the subcircuit in each simulator, against the model and the data.
-        verify = inputs.get("verify", ["ngspice", "xyce"])
+        verify = list(SIMULATORS) if inputs.get("verify") is None else inputs["verify"]
         grid_ac = ac_grid(f) if np.any(f > 0) else None
         report_json["verify"] = {}
         for sim in ("ngspice", "xyce"):
