@@ -1,0 +1,20 @@
+{
+  "separator": "^\\s*-{5,}\\s*$",
+  "formats": [
+    {
+      "name": "end",
+      "header": "^\\s*Endpoint\\s+Delay\\s+Delay\\s+Slack\\s*$",
+      "row": "^\\s*(?<endpoint>\\S+) \\([^)]*\\)\\s+[-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?\\s+[-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?\\s+(?<slack>[-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?) \\((?<met>MET|VIOLATED)\\)\\s*$"
+    },
+    {
+      "name": "summary",
+      "header": "^\\s*Startpoint\\s+Endpoint\\s+Slack\\s*$",
+      "row": "^\\s*\\S+ \\([^)]*\\)\\s+(?<endpoint>\\S+) \\([^)]*\\)\\s+(?<slack>[-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\s*$"
+    },
+    {
+      "name": "slack_only",
+      "header": "^\\s*Group\\s+Slack\\s*$",
+      "row": "^\\s*(?<group>\\S.*?)\\s+(?<slack>[-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\s*$"
+    }
+  ]
+}

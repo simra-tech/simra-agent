@@ -334,8 +334,8 @@ The prompt rules tell the agent to use these tools for long or independent runs,
 
 The runner writes `status.json` in the experiment directory: the status (`running`, then the result status), the
 start time, and the pid and host of the process that runs the experiment. When the process is gone and there is
-no `result.json`, the next wait writes `result.json` with the status `error`. `simra inbox`, `simra list`,
-`simra show <id>` and the inbox of the pi extension do the same for each such run of the design root, so a session
+no `result.json`, the next wait writes `result.json` with the status `error`. `simra show <id>` recovers only the requested run.
+`simra inbox`, `simra list` and the inbox of the pi extension recover each such run of the design root, so a session
 that does not know the id finds the run: a detached run is then in the inbox, with the status `error`. The error
 line names the process and says that the run has no result. For a run that waited for the heavy-job lock, it also
 says that the adapter did not start. Start the run again as a new experiment. The supervisor stops the adapter

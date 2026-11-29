@@ -100,6 +100,7 @@ import librelane_run as run_reader
 from librelane_run import orlog
 
 CONTRACT = "simra.adapter/0"
+ADAPTER_VERSION = "0.1.1"
 MAX_REPORT = 60
 
 
@@ -786,6 +787,7 @@ def main(argv):
         return 2
     operation = {"read": read, "compare": compare, "replay": replay, "preflight": preflight}.get(request.get("operation"))
     response = failure("unknown operation: {}".format(request.get("operation"))) if operation is None else operation(request)
+    response["adapter_version"] = ADAPTER_VERSION
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         json.dump(response, f, indent=1, allow_nan=False)

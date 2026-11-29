@@ -16,6 +16,7 @@
 // A log is read in pieces, so a long log is checked like a short one. A file above MAX_BYTES is not read. When it has
 // the name of a timing log, the finding names it as not read: the check does not leave it out.
 
+import compact from "../../../adapters/openroad/compact_timing.json" with { type: "json" };
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, relative } from "node:path";
 import { appendedFromFile, errorLines, filesChangedSince, type LogMark, logMarks } from "./commandcheck.ts";
@@ -47,12 +48,8 @@ const TIMING_NAME = /(^|[^a-z])(sta|opensta|timing)([^a-z]|$)/i;
 /** A command, a banner or a link error of a timing tool in the text. */
 const TIMING_TEXT = /\b(report_checks|report_wns|report_tns|report_worst_slack|link_design|read_sdc|create_clock)\b|\bOpenSTA\b|is not a verilog module|no network has been linked/;
 const NUMBER = String.raw`[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?`;
-/**
- * A timing result: a complete slack line of a path report, or a complete line of report_wns, report_tns or
- * report_worst_slack. A 'Startpoint:' line alone is not a result: a path report without its slack line is not complete.
- * The openroad adapter (openroad_log.py) uses the same two line forms.
- */
-const TIMING_RESULT = new RegExp(String.raw`^\s*${NUMBER}\s+slack \((?:MET|VIOLATED)\)\s*$|^\s*(?:wns|tns|worst slack)\s+(?:(?:max|min)\s+)?${NUMBER}\s*$`, "m");
+const compactTables = compact.formats.map(({ header, row }) => ({ header: new RegExp(header), row: new RegExp(row) }));
+const compactSeparator = new RegExp(compact.separator);
 const NO_DESIGN = /syntax error|is not a verilog module|no network has been linked/i;
 const FLOW_STEP_DIR = /(^|\/)runs\/[^/]+\/\d+-[^/]+\//;
 /** A file above this size is not read (a log is read in pieces, so the limit bounds the time of the check). */
@@ -60,7 +57,9 @@ const MAX_BYTES = 64 * 1024 * 1024;
 
 /** true when the text has a timing result (a complete slack line, or a wns, tns or worst slack line). */
 export function hasTimingResult(text: string): boolean {
-	return TIMING_RESULT.test(text);
+	const scan = runScanner();
+	for (const line of text.split("\n")) scan.line(line);
+	return scan.done().resultLine;
 }
 
 const SLACK_LINE = new RegExp(String.raw`^\s*${NUMBER}\s+slack \((?:MET|VIOLATED)\)\s*$`);
@@ -118,6 +117,7 @@ function runScanner(): { line: (text: string) => void; done: () => RunScan } {
 	let error: Found | null = null;
 	let check: string | null = null;
 	let timingText = false;
+	let compactRow: RegExp | undefined;
 	const lastValue = new Map<string, number>();
 	const lastInfinite = new Map<string, Found>();
 	const result = (k: number) => {
@@ -128,12 +128,25 @@ function runScanner(): { line: (text: string) => void; done: () => RunScan } {
 	return {
 		line(text: string) {
 			const k = count++;
+			if (compactRow) {
+				if (compactRow.test(text)) {
+					result(k);
+					values++;
+					return;
+				}
+				if (compactSeparator.test(text)) return;
+				compactRow = undefined;
+			}
 			if (!TIMING_WORD.test(text)) {
 				if (!error && errorLines(text).length) error = { index: k, text: shown(text) };
 				return;
 			}
 			let m: RegExpExecArray | null;
 			if (!timingText && TIMING_TEXT.test(text)) timingText = true;
+			if (text.includes("Slack")) {
+				compactRow = compactTables.find((form) => form.header.test(text))?.row;
+				if (compactRow) return;
+			}
 			if (SLACK_LINE.test(text)) {
 				result(k);
 				values++;
@@ -290,8 +303,8 @@ export function timingStepFinding(root: string, sinceMs: number, before?: Map<st
 	const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 	failed.sort(byPath);
 	notRead.sort(byPath);
-	// Next to a file with a result, only a log whose tool had no design is a finding: it is the log of another step.
-	const shownLogs = results.length ? failed.filter((f) => f.noDesign) : failed;
+	// An explicit missing design or unconstrained step still matters next to a successful report.
+	const shownLogs = results.length ? failed.filter((f) => f.noDesign || f.noPaths) : failed;
 	if (shownLogs.length === 0 && notRead.length === 0) return null;
 	// The line of a log without a constrained path comes first: it tells more than an error line of another log.
 	const noPaths = shownLogs.find((f) => f.noPaths);
@@ -316,10 +329,10 @@ export function formatTimingStepFinding(f: TimingStepFinding): string {
 		return rows.join("\n");
 	}
 	if (f.results?.length) {
-		const rows = ["", `Simra timing check: not run for ${logs}. The command ended with exit code 0 and wrote a timing result (${f.results.slice(0, 4).join(", ")}), but the log of another timing step (${logs}) says that the tool had no design.`];
+		const rows = ["", `Simra timing check: not run for ${logs}. The command ended with exit code 0 and wrote a timing result (${f.results.slice(0, 4).join(", ")}). The listed steps produced no usable timing result.`];
 		if (f.problem) rows.push(`- ${f.problem.path}:${f.problem.line}: ${f.problem.text}`);
 		rows.push(...notRead);
-		rows.push(`The slack lines of ${f.results.slice(0, 4).join(", ")} are not a result of the step of ${logs}. Record that step as not run, not as passed. Find why the tool had no design (the netlist that it read, the name of the top module), run the step again, and check that its new log has slack lines. The openroad adapter, operation timing, makes the record of a timing log.`);
+		rows.push(`The slack lines of ${f.results.slice(0, 4).join(", ")} are not a result of the step of ${logs}. Record that step as not run, not as passed. ${f.noPaths ? "The timing tool found no constrained path. Check the clock and its constraints." : "Check the netlist and the name of the top module."} Run the step again and check its new slack lines. The openroad adapter, operation timing, makes the record of a timing log.`);
 		return rows.join("\n");
 	}
 	const rows = ["", `Simra timing check: not run. The command ended with exit code 0 and wrote the log of a timing step (${logs}), but no file that it wrote has a slack ${f.noPaths ? "value" : "line"} of this run.`];

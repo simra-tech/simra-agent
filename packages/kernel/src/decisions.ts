@@ -465,7 +465,7 @@ export function verdictDependsOn(root: string, d: DecisionRecord, v: VerdictReco
 		// A reported row is not scored, but its value is in the summary of the check.
 		if (a.kind === "requirement" && v.reported?.some((r) => r.requirement === a.ref)) return `requirement ${a.ref} (reported row)`;
 		if (a.kind === "assumption" && v.reported?.some((r) => r.assumptions?.includes(a.ref))) return `assumption ${a.ref} (reported row)`;
-		if (a.kind === "file" && (underPath(root, v.requirements_file?.path, a.ref) || underPath(root, v.design_file?.path, a.ref))) return `file ${a.ref}`;
+		if (a.kind === "file" && (underPath(root, v.requirements_file?.path, a.ref) || underPath(root, v.design_file?.path, a.ref) || v.gate_files?.some((path) => underPath(root, path, a.ref)))) return `file ${a.ref}`;
 	}
 	const ids = new Set((v.experiments ?? []).map((x) => x.id));
 	for (const e of experiments) {

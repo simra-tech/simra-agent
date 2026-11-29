@@ -10,7 +10,8 @@
 // a ruling (difference open, waiting for owner) keeps the row from a pass. With a clause list, the gate gives one row
 // for each normative clause: a clause without a vector that ran on the reference is not run, never left out.
 
-import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { readJson, type ResultRecord } from "./records.ts";
 import type { RequirementsFile, VerdictRow } from "./requirements.ts";
 import { sha256File } from "./runner.ts";
@@ -23,6 +24,14 @@ export interface VectorsGate {
 	experiments: Record<string, string>;
 	/** The clause list, relative to the design root (default: <block>/clauses.json when it is there). false: no clause rows. */
 	clauses?: string | false;
+}
+
+/** The clause file the gate plans to read. An absent default list gives no clause rows. */
+export function vectorClauseFile(root: string, gate?: VectorsGate): string | null {
+	if (!gate || gate.clauses === false) return null;
+	if (gate.clauses !== undefined) return relative(root, resolve(root, gate.clauses));
+	const path = resolve(root, gate.block, CLAUSES_FILE);
+	return existsSync(path) ? relative(root, path) : null;
 }
 
 /** One row of the table that the adapter writes (role "vectors"). */
@@ -83,7 +92,7 @@ function tableRows(root: string, run: { id: string; result: ResultRecord }): { r
  * The rows of the vector gate: one for each model, then one for each normative clause of the clause list. runOf gives
  * the run of an experiment of the file in this check (without a condition), or null when the check did not run it.
  */
-export function vectorsGateRows(file: RequirementsFile, root: string, runOf: (experiment: string) => { id: string; result: ResultRecord } | null): VerdictRow[] {
+export function vectorsGateRows(file: RequirementsFile, root: string, runOf: (experiment: string) => { id: string; result: ResultRecord } | null, waiting?: string): VerdictRow[] {
 	const gate = file.gates?.vectors as VectorsGate | undefined;
 	if (!gate) return [];
 	const out: VerdictRow[] = [];
@@ -91,6 +100,9 @@ export function vectorsGateRows(file: RequirementsFile, root: string, runOf: (ex
 		requirement: `gate vectors ${name}`, condition: null, measurement, op: "<=", limit: 0, value: null, unit: null, margin: null, margin_rel: null,
 		status: "not_run", experiment, reason: null, at: null, gate: { name: "vectors", stage: name, covered_by: [] },
 	});
+	if (waiting) return [...Object.keys(gate.experiments), "clauses"].map((name) => ({
+		...base(name, "vector regression", null), reason: waiting,
+	}));
 	let block: string;
 	let vectors: ReturnType<typeof readVectors>;
 	try {

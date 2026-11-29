@@ -87,6 +87,7 @@ import subprocess
 import sys
 
 CONTRACT = "simra.adapter/0"
+ADAPTER_VERSION = "0.1.1"
 NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 VALUE_LINE = re.compile(r"^\s*([A-Za-z_][\w.\[\]()]*)\s*=\s*(" + NUMBER + r")(\s.*)?$")
 # What an ngspice "meas" prints after its value: "at=", "targ=", "trig=", "from=" and "to=", each with a number.
@@ -891,6 +892,7 @@ def main(argv):
         response = failure(None, "the inputs of the request must be an object {name: value}")
     else:
         response = operation(request)
+    response["adapter_version"] = ADAPTER_VERSION
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         json.dump(response, f, indent=2)

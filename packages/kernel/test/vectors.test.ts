@@ -144,3 +144,12 @@ test("simra vectors: the list and the clause counts from the command line", (t) 
 	assert.match(broken.stdout, /VECTOR RECORD NOT READ: sat\/vectors\/broken.json/);
 	assert.equal(run("vectors").status, 1);
 });
+
+test("general help lists every vector command with its subcommand options", () => {
+	const help = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" }).stderr;
+	const general = help();
+	const detailed = help("vector", "help");
+	const signatures = detailed.slice(detailed.indexOf("simra vectors ")).trim().split(" | ");
+	assert.equal(signatures.length, 6);
+	for (const signature of signatures) assert.ok(general.includes(signature.trim()), signature);
+});

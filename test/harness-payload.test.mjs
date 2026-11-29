@@ -10,7 +10,7 @@ test("the mounted payload contains runtime files and omits registry and fixture 
 	const dir = mkdtempSync(join(tmpdir(), "payload-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const checkout = join(dir, "checkout");
-	const runtime = ["packages/kernel/src/index.ts", "adapters/tool/adapter.json", "technologies/process/technology.json"];
+	const runtime = ["packages/kernel/src/index.ts", "adapters/tool/adapter.json", "adapters/openroad/compact_timing.json", "technologies/process/technology.json"];
 	const evidence = ["adapters/tool/fixtures/run.log", "packages/kernel/test/expected.json", "workarounds/tool/any.json"];
 	for (const path of [...runtime, ...evidence]) {
 		mkdirSync(dirname(join(checkout, path)), { recursive: true });
