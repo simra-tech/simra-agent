@@ -61,6 +61,7 @@ import { probeDevices } from "./probe.ts";
 import { compareTouchstone, emSParameters, formatSnpDiff } from "./em.ts";
 import { formatWorkarounds, workaroundsFor } from "./workarounds.ts";
 import { checkTable, connectionGate, formatConnectionRows, loadConnectionTable } from "./connections.ts";
+import { passRuleLines } from "./passrule.ts";
 import { formatJobs, runJobs } from "./jobs.ts";
 import { formatHeavyQueue, formatHolder, heavyQueue } from "./heavy.ts";
 import { ackInbox, formatInbox, readInbox } from "./inbox.ts";
@@ -168,8 +169,10 @@ async function main(argv: string[]): Promise<number> {
 	if (command === "show" && arg) {
 		const { experiment, result } = loadExperiment(root, arg);
 		if (result) ackInbox(root, [arg]);
-		if (json) console.log(JSON.stringify({ experiment, result }, null, 2));
-		else if (result) console.log(formatOutcome(root, experiment, result, runtimeEstimate(root, experiment)));
+		if (json) {
+			const notes = passRuleLines(root, experiment, result);
+			console.log(JSON.stringify({ experiment, result, ...(notes.length ? { pass_rule_lines: notes } : {}) }, null, 2));
+		} else if (result) console.log(formatOutcome(root, experiment, result, runtimeEstimate(root, experiment)));
 		else {
 			const status = readStatus(root, arg);
 			const state = status?.status === "queued" ? `queued (a heavy job: it waits for the heavy-job lock, held by ${status.waiting_for ?? formatHolder(heavyQueue().holder)})` : (status?.status ?? "no result");
@@ -289,6 +292,7 @@ async function main(argv: string[]): Promise<number> {
 	if (command === "list") {
 		for (const { id, experiment, result } of listExperiments(root)) {
 			console.log(`${id}  ${result?.status ?? readStatus(root, id)?.status ?? "no result"}  ${experiment.adapter.name}.${experiment.operation}  ${experiment.purpose ?? ""}`);
+			if (result) for (const line of passRuleLines(root, experiment, result)) console.log(`  ${line}`);
 		}
 		return 0;
 	}

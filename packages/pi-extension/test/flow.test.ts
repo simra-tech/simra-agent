@@ -2,7 +2,7 @@
 // tool_result hook adds to a bash result (the flow check of the librelane adapter and the command check).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -148,6 +148,29 @@ test("tool_result: a command that appends a failed timing run to a log with an o
 	} finally {
 		rmSync(design, { recursive: true, force: true });
 	}
+});
+
+test("the timing hook stores and consumes the kernel log marks for each shell call", async (t) => {
+	// Node strips annotations. Check both declarations here so a numeric map cannot pass a runtime-only test.
+	const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+	assert.match(source.match(/function timingNote\([^)]*\)/)?.[0] ?? "", /sizes\?: ReturnType<typeof timingLogSizes>/);
+	assert.match(source.match(/const callSizes = [^;]+/)?.[0] ?? "", /Map<string, ReturnType<typeof timingLogSizes>>/);
+
+	const dir = mkdtempSync(join(tmpdir(), "simra-marks-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "sta.log");
+	const emit = hooks();
+	const call = { toolName: "bash", toolCallId: "mark", input: { command: "./timing.sh" } };
+	const result = { ...call, content: [{ type: "text", text: "done" }], isError: false };
+	put(path, "wns max 0.5\n");
+	await emit("tool_call", call, { cwd: dir });
+	put(path, "wns max 0.5\nOpenSTA\n");
+	const appended = await emit("tool_result", result, { cwd: dir });
+	assert.match(appended.content[1].text, /Simra timing check: not run/);
+	// A longer replacement also has new bytes. The saved tail distinguishes it from an append.
+	await emit("tool_call", call, { cwd: dir });
+	put(path, "wns max 1.0\nOpenSTA finished\n");
+	assert.equal(await emit("tool_result", result, { cwd: dir }), undefined);
 });
 
 test("tool_result: SIMRA_FLOW_CHECK=off turns the timing step check off", async () => {

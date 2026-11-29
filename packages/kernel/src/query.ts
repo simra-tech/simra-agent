@@ -7,6 +7,7 @@
 
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { passRuleLines } from "./passrule.ts";
 import { listExperiments, readJson } from "./records.ts";
 import { checksDir, type VerdictRecord } from "./requirements.ts";
 
@@ -49,6 +50,8 @@ export interface QueryResult {
 	rows: QueryRow[];
 	/** Rows that matched before the limit. */
 	matched: number;
+	/** The recorded rule and flags for each experiment shown in the table. */
+	pass_rules?: Record<string, string[]>;
 	check: string | null;
 }
 
@@ -81,6 +84,7 @@ export function queryRecords(root: string, filter: QueryFilter = {}): QueryResul
 	const limit = filter.limit ?? 200;
 	const mName = matcher(filter.measurement);
 	const rows: QueryRow[] = [];
+	const rules: Record<string, string[]> = {};
 	let check: string | null = null;
 	if (source === "checks") {
 		const dir = checksDir(root);
@@ -116,15 +120,20 @@ export function queryRecords(root: string, filter: QueryFilter = {}): QueryResul
 			if (filter.operation && e.experiment.operation !== filter.operation) continue;
 			const condition = experimentCondition(e.experiment.purpose, e.experiment.inputs ?? {});
 			if (filter.condition !== undefined && condition !== filter.condition) continue;
+			const firstRow = rows.length;
 			const ms = e.result?.measurements ?? {};
 			for (const [name, m] of Object.entries(ms)) {
 				if (!mName(name)) continue;
 				if (filter.status && m.status !== filter.status) continue;
 				rows.push({ source: "experiment", id: e.id, created_at: e.experiment.created_at, condition, name, value: m.value, unit: m.unit, status: m.status, detail: `${e.experiment.adapter.name}.${e.experiment.operation}${purpose ? `: ${purpose}` : ""}` });
 			}
+			if (firstRow < limit && rows.length > firstRow) {
+				const notes = passRuleLines(root, e.experiment, e.result);
+				if (notes.length) rules[e.id] = notes;
+			}
 		}
 	}
-	return { source, rows: rows.slice(0, limit), matched: rows.length, check };
+	return { source, rows: rows.slice(0, limit), matched: rows.length, check, ...(Object.keys(rules).length ? { pass_rules: rules } : {}) };
 }
 
 const fmt = (x: number | null) => (x === null ? "-" : Number(x.toPrecision(5)).toString());
@@ -135,5 +144,6 @@ export function formatQuery(q: QueryResult): string {
 	if (!q.rows.length) return `${head}\nno row matches the filter`;
 	const lines = [head, ["experiment", "condition", "name", "value", "unit", "status", q.source === "checks" ? "limit" : "purpose"].join("\t")];
 	for (const r of q.rows) lines.push([r.id, r.condition ?? "-", r.name, fmt(r.value), r.unit ?? "-", r.status, r.detail].join("\t"));
+	for (const [id, notes] of Object.entries(q.pass_rules ?? {})) lines.push(`experiment ${id}`, ...notes);
 	return lines.join("\n");
 }

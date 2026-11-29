@@ -13,6 +13,7 @@ import {
 	type ExperimentRecord,
 	formatDesignRecord,
 	formatOutcome,
+	recordPassRule,
 	type ResultRecord,
 	staleInputs,
 } from "../src/index.ts";
@@ -195,6 +196,31 @@ test("simra record prints the design record, and simra show prints the summary w
 	assert.match(show.stdout, /^STALE: layout block\.gds changed after this run/m);
 	const json = run("show", "--json", lvs1.experiment.id);
 	assert.equal(JSON.parse(json.stdout).result.experiment, lvs1.experiment.id);
+});
+
+test("result readers show the recorded rule and the same flag when its file changes", (t) => {
+	const root = designRoot(t);
+	const ruleFile = join(root, "limit.txt");
+	writeFileSync(ruleFile, "markers <= 0");
+	const passRule = recordPassRule(root, { file: "limit.txt" });
+	const { experiment, result } = record(root, {
+		operation: "drc", files: [{ path: "block.gds", role: "layout", content: "v1" }], measurements: { markers: 1, shorts: 1 },
+	});
+	const dir = join(root, "simra", "experiments", experiment.id);
+	writeFileSync(join(dir, "experiment.json"), JSON.stringify({ ...experiment, pass_rule: passRule }));
+	writeFileSync(join(dir, "result.json"), JSON.stringify({ ...result, pass_rule_sha256: passRule.sha256 }));
+	const read = (...args: string[]) => execFileSync(process.execPath, [cli, ...args], { cwd: root, encoding: "utf8" });
+	for (const changed of [false, true]) {
+		if (changed) writeFileSync(ruleFile, "markers <= 1");
+		const summary = read("show", experiment.id);
+		const notes = summary.split("\n").filter((line) => /^(pass rule:|PASS RULE CHANGED:)/.test(line));
+		assert.equal(notes.length, changed ? 2 : 1);
+		for (const text of [read("record", "block.gds"), read("query"), read("show", "--json", experiment.id)]) {
+			for (const note of notes) assert.ok(text.includes(note), text);
+			assert.equal(text.split("PASS RULE CHANGED:").length - 1, Number(changed), text);
+		}
+		assert.doesNotMatch(read("query", "--measurement", "unknown"), /pass rule/i);
+	}
 });
 
 test("a design without experiments gives a one-line record", (t) => {

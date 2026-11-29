@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { type ExperimentRecord, type FileHash, listExperiments, type ResultRecord } from "./records.ts";
+import { passRuleLines } from "./passrule.ts";
 import { sha256File } from "./runner.ts";
 
 /** The roles of input files that are not files of record: the tool's deck, the technology pack, the model files. */
@@ -68,6 +69,7 @@ export interface RecordEntry {
 	/** The key measurements: the first measurements of the result, without runtimes. */
 	measurements: Record<string, number | null>;
 	current: boolean;
+	pass_rule_lines?: string[];
 }
 
 export interface RecordFile {
@@ -133,6 +135,7 @@ export function designRecord(root: string, paths?: string[]): DesignRecord {
 	} catch {}
 	for (const { id, experiment, result } of experiments) {
 		if (!result?.input_files) continue;
+		const notes = passRuleLines(root, experiment, result);
 		for (const f of result.input_files.files) {
 			if (!ofRecord(f)) continue;
 			const path = normalize(f.path);
@@ -155,6 +158,7 @@ export function designRecord(root: string, paths?: string[]): DesignRecord {
 				status: result.status,
 				measurements: keyMeasurements(result),
 				current: f.sha256 === file.sha256,
+				...(notes.length ? { pass_rule_lines: notes } : {}),
 			});
 		}
 	}
@@ -173,7 +177,8 @@ const num = (x: number) => Number(x.toPrecision(6)).toString();
 export function formatRecordEntry(e: RecordEntry): string {
 	const values = Object.entries(e.measurements).map(([k, v]) => `${k}=${v === null ? "FAILED" : num(v)}`);
 	const parts = [e.id, e.adapter, e.operation, ...(e.rule_set === null ? [] : [`[${e.rule_set}]`]), e.status, ...values];
-	return `${parts.join(" ")}${e.current ? "" : ` (stale: ran on sha256:${e.sha256.slice(0, 12)})`}`;
+	const line = `${parts.join(" ")}${e.current ? "" : ` (stale: ran on sha256:${e.sha256.slice(0, 12)})`}`;
+	return [line, ...(e.pass_rule_lines ?? [])].join("\n    ");
 }
 
 /**

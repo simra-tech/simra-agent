@@ -475,7 +475,7 @@ const PASS_RULE = Type.Object(
 	{
 		text: Type.Optional(Type.String({ description: "The rule as text, for example \"setup slack >= 0 ns at every corner, with extracted wires\"" })),
 		file: Type.Optional(Type.String({ description: "The rule as a file of the design root (give text or file, not both)" })),
-		id: Type.Optional(Type.String({ description: "A name that joins the runs that answer the same question: another rule under the same id after a result is flagged" })),
+		id: Type.Optional(Type.String({ description: "A name that joins runs that answer the same question. A changed rule under the same id or at the same file path is flagged." })),
 	},
 	{ description: "The rule that decides pass or fail, recorded before the run starts" },
 );
@@ -648,7 +648,7 @@ export default function (pi: ExtensionAPI) {
 	// A command that ended with exit code 0 and wrote the log of a timing step, but no timing result: the step is
 	// "not run". A finding for the same logs is shown at most two times. It is a part of the flow check.
 	const timingShown = new Map<string, number>();
-	function timingNote(event: ToolResultEvent, cwd: string, sinceMs: number | null, sizes?: Map<string, number>): string | null {
+	function timingNote(event: ToolResultEvent, cwd: string, sinceMs: number | null, sizes?: ReturnType<typeof timingLogSizes>): string | null {
 		if (event.toolName !== "bash" || event.isError || sinceMs === null) return null;
 		let finding: ReturnType<typeof timingStepFinding>;
 		try {
@@ -667,8 +667,8 @@ export default function (pi: ExtensionAPI) {
 		chipDesignPrompt(event.systemPromptOptions);
 	});
 
-	// The sizes of the logs before a command: the timing step check reads only what the command appended.
-	const callSizes = new Map<string, Map<string, number>>();
+	// The kernel marks each log with its size and tail hash so the check can distinguish an append from a rewrite.
+	const callSizes = new Map<string, ReturnType<typeof timingLogSizes>>();
 	pi.on("tool_call", (event, ctx) => {
 		if (event.toolName !== "bash") return;
 		callStarts.set(event.toolCallId, Date.now() - 5);
@@ -1113,6 +1113,7 @@ export default function (pi: ExtensionAPI) {
 			"An experiment is current when the sha256 that it recorded equals the sha256 of the file now. Else it is stale: its",
 			"verdict is about an earlier version of the file. 'no check on the current file' means that no experiment ran on the",
 			"file as it is now. The summary of an experiment also gives a STALE line for each input file that changed after the run.",
+			"Each run shows its recorded pass rule and any PASS RULE CHANGED lines.",
 			"It runs no tool; it reads the records in simra/experiments.",
 		].join("\n"),
 		promptSnippet: "show which checks are current for each file of record (layout, netlist), and which are stale",
@@ -1151,6 +1152,7 @@ export default function (pi: ExtensionAPI) {
 			"{source: \"checks\", requirement: \"mu\"} gives the mu rows of every check, to see a change between design versions.",
 			"A table of recorded results. source \"experiments\" (default): one row per measurement of each",
 			"experiment, newest first; the condition is the condition of its check, else the temperature and params of the inputs.",
+			"The measurement table names the recorded pass rule and any PASS RULE CHANGED lines for each run shown.",
 			"source \"checks\": one row per verdict row of a check (default the newest; check gives an id), with the limit, the",
 			"margin, the sweep point or seed, and the reason. A filter on check or requirement selects checks.",
 			"Filters: experiment (an id prefix or a text in the purpose; for checks the experiment name), condition (exact),",
