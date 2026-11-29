@@ -345,7 +345,11 @@ class SimulateInputTest(unittest.TestCase):
             os.environ["PATH"] = path
         self.assertEqual((r["status"], r["measurements"]["gain"]["status"]), ("failed", "failed"))
         self.assertIn("could not start ngspice", r["measurements"]["gain"]["reason"])
-        self.assertEqual([f["path"] for f in r["input_files"]["files"]], ["tb.spice"])
+        # The deck is the first file. In a tool image the list also has the files of the PDK that ngspice reads at
+        # its start (.spiceinit, the OSDI models); they are outside the design root, with absolute paths.
+        paths = [f["path"] for f in r["input_files"]["files"]]
+        self.assertEqual(paths[0], "tb.spice")
+        self.assertTrue(all(os.path.isabs(p) for p in paths[1:]), paths)
         # Without the map of measurements a failed start has no measurement, as before.
         self.assertEqual(adapter.simulate(self.request({"deck": "nope.spice"}))["measurements"], {})
         # The control: the run that starts gives the value and a complete input list.
