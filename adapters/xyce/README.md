@@ -107,5 +107,5 @@ class `subcircuit missing` (a gap).
 
 The known-answer tests (`test/xyce.test.mjs`) use decks with ideal devices: an RC low-pass with `params` and
 `temp_c`, the refusals, a `.LIN` Touchstone output, model gaps, the harmonics of a cubic, and P1dB from a power sweep
-against the closed form. `test_xyce_adapter.py` (12 tests) needs no Xyce: it uses excerpts of Xyce 7.10 logs in
+against the closed form. `test_xyce_adapter.py` needs no Xyce: it uses excerpts of Xyce 7.10 logs in
 `fixtures/`.
