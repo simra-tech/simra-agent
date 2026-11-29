@@ -63,10 +63,15 @@ is then failed with the net and its line: a sum without that net is not a capaci
 0 ohm than max_zero_fraction. Measurements: spef_check (1 when valid; else failed, with the reason), nets,
 nets_unclosed, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_bad_nets, cap_total_pf.
 The response status is "failed" for an invalid file.
+
+Each response is strict JSON. A number of an input that is beyond the range of a 64-bit float ('1e309') is not a
+value: a measurement that is not finite is failed with the reason, a check of the same response is not a pass, and
+the status is "failed".
 """
 
 import hashlib
 import json
+import math
 import os
 import sys
 
@@ -433,6 +438,13 @@ def spef(request):
                             ("res_total_ohm", "res_total_ohm", "ohm"), ("cap_total_pf", "cap_total_pf", "pF")):
         if unit and not scaled:
             measurements[name] = not_measured("failed", unit, "the unit of the file is not supported: " + "; ".join(counts["unit_errors"]))
+        elif counts[key] is None:
+            measurements[name] = not_measured("failed", unit, "the sum is beyond the range of a number")
+        elif name == "res_total_ohm" and counts["res_bad_rows"]:
+            # A sum without the rows that could not be read is not the resistance of the file.
+            measurements[name] = not_measured("failed", unit, (
+                "{} rows of the *RES sections are not a resistance (first: {}): the sum of the other rows is not the "
+                "resistance of the file").format(counts["res_bad_rows"], "; ".join(counts["bad_rows"][:2])))
         elif name == "cap_total_pf" and counts["cap_bad_nets"]:
             # A sum without these nets is not the capacitance of the file: no value, and never 0.
             measurements[name] = not_measured("failed", unit, (
@@ -449,7 +461,7 @@ def spef(request):
     diagnostics = []
     if status != "valid":
         # A file with a net that has no end is a problem of the file, not of the layer resistance.
-        damaged = counts["nets_unclosed"] or counts["cap_bad_nets"] or counts["res_bad_rows"]
+        damaged = counts["nets_unclosed"] or counts["cap_bad_nets"] or counts["res_bad_rows"] or counts["range_errors"]
         advice = (" Run the extraction again, or copy the file again, and check the new file." if damaged else
                   " Find where the extraction takes the layer resistance from (a rule file of the extractor, or the technology "
                   "LEF with extract_parasitics -lef_res), and check that this source has resistance values.")
@@ -458,6 +470,29 @@ def spef(request):
     return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": {"name": "openroad", "version": None},
             "input_files": hashed(path, shown, "spef"), "outputs": [], "measurements": measurements,
             "diagnostics": diagnostics, "report": lines}
+
+
+def strict(response):
+    """The response with finite numbers only, so that strict JSON can hold it. A measurement whose value is not
+    finite (inf or nan: the input has a number beyond the range of a 64-bit float, as '1e999') is failed with the
+    reason. A check of the same response that passed is then failed too: a check that used such a number is not a
+    pass. The status of the response is failed."""
+    measurements = response.get("measurements") or {}
+    bad = sorted(name for name, m in measurements.items() if isinstance(m.get("value"), float) and not math.isfinite(m["value"]))
+    if not bad:
+        return response
+    why = "the value is not a finite number: the input has a number beyond the range of a 64-bit float"
+    for name in bad:
+        measurements[name] = not_measured("failed", measurements[name].get("unit", ""), why)
+    for name, m in measurements.items():
+        if name.endswith("_check") and m["status"] == "measured":
+            measurements[name] = not_measured("failed", "", "not checked: {} {} not a finite number".format(
+                ", ".join(bad), "is" if len(bad) == 1 else "are"))
+    response["status"] = "failed"
+    response.setdefault("diagnostics", []).append({"severity": "error", "source": "adapter", "message": (
+        "{} {} not a finite number: the input has a number beyond the range of a 64-bit float (for example 1e999). "
+        "Such a file is not the output of a tool run.").format(", ".join(bad), "is" if len(bad) == 1 else "are")})
+    return response
 
 
 OPERATIONS = {"parse": parse, "timing": timing, "spef": spef}
@@ -474,9 +509,17 @@ def main(argv):
         return 2
     operation = OPERATIONS.get(request.get("operation"))
     response = operation(request) if operation else failure("unknown operation: {}".format(request.get("operation")))
+    response = strict(response)
+    try:
+        text = json.dumps(response, indent=1, allow_nan=False)
+    except ValueError:
+        # A number that is not finite outside the measurements: the response is never written with a token that is
+        # not JSON (Infinity, NaN).
+        text = json.dumps(failure("the response has a number that is not finite: the input has a number beyond the "
+                                  "range of a 64-bit float"), indent=1, allow_nan=False)
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(response, f, indent=1)
+        f.write(text)
     os.replace(tmp, request["response_path"])
     return 0
 

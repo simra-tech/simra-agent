@@ -7,6 +7,7 @@ that each net of the file has its end: a file that ends inside a net is a part o
 """
 
 import gzip
+import math
 import re
 import zlib
 
@@ -28,11 +29,13 @@ SPEF_VALUE = re.compile(r"^(" + SPEF_NUMBER + r")(?::(" + SPEF_NUMBER + r"):(" +
 
 
 def spef_value(word):
-    """The numbers of a SPEF value: [x] or [best, typical, worst]. None when the word is not a value."""
+    """The numbers of a SPEF value: [x] or [best, typical, worst]. None when the word is not a value, and when a
+    number is beyond the range of a 64-bit float ('1e309' is read as infinity: that is not a value of a wire)."""
     m = SPEF_VALUE.match(word)
     if not m:
         return None
-    return [float(g) for g in m.groups() if g is not None]
+    values = [float(g) for g in m.groups() if g is not None]
+    return values if all(math.isfinite(v) for v in values) else None
 
 
 def _lines(f):
@@ -49,7 +52,12 @@ def read_spef(path, examples=5):
     res_zero_segments, res_negative_segments, res_bad_rows, res_total_ohm, cap_total_pf, zero_nets (the first nets
     whose segments are all 0 ohm), nets_without_res (the first nets with no segment), nets_all_zero, bad_rows (the
     first rows of a *RES section that are not a resistance), res_zero_fraction, nets_unclosed, unclosed_nets, cut,
-    cap_bad_nets, bad_cap_nets}.
+    cap_bad_nets, bad_cap_nets, range_errors}.
+
+    Each number of the result is finite. A value that is beyond the range of a 64-bit float (as written, as
+    '1e309', or after the unit of the file is applied) is not a value: the row is counted in res_bad_rows, the net in
+    cap_bad_nets, and a unit with such a factor is a unit error. range_errors: the sums that left the range (the
+    sum is then None).
 
     The total capacitance of a net is the value after the net name in its *D_NET line. cap_bad_nets: the nets whose
     line has no value there (no word, or a word that is not a number); bad_cap_nets: the first ones, with their
@@ -71,7 +79,8 @@ def read_spef(path, examples=5):
     out = {"design": None, "r_unit": None, "c_unit": None, "unit_errors": [], "nets": 0, "nets_with_res": 0, "res_segments": 0,
            "res_zero_segments": 0, "res_negative_segments": 0, "res_bad_rows": 0, "res_total_ohm": 0.0, "cap_total_pf": 0.0,
            "zero_nets": [], "nets_without_res": [], "nets_all_zero": 0, "bad_rows": [], "res_zero_by_corner": [0, 0, 0],
-           "triplets": 0, "nets_unclosed": 0, "unclosed_nets": [], "cut": None, "cap_bad_nets": 0, "bad_cap_nets": []}
+           "triplets": 0, "nets_unclosed": 0, "unclosed_nets": [], "cut": None, "cap_bad_nets": 0, "bad_cap_nets": [],
+           "range_errors": []}
     r_scale, c_scale = 1.0, 1.0
     names = {}
     section = None
@@ -112,7 +121,7 @@ def read_spef(path, examples=5):
                     section = "net"
                     out["nets"] += 1
                     total = spef_value(parts[2]) if len(parts) > 2 else None
-                    if total:
+                    if total and math.isfinite(total[len(total) // 2] * c_scale):
                         out["cap_total_pf"] += total[len(total) // 2] * c_scale
                     else:
                         # A net without its total capacitance: the sum of the file is not a sum of all nets.
@@ -136,13 +145,13 @@ def read_spef(path, examples=5):
                     kind, factor, unit = m.group(1), float(m.group(2)), m.group(3).upper()
                     if kind == "R":
                         out["r_unit"] = "{:g} {}".format(factor, unit)
-                        if unit in R_SCALE and factor > 0:
+                        if unit in R_SCALE and 0 < factor < math.inf:
                             r_scale = factor * R_SCALE[unit]
                         else:
                             out["unit_errors"].append("*R_UNIT {:g} {}".format(factor, unit))
                     elif kind == "C":
                         out["c_unit"] = "{:g} {}".format(factor, unit)
-                        if unit in C_SCALE and factor > 0:
+                        if unit in C_SCALE and 0 < factor < math.inf:
                             c_scale = factor * C_SCALE[unit]
                         else:
                             out["unit_errors"].append("*C_UNIT {:g} {}".format(factor, unit))
@@ -157,10 +166,13 @@ def read_spef(path, examples=5):
             if section == "res" and net is not None:
                 parts = line.split()
                 values = spef_value(parts[3]) if len(parts) >= 4 else None
-                if values is None:
+                # A value that is beyond the range of a number, as written or with the unit of the file, is no
+                # resistance of a wire.
+                if values is None or not all(math.isfinite(v * r_scale) for v in values):
                     out["res_bad_rows"] += 1
                     if len(out["bad_rows"]) < examples:
-                        out["bad_rows"].append("line {}: {}".format(number, line[:80]))
+                        out["bad_rows"].append("line {}: {}{}".format(number, line[:80], (
+                            " (a value beyond the range of a number)" if len(parts) >= 4 and SPEF_VALUE.match(parts[3]) else "")))
                     continue
                 if len(values) == 3:
                     out["triplets"] += 1
@@ -184,6 +196,11 @@ def read_spef(path, examples=5):
         out["unit_errors"].append("no *R_UNIT line")
     if out["c_unit"] is None:
         out["unit_errors"].append("no *C_UNIT line")
+    # A sum of numbers that are in range can leave the range.
+    for key, what in (("res_total_ohm", "the sum of the resistance values"), ("cap_total_pf", "the sum of the capacitance values")):
+        if not math.isfinite(out[key]):
+            out[key] = None
+            out["range_errors"].append(what)
     # The count of the corner with the most segments of 0 ohm: a file is checked for each corner.
     out["res_zero_segments"] = max(out["res_zero_by_corner"])
     out["res_zero_fraction"] = (out["res_zero_segments"] / out["res_segments"]) if out["res_segments"] else None
@@ -210,6 +227,9 @@ def check_spef(counts, max_zero_fraction=MAX_ZERO_FRACTION):
         return "invalid", ("{} rows of the *RES sections are not a resistance (first: {}). The file is damaged, or it has a "
                            "form that this check does not read; its segments cannot be counted.").format(
                                counts["res_bad_rows"], "; ".join(counts["bad_rows"][:2]))
+    if counts["range_errors"]:
+        return "invalid", ("{} is beyond the range of a number: the values of the file are not values of wires.").format(
+            " and ".join(counts["range_errors"]).capitalize())
     if counts["cap_bad_nets"]:
         return "invalid", ("{} of {} nets have no capacitance value in their *D_NET line (first: {}). The file is damaged, "
                            "or it has a form that this check does not read; its capacitance cannot be summed.").format(

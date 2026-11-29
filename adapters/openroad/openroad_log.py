@@ -552,7 +552,11 @@ def _declared_period(text, clock):
 def _step(written):
     """The size of the last digit of a number as the log prints it: 0.01 for '-7.10'."""
     mantissa, _, exponent = written.lower().partition("e")
-    return 10.0 ** (int(exponent or 0) - len(mantissa.partition(".")[2]))
+    try:
+        return 10.0 ** (int(exponent or 0) - len(mantissa.partition(".")[2]))
+    except OverflowError:
+        # A number beyond the range of a float ('1e999'): its last digit is beyond it too.
+        return float("inf")
 
 
 def _lowest_with_path(entries, check=None):

@@ -146,6 +146,13 @@ adapter uses them too. `repair_tables` gives the repair tables only; `iteration_
 iteration column, with `repair` False for the table of another tool. `label_check` gives the three results of the label check for one corner name and one header;
 `label_mismatch` gives only the differences, so an empty list from it is not a pass.
 
+A response is strict JSON: each number in it is finite. A number of an input file that is beyond the range of a
+64-bit float (`1e309`, `1e999`) is not a value. In a SPEF file, such a resistance is a row that is not a resistance,
+such a net capacitance is a net without a capacitance value, and a sum that leaves the range makes the file
+`invalid`. `res_total_ohm` is failed when a row of a `*RES` section could not be read: the sum of the other rows is
+not the resistance of the file. In each operation, a measurement that is not finite is failed with the reason, a
+check of the same response is not a pass, and the status is `failed`.
+
 The adapter has no PDK facts. It needs only the Python standard library (Python 3.6 or later).
 
 The fixtures in `fixtures/` are outputs of tool runs on public designs with IHP SG13G2; one is a run with the

@@ -1387,6 +1387,43 @@ class TimingAndSpefOperations(unittest.TestCase):
             m = whole["measurements"]
             self.assertEqual((whole["status"], m["spef_check"]["value"], m["cap_total_pf"]["value"], m["cap_bad_nets"]["value"]), ("completed", 1, 0.5, 0))
 
+    def test_a_number_beyond_the_range_of_a_float_gives_strict_json(self):
+        """'1e309' is infinity as a 64-bit float. Such a value is not a resistance: the file is invalid, and the
+        response has no token that is not JSON (run_files reads it as strict JSON)."""
+        net = SPEF_NET.format(name="n1", cap="0.5", res="{}")
+        with tempfile.TemporaryDirectory() as work:
+            response = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": SPEF_HEAD + net.format("1e309")})
+            m = response["measurements"]
+            self.assertEqual((response["status"], m["spef_check"]["status"], m["res_bad_rows"]["value"]), ("failed", "failed", 1))
+            self.assertIn("line 15: 1 u1:Y n1:1 1e309 (a value beyond the range of a number)", m["spef_check"]["reason"])
+            # The sum of the other rows is not the resistance of the file.
+            self.assertEqual((m["res_total_ohm"]["value"], m["res_total_ohm"]["status"]), (None, "failed"))
+            # A value that leaves the range with the unit of the file (1e306 kilohm).
+            kohm = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": SPEF_HEAD.replace("1 OHM", "1 KOHM") + net.format("1e306")})
+            self.assertEqual((kohm["status"], kohm["measurements"]["res_bad_rows"]["value"]), ("failed", 1))
+            # Two values in range whose sum is not.
+            both = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": SPEF_HEAD + net.format("1e308").replace("7.5", "1e308")})
+            m = both["measurements"]
+            self.assertEqual((both["status"], m["res_total_ohm"]["value"], m["res_total_ohm"]["status"]), ("failed", None, "failed"))
+            self.assertIn("The sum of the resistance values is beyond the range of a number", m["spef_check"]["reason"])
+            # A unit factor and a net capacitance beyond the range.
+            unit = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": SPEF_HEAD.replace("1 OHM", "1e309 OHM") + net.format("3")})
+            self.assertIn("the units of the file are not supported", unit["measurements"]["spef_check"]["reason"])
+            cap = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": SPEF_HEAD + net.format("3").replace("n1 0.5", "n1 1e309")})
+            self.assertEqual((cap["measurements"]["cap_bad_nets"]["value"], cap["measurements"]["cap_total_pf"]["status"]), (1, "failed"))
+            # Control: a large value in range is a value.
+            large = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": SPEF_HEAD + net.format("1e300")})
+            self.assertEqual((large["status"], large["measurements"]["res_total_ohm"]["value"]), ("completed", 1e300))
+            # The same rule for each operation: a slack of 1e999 in a timing log is not a result and not a pass.
+            timing = run_files(work, "timing", {"log": "x.log"}, {"x.log": "Startpoint: a\nEndpoint: b\n   1e999   slack (MET)\n"})
+            m = timing["measurements"]
+            self.assertEqual((timing["status"], m["worst_slack_ns"]["value"], m["worst_slack_ns"]["status"], m["timing_check"]["status"]),
+                             ("failed", None, "failed", "failed"))
+            self.assertIn("not a finite number", timing["diagnostics"][-1]["message"])
+            # Control: the same log with a slack in range.
+            timing = run_files(work, "timing", {"log": "x.log"}, {"x.log": "Startpoint: a\nEndpoint: b\n   1e3   slack (MET)\n"})
+            self.assertEqual((timing["status"], timing["measurements"]["worst_slack_ns"]["value"]), ("completed", 1000.0))
+
     def test_spef_cut_inside_a_net(self):
         text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))
         with tempfile.TemporaryDirectory() as work:
