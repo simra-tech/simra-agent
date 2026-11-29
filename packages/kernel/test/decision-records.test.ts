@@ -236,7 +236,7 @@ test("a run without a result is not a result: it is counted apart, and its mark 
 	]);
 	assert.equal(buildDigest(root, new Date(Date.now() - 3_600_000)).listed[0].dependents, 1);
 	assert.match(formatDecision(root, d), /^ {2}results that rest on it now: 1\n {4}experiment \S+ \(cited by the run\)\n {2}runs without a result that rest on it now: 1\n/m);
-	const reversed = answerDecision(root, d.id, { answer: "reversed", by: "owner" });
+	const reversed = answerDecision(root, d.id, { answer: "reversed", by: "owner", terminal: true });
 	assert.deepEqual(reversed.answers[0].marked.map((m) => m.no_result ?? false), [false, true]);
 	assert.match(formatDecision(root, reversed), /marked 1 result that depended on it, and 1 run without a result:/);
 	assert.match(formatDigest(buildDigest(root, new Date(Date.now() - 3_600_000))), /^ {2}B \w{6} reversed by owner: /m);
