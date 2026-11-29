@@ -2,14 +2,28 @@
 //
 //   simra ledger index        read the topic pages, write simra/ledger/index.jsonl, print each malformed block.
 //                             Exit code 1 when a block is malformed.
+//   simra ledger add --topic <topic> --type <type> --statement <text> --level <level> --evidence <file> --quote <text>
+//                    --by owner|agent:<model id> [--entity <name> --quantity <name> --value <number> --unit <unit>
+//                    --conditions <text>] [--standing of-record|candidate|open] [--supersedes <id,...>]
+//                    [--withdraws <id,...>] [--depends-on <id,...>]
+//   simra ledger add <record.json> [--by owner|agent:<model id>]
+//                             add one record: the command assigns the id, fills the date and the hash of the evidence
+//                             file, checks the quote against the file, appends the block and writes the index. The types
+//                             are result, rejection, assumption, open-question and correction. --supersedes sets the old
+//                             record to superseded; --withdraws sets it to withdrawn; the command prints the suspects.
 //
 // Option: --root <dir> (default: the nearest directory upward with simra.config.json, else the current directory)
 
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { findRoot } from "./config.ts";
 import { formatIndexed, writeIndex } from "./ledger.ts";
+import { addRecord, formatAdded, type LedgerInput } from "./ledgeradd.ts";
 
-export const LEDGER_USAGE = "simra ledger index";
+export const LEDGER_USAGE =
+	"simra ledger index | simra ledger add --topic <topic> --type result|rejection|assumption|open-question|correction --statement <text> --level measured|simulated|arithmetic|literature|\"not run\" --evidence <file> --quote <text> --by owner|agent:<model id> [--entity <name> --quantity <name> --value <number> --unit <unit> --conditions <text>] [--standing of-record|candidate|open] [--supersedes <id,...>] [--withdraws <id,...>] [--depends-on <id,...>] | simra ledger add <record.json> [--by owner|agent:<model id>]";
+
+const ADD_OPTIONS = ["topic", "type", "statement", "entity", "quantity", "value", "unit", "conditions", "level", "evidence", "quote", "standing", "supersedes", "withdraws", "depends-on", "by"];
 
 export class LedgerUsageError extends Error {}
 
@@ -52,6 +66,28 @@ export function ledgerCommand(argv: string[], log: (text: string) => void = cons
 		const ledger = writeIndex(root);
 		log(formatIndexed(ledger));
 		return ledger.problems.length ? 1 : 0;
+	}
+	if (command === "add" && args.words.length <= 2) {
+		let input: Record<string, unknown>;
+		if (args.words.length === 2) {
+			only(args, command, ["by"]);
+			input = JSON.parse(readFileSync(args.words[1], "utf8"));
+			if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error(`${args.words[1]}: expected one record as a JSON object`);
+			if (args.options.by !== undefined) input.by = args.options.by;
+		} else {
+			only(args, command, ADD_OPTIONS);
+			input = { ...args.options };
+			delete input.root;
+		}
+		if ("depends-on" in input) {
+			input.depends_on = input["depends-on"];
+			delete input["depends-on"];
+		}
+		// "agent:<model id>" is one word on a command line.
+		if (typeof input.by === "string") input.by = input.by.replace(/^agent:\s*/, "agent ");
+		if (input.by === undefined) throw new Error("ledger add: give who writes the record with --by owner or --by agent:<model id>");
+		log(formatAdded(addRecord(root, input as unknown as LedgerInput)));
+		return 0;
 	}
 	throw new LedgerUsageError();
 }

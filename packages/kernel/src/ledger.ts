@@ -38,8 +38,9 @@
 // with its file and line. A block with a problem is not a record, and it is never left out without a word.
 // The decisions of a design are the records in simra/decisions (decisions.ts). A topic page has no decision block.
 
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const LEDGER_SCHEMA = "simra.ledger/1";
 
@@ -426,4 +427,42 @@ export function formatIndexed(ledger: Ledger): string {
 	const lines = [`ledger index: ${ledger.records.length} record${ledger.records.length === 1 ? "" : "s"} of ${ledger.pages.length} topic page${ledger.pages.length === 1 ? "" : "s"} written to simra/ledger/index.jsonl`];
 	if (ledger.problems.length) lines.push(`${ledger.malformed.length} block${ledger.malformed.length === 1 ? " is" : "s are"} not in the index; ${ledger.problems.length} problem${ledger.problems.length === 1 ? "" : "s"}:`, formatProblems(ledger.problems));
 	return lines.join("\n");
+}
+
+/** A quote has at least this number of characters that are not blanks: a shorter text is in every file. */
+export const QUOTE_MIN = 6;
+export const quoteLength = (quote: string): number => quote.replace(/\s+/g, "").length;
+
+/** true when the quote is in the text word for word. A run of blanks and line ends counts as one blank. */
+export const quoteIn = (text: string, quote: string): boolean => oneLine(quote) !== "" && oneLine(text).includes(oneLine(quote));
+
+export interface EvidenceState {
+	/** "ok": the file was read. "missing": no such file. "outside": the path leaves the design root. "unreadable": the file is there and cannot be read. */
+	file: "ok" | "missing" | "outside" | "unreadable";
+	/** The sha256 of the file now (file "ok"). */
+	sha256: string | null;
+	/** true when the quote is in the file now (file "ok"). */
+	quote: boolean;
+}
+
+const inRoot = (path: string): boolean => path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+
+/** The evidence file of a record as it is now: is it there, its hash, and is the quote in it. */
+export function evidenceState(root: string, evidence: { path: string; quote: string }): EvidenceState {
+	const full = resolve(root, evidence.path);
+	if (!inRoot(relative(resolve(root), full))) return { file: "outside", sha256: null, quote: false };
+	try {
+		if (!statSync(full).isFile()) return { file: "missing", sha256: null, quote: false };
+		// The file that is read is the target of a link: it must be in the design root too.
+		if (!inRoot(relative(realpathSync(resolve(root)), realpathSync(full)))) return { file: "outside", sha256: null, quote: false };
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException).code;
+		return { file: code === "ENOENT" || code === "ENOTDIR" ? "missing" : "unreadable", sha256: null, quote: false };
+	}
+	try {
+		const data = readFileSync(full);
+		return { file: "ok", sha256: createHash("sha256").update(data).digest("hex"), quote: quoteIn(data.toString("utf8"), evidence.quote) };
+	} catch {
+		return { file: "unreadable", sha256: null, quote: false };
+	}
 }

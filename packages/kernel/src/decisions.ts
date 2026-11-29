@@ -603,7 +603,7 @@ function alive(pid: number): boolean {
  * between its read and its write. A lock that this kernel did not write (for example a directory) is never removed.
  * fn gets held(): it throws when the lock is no longer the lock of this process; call it before the write.
  */
-function withLock<T>(path: string, fn: (held: () => void) => T): T {
+export function withLock<T>(path: string, fn: (held: () => void) => T): T {
 	const lock = `${path}.lock`;
 	const token = `pid:${process.pid}:${randomBytes(6).toString("hex")}:${hostname()}`;
 	const end = Date.now() + DECISION_LOCK.wait_ms;
