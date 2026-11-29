@@ -5,6 +5,8 @@
 // adapter gets their paths in SIMRA_TECHNOLOGY_DIR, separated by ":", in search order. The directories of the adapters
 // that an adapter uses (manifest uses_adapters) are mounted read-only too; the adapter gets them in SIMRA_ADAPTER_DIRS
 // as "name=path" entries separated by ":".
+// The runner alone sets these two variables. The record of the environment (experiment.json) has the directories that
+// the adapter gets: technology_dirs and uses_adapters. An "env" of the configuration that sets one of them is an error.
 
 import { execFileSync } from "node:child_process";
 import type { ContainerEngine, EnvironmentConfig } from "./config.ts";
@@ -48,10 +50,21 @@ export function containerUser(engine: ContainerEngine): string {
 	return `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`;
 }
 
+/** The variables that the runner sets for the adapter, and where their value comes from. */
+const RUNNER_VARIABLES: Record<string, string> = {
+	SIMRA_TECHNOLOGY_DIR: "technology_dirs of the configuration (simra.config.json or simra.local.json)",
+	SIMRA_ADAPTER_DIRS: "uses_adapters of the adapter manifest",
+};
+
 export function buildInvocation(req: InvocationRequest): Invocation {
 	const { config } = req;
 	const pin = config.cpus ? ["taskset", "-c", config.cpus] : [];
 	const env = config.env ?? {};
+	// A value of "env" for one of these variables never reached the adapter as it was written: it is an error, not a
+	// record of a search path that the adapter did not get.
+	for (const [name, source] of Object.entries(RUNNER_VARIABLES)) {
+		if (name in env) throw new Error(`environment "${req.name}": env must not set ${name}. The runner sets it from ${source}.`);
+	}
 	const technologyDirs = req.technologyDirs ?? [];
 	const used = Object.entries(req.usedAdapterDirs ?? {});
 	const technology = {
@@ -60,14 +73,24 @@ export function buildInvocation(req: InvocationRequest): Invocation {
 	};
 	// A project environment must not override the user's opt-out, including in detached supervisors.
 	const analyticsPolicy = analyticsDisabled() ? { SIMRA_NO_ANALYTICS: "1" } : {};
+	// The record has the values that the adapter gets: the configured variables (with the opt-out, when it replaces a
+	// configured value), the technology directories in search order, and the directories of the used adapters.
+	const recorded = {
+		env: Object.fromEntries(Object.entries(env).map(([k, v]) => [k, (analyticsPolicy as Record<string, string>)[k] ?? v])),
+		technology_dirs: [...technologyDirs],
+		uses_adapters: Object.fromEntries(used),
+	};
 
 	if (config.kind === "local") {
 		const argv = [...pin, ...req.adapterCommand];
+		// A value of these variables in the environment of this process is not passed on: the adapter gets the directories of the record.
+		const inherited: NodeJS.ProcessEnv = { ...process.env };
+		for (const name of Object.keys(RUNNER_VARIABLES)) delete inherited[name];
 		return {
 			command: argv[0],
 			args: argv.slice(1),
-			env: { ...process.env, ...env, ...technology, ...analyticsPolicy },
-			record: { name: req.name, kind: "local", cpus: config.cpus ?? null, env },
+			env: { ...inherited, ...env, ...technology, ...analyticsPolicy },
+			record: { name: req.name, kind: "local", cpus: config.cpus ?? null, ...recorded },
 		};
 	}
 
@@ -107,7 +130,7 @@ export function buildInvocation(req: InvocationRequest): Invocation {
 			command: engine,
 			args,
 			env: process.env,
-			record: { name: req.name, kind: "container", engine, image: config.image, image_id: imageId, cpus: config.cpus ?? null, env },
+			record: { name: req.name, kind: "container", engine, image: config.image, image_id: imageId, cpus: config.cpus ?? null, ...recorded },
 		};
 	}
 

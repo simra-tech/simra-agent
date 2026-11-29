@@ -4,7 +4,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -51,6 +52,15 @@ async function until(what: string, check: () => boolean, ms = 15_000): Promise<v
 		await sleep(50);
 	}
 }
+
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 test("the lock path: SIMRA_HEAVY_LOCK, else a directory in the home folder", () => {
 	assert.equal(heavyLockDir({ SIMRA_HEAVY_LOCK: "/tmp/x/heavy.lock" }), "/tmp/x/heavy.lock");
@@ -170,6 +180,134 @@ test("negative control: a run that is not heavy does not wait for the lock; a bl
 	const blocking = await runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "ok" } });
 	assert.equal(blocking.result.status, "completed");
 	assert.deepEqual(readInbox(root), []);
+});
+
+test("a heavy run whose caller cancelled before the start takes no ticket and no lock, and its adapter does not start", async (t) => {
+	const { root, lock } = setup(t);
+	const controller = new AbortController();
+	controller.abort();
+	const run = (signal: AbortSignal) => runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "ok" }, heavy: true, signal });
+	const cancelled = await run(controller.signal);
+	assert.equal(cancelled.result.status, "cancelled");
+	assert.deepEqual(cancelled.result.errors, ["the run was cancelled before the adapter started: the adapter did not start"]);
+	assert.equal(cancelled.result.queued_s, undefined, "the run did not wait in the queue");
+	assert.equal(existsSync(join(cancelled.dir, "response.json")), false, "the adapter started");
+	assert.equal(existsSync(`${lock}.queue`), false, "the run made a ticket");
+	assert.equal(heavyQueue(lock).holder, null);
+	// Negative control: the same heavy run with a live signal takes the lock, completes and gives the lock back.
+	const normal = await run(new AbortController().signal);
+	assert.equal(normal.result.status, "completed");
+	assert.equal(typeof normal.result.queued_s, "number");
+	assert.equal(heavyQueue(lock).holder, null);
+});
+
+test("a cancelled heavy run stops the tool that its adapter started, and keeps the lock until the tool is gone", async (t) => {
+	const { root, lock } = setup(t);
+	const pidFile = join(root, "tool.pid");
+	const stoppedFile = join(root, "tool.stopped");
+	const toolPid = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0);
+	t.after(() => {
+		if (toolPid() > 0 && alive(toolPid())) process.kill(toolPid(), "SIGKILL");
+	});
+	// The adapter starts a tool process that stays. The tool writes, when it is stopped, whether the lock was still held.
+	const controller = new AbortController();
+	const first = runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "tool", pid_file: pidFile, stopped_file: stoppedFile, watch: lock }, heavy: true, signal: controller.signal });
+	await until("the tool of the adapter runs", () => toolPid() > 0);
+	const tool = toolPid();
+	assert.ok(alive(tool));
+	// status.json names the adapter while it runs: its pid is the id of the process group of the job.
+	const [id] = readdirSync(join(root, "simra", "experiments"));
+	const adapter = readStatus(root, id)?.adapter_pid;
+	assert.ok(typeof adapter === "number" && adapter !== tool && alive(adapter), `adapter_pid is ${adapter}`);
+	controller.abort();
+	const cancelled = await first;
+	assert.equal(cancelled.result.status, "cancelled");
+	assert.deepEqual(cancelled.result.errors, ["the run was cancelled"]);
+	assert.equal(alive(tool), false, "the run was recorded as cancelled while the tool of its adapter still ran");
+	assert.deepEqual(JSON.parse(readFileSync(stoppedFile, "utf8")), { watch_exists: true }, "the lock was given back before the tool was stopped");
+	assert.equal(heavyQueue(lock).holder, null);
+	assert.equal(readStatus(root, id)?.adapter_pid, undefined);
+	// Negative control: a tool that ends on its own is not stopped: the run completes, and the next heavy job gets the lock.
+	rmSync(stoppedFile);
+	const normal = await runExperiment({ root, adapter: "fake", operation: "run", inputs: { mode: "tool", pid_file: pidFile, stopped_file: stoppedFile, seconds: 0 }, heavy: true });
+	assert.equal(normal.result.status, "completed");
+	assert.deepEqual(normal.result.measurements.x, { value: 1.5, unit: "V", status: "measured" });
+	assert.equal(existsSync(stoppedFile), false, "the tool of the normal run was stopped");
+	assert.equal(heavyQueue(lock).holder, null);
+});
+
+test("a queued run whose supervisor is gone: simra inbox and simra list find it without its id, as an error", async (t) => {
+	const { root, lock } = setup(t);
+	mkdirSync(lock, { recursive: true }); // another tool holds the lock for the whole test: the run stays in the queue
+	const simra = (...args: string[]) => spawnSync(process.execPath, [cli, "--root", root, ...args], { encoding: "utf8", env: { ...process.env, SIMRA_NO_ANALYTICS: "1" } }).stdout;
+	const queued = await start(root, { mode: "ok" }, true);
+	await until("the supervisor waits in the queue", () => heavyQueue(lock).waiting.some((w) => w.experiment === queued.id));
+	// Negative control: while the supervisor lives, the run is queued, it has no result, and it is not in the inbox.
+	assert.match(simra("list"), new RegExp(`^${queued.id}  queued  fake\\.run`, "m"));
+	assert.match(simra("inbox"), new RegExp(`^inbox: no ended run waits for a read\\n[^]*waiting 1: experiment ${queued.id} `));
+	assert.equal(existsSync(join(queued.dir, "result.json")), false);
+
+	const supervisor = readStatus(root, queued.id)?.pid as number;
+	process.kill(supervisor, "SIGKILL");
+	await until("the supervisor is gone", () => !alive(supervisor));
+	// A new process that knows no id: the inbox names the run, and the list has its status.
+	const inbox = simra("inbox");
+	assert.match(inbox, new RegExp(`^inbox: 1 detached run ended and its result was not read\\n {2}${queued.id} fake\\.run: error, ended .*, heavy job \\(heavy test\\)\\nread: simra wait`));
+	assert.doesNotMatch(inbox, /waiting 1:/);
+	assert.match(simra("list"), new RegExp(`^${queued.id}  error  fake\\.run`, "m"));
+	const recorded = result(root, queued.id);
+	assert.equal(recorded.status, "error");
+	assert.match(recorded.errors[0], new RegExp(`^the supervisor process \\(pid ${supervisor}\\) ended before it wrote result\\.json, while the run waited for the heavy-job lock \\(the adapter did not start\\); this was recorded at .*start it again as a new experiment\\.$`));
+	assert.equal(existsSync(join(queued.dir, "response.json")), false);
+	assert.equal(readStatus(root, queued.id)?.status, "error");
+	// A second read changes nothing: one marker, the same result.
+	assert.deepEqual(readInbox(root).map((m) => [m.experiment, m.status, m.heavy]), [[queued.id, "error", true]]);
+	simra("inbox");
+	assert.deepEqual(result(root, queued.id), recorded);
+	assert.equal(readInbox(root).length, 1);
+	// A wait reads the result and takes the run out of the inbox.
+	const [outcome] = await waitExperiments(root, [queued.id], { timeoutS: 0 });
+	assert.equal(outcome.status, "error");
+	assert.deepEqual(outcome.result, recorded);
+	assert.deepEqual(readInbox(root), []);
+});
+
+test("an adapter that changes while its run waits in the queue does not start: the result is not from files that the record does not name", async (t) => {
+	const { root, lock } = setup(t);
+	// Adapters of the design root: a copy of the fake adapter, and an adapter "outer" with the same code that uses it.
+	const adapters = join(root, "adapters");
+	cpSync(join(fixtures, "adapters", "fake"), join(adapters, "fake"), { recursive: true });
+	mkdirSync(join(adapters, "outer"));
+	cpSync(join(adapters, "fake", "fake.mjs"), join(adapters, "outer", "outer.mjs"));
+	writeFileSync(join(adapters, "outer", "adapter.json"), JSON.stringify({ contract: "simra.adapter/0", name: "outer", version: "1", command: ["node", "{adapter_dir}/outer.mjs"], uses_adapters: ["fake"], operations: { run: { description: "Test adapter. The code of the fake adapter." } } }));
+	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ adapter_dirs: [adapters] }));
+	const own = join(adapters, "outer", "outer.mjs");
+	const used = join(adapters, "fake", "fake.mjs");
+	const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex").slice(0, 12);
+	const recorded = sha(own);
+
+	mkdirSync(lock, { recursive: true }); // another tool holds the lock: the run waits in the queue
+	const queued = await runExperiment({ root, adapter: "outer", operation: "run", inputs: { mode: "ok" }, heavy: true, detached: true });
+	await until("the run waits in the queue", () => heavyQueue(lock).waiting.length === 1);
+	assert.equal(queued.experiment.adapter.files.find((f) => f.path === "outer.mjs")?.sha256.slice(0, 12), recorded);
+	// The adapter changes: it now gives 0.5 V, not 1.5 V. A file of the adapter that it uses changes too.
+	writeFileSync(own, readFileSync(own, "utf8").replace("value: 1.5", "value: 0.5"));
+	writeFileSync(used, `${readFileSync(used, "utf8")}\n// changed\n`);
+	assert.notEqual(sha(own), recorded);
+	rmSync(lock, { recursive: true });
+	const [outcome] = await waitExperiments(root, [queued.id], { timeoutS: 30 });
+	assert.equal(outcome.status, "error");
+	assert.equal(outcome.result?.errors[0], `the adapter did not start: 2 adapter files changed after the experiment was recorded (outer.mjs: recorded sha256:${recorded}, now sha256:${sha(own)}; fake/fake.mjs: recorded sha256:${recorded}, now sha256:${sha(used)}). Start the run again: the new experiment records the files that run.`);
+	assert.deepEqual(outcome.result?.measurements, {});
+	assert.equal(existsSync(join(queued.dir, "response.json")), false, "the changed adapter ran");
+	assert.equal(heavyQueue(lock).holder, null);
+	// Negative control: a new run records the files as they are now, and completes with the result of these files.
+	const again = await runExperiment({ root, adapter: "outer", operation: "run", inputs: { mode: "ok" }, heavy: true });
+	assert.equal(again.result.status, "completed");
+	assert.deepEqual(again.result.errors, []);
+	assert.equal(again.result.measurements.x.value, 0.5);
+	assert.equal(again.experiment.adapter.files.find((f) => f.path === "outer.mjs")?.sha256.slice(0, 12), sha(own));
+	assert.equal(again.experiment.adapter.uses?.fake.files.find((f) => f.path === "fake.mjs")?.sha256.slice(0, 12), sha(used));
 });
 
 test("heavy_operations of the configuration makes an operation heavy; a queued run that is stopped is cancelled", async (t) => {

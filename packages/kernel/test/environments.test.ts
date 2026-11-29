@@ -64,7 +64,7 @@ test("a container environment runs podman as container root by default", (t) => 
 	assert.deepEqual(inv.args.slice(inv.args.indexOf("-u"), inv.args.indexOf("-u") + 2), ["-u", "0:0"]);
 	assert.deepEqual(inv.args.slice(inv.args.indexOf(IMAGE_ID)), [IMAGE_ID, "taskset", "-c", "0-1", ...request({}).adapterCommand]);
 	assert.ok(inv.args.includes("/designs/ota:/designs/ota") && inv.args.includes("/adapters/ngspice:/adapters/ngspice:ro"));
-	assert.deepEqual(inv.record, { name: "eda", kind: "container", engine: "podman", image: "eda:1", image_id: IMAGE_ID, cpus: "0-1", env: { HOME: "/tmp" } });
+	assert.deepEqual(inv.record, { name: "eda", kind: "container", engine: "podman", image: "eda:1", image_id: IMAGE_ID, cpus: "0-1", env: { HOME: "/tmp" }, technology_dirs: [], uses_adapters: {} });
 });
 
 test("docker runs as the host user, so files keep the user's ownership", (t) => {
@@ -102,4 +102,57 @@ test("the adapters that an adapter uses are mounted read-only and named in SIMRA
 	assert.ok(!buildInvocation(request({})).args.some((a) => a.includes("SIMRA_ADAPTER_DIRS")));
 	const local = buildInvocation({ ...request({}), config: { kind: "local" } as never, usedAdapterDirs: { ngspice: "/a/ngspice" } });
 	assert.equal(local.env.SIMRA_ADAPTER_DIRS, "ngspice=/a/ngspice");
+});
+
+test("the record of the environment has the technology directories and the used adapters that the adapter gets", (t) => {
+	fakeEngines(t);
+	const technologyDirs = ["/project/technologies", "/simra/technologies"];
+	const usedAdapterDirs = { ngspice: "/simra/adapters/ngspice" };
+	const local = buildInvocation({ ...request({ kind: "local" }), technologyDirs, usedAdapterDirs });
+	const container = buildInvocation({ ...request({ engine: "docker" }), technologyDirs, usedAdapterDirs });
+	for (const inv of [local, container]) {
+		assert.deepEqual(inv.record.technology_dirs, technologyDirs);
+		assert.deepEqual(inv.record.uses_adapters, usedAdapterDirs);
+		assert.deepEqual(inv.record.env, { HOME: "/tmp" });
+	}
+	// The record and the adapter have the same value: the variable of the local process, the -e argument of the container.
+	assert.equal(local.env.SIMRA_TECHNOLOGY_DIR, (local.record.technology_dirs as string[]).join(":"));
+	assert.ok(container.args.includes(`SIMRA_TECHNOLOGY_DIR=${(container.record.technology_dirs as string[]).join(":")}`));
+	assert.equal(container.args.filter((a) => a.startsWith("SIMRA_TECHNOLOGY_DIR=")).length, 1);
+});
+
+test("an env of the configuration that sets a variable of the runner is an error, not a record that differs from the run", (t) => {
+	fakeEngines(t);
+	const technologyDirs = ["/simra/technologies"];
+	for (const kind of ["local", "container"]) {
+		assert.throws(
+			() => buildInvocation({ ...request({ kind, env: { SIMRA_TECHNOLOGY_DIR: "/custom-only" } }), technologyDirs }),
+			/environment "eda": env must not set SIMRA_TECHNOLOGY_DIR\. The runner sets it from technology_dirs of the configuration/,
+		);
+		// Also when the runner has no directory to give: the value would reach a local adapter and no container.
+		assert.throws(() => buildInvocation(request({ kind, env: { SIMRA_TECHNOLOGY_DIR: "/custom-only" } })), /env must not set SIMRA_TECHNOLOGY_DIR/);
+		assert.throws(() => buildInvocation(request({ kind, env: { SIMRA_ADAPTER_DIRS: "ngspice=/other" } })), /env must not set SIMRA_ADAPTER_DIRS\. The runner sets it from uses_adapters of the adapter manifest/);
+		// Negative control: another variable is passed on and recorded.
+		const inv = buildInvocation({ ...request({ kind, env: { PDK_ROOT: "/pdk" } }), technologyDirs });
+		assert.deepEqual(inv.record.env, { PDK_ROOT: "/pdk" });
+		assert.ok(kind === "local" ? inv.env.PDK_ROOT === "/pdk" : inv.args.includes("PDK_ROOT=/pdk"));
+	}
+});
+
+test("a variable of the runner in the environment of this process does not reach a local adapter", (t) => {
+	const before = [process.env.SIMRA_TECHNOLOGY_DIR, process.env.SIMRA_ADAPTER_DIRS];
+	process.env.SIMRA_TECHNOLOGY_DIR = "/from-the-shell";
+	process.env.SIMRA_ADAPTER_DIRS = "ngspice=/from-the-shell";
+	t.after(() => {
+		for (const [k, name] of ["SIMRA_TECHNOLOGY_DIR", "SIMRA_ADAPTER_DIRS"].entries()) {
+			if (before[k] === undefined) delete process.env[name];
+			else process.env[name] = before[k];
+		}
+	});
+	const none = buildInvocation(request({ kind: "local" }));
+	assert.deepEqual([none.record.technology_dirs, none.env.SIMRA_TECHNOLOGY_DIR, none.env.SIMRA_ADAPTER_DIRS], [[], undefined, undefined]);
+	// Negative control: the directories of the runner are given, and the other variables of the process are passed on.
+	const some = buildInvocation({ ...request({ kind: "local" }), technologyDirs: ["/simra/technologies"] });
+	assert.equal(some.env.SIMRA_TECHNOLOGY_DIR, "/simra/technologies");
+	assert.equal(some.env.PATH, process.env.PATH);
 });

@@ -51,9 +51,20 @@ export interface ExperimentRecord {
 	id: string;
 	created_at: string;
 	purpose: string | null;
-	adapter: { name: string; version: string; dir: string; files: FileHash[] };
+	/**
+	 * The adapter and the hash of each of its files when the experiment was recorded. uses: the same for each adapter
+	 * that this adapter uses (manifest uses_adapters). The runner hashes the files again when the adapter is about to
+	 * start: the adapter does not start when they changed.
+	 */
+	adapter: { name: string; version: string; dir: string; files: FileHash[]; uses?: Record<string, { dir: string; files: FileHash[] }> };
 	operation: string;
 	inputs: Record<string, unknown>;
+	/**
+	 * The environment of the run (see environments.ts): name, kind, cpus, env (the configured variables), and for a
+	 * container the engine and the image. technology_dirs: the directories of SIMRA_TECHNOLOGY_DIR as the adapter gets
+	 * them, in search order. uses_adapters: the directories of SIMRA_ADAPTER_DIRS by name. A record of an earlier
+	 * kernel has no technology_dirs and no uses_adapters: it does not say which directories the adapter got.
+	 */
 	environment: Record<string, unknown>;
 	design: { root: string; git_commit: string | null; git_dirty: boolean | null };
 	simra: { kernel_version: string };
@@ -92,8 +103,13 @@ export interface ResultRecord {
 	diagnostics: Diagnostic[];
 	/** Optional: lines of a short answer that the summary prints as they are (contract field "report"). */
 	report?: string[];
-	/** Optional: the sha256 of the pass rule that the run started with (a copy of experiment.json pass_rule.sha256). */
-	pass_rule_sha256?: string;
+	/**
+	 * The sha256 of the pass rule that the run started with (a copy of experiment.json pass_rule.sha256), or null for
+	 * a run that started without a pass rule. The runner writes it. A result without the field says nothing about the
+	 * rule: a result of an earlier kernel for a run without a rule, or a result that a wait wrote for a run whose
+	 * process was gone.
+	 */
+	pass_rule_sha256?: string | null;
 	/** Optional: for a heavy job, the seconds that the run waited for the heavy-job lock before it started. */
 	queued_s?: number;
 	logs: { adapter_stdout: string; adapter_stderr: string };
@@ -116,6 +132,11 @@ export interface StatusRecord {
 	finished_at: string | null;
 	/** For the status "queued": who holds the heavy-job lock, as the queue saw it last. */
 	waiting_for?: string;
+	/**
+	 * While the adapter runs: its pid. The adapter is the leader of a process group of its own, so the pid is also the
+	 * id of the group of the adapter and of the processes that it started. A record of an earlier kernel has no such field.
+	 */
+	adapter_pid?: number;
 }
 
 export function experimentsDir(root: string): string {

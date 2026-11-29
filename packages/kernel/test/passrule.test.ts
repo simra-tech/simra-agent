@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type ExperimentRecord, formatOutcome, passRuleFlags, type ResultRecord, runExperiment, runJobs, sha256Text, waitExperiments } from "../src/index.ts";
+import { type ExperimentRecord, formatOutcome, passRuleFlags, passRuleOrigin, recordPassRule, type ResultRecord, runExperiment, runJobs, sha256Text, waitExperiments } from "../src/index.ts";
 
 const fixtures = new URL("./fixtures/", import.meta.url).pathname;
 const cli = new URL("../src/cli.ts", import.meta.url).pathname;
@@ -44,7 +44,9 @@ test("negative control: a run without a pass rule has no pass rule lines, and th
 	const root = designRoot(t);
 	const plain = await run(root);
 	assert.equal(plain.experiment.pass_rule, undefined);
-	assert.equal(plain.result.pass_rule_sha256, undefined);
+	// result.json says that the run started without a rule.
+	assert.equal(plain.result.pass_rule_sha256, null);
+	assert.equal(json<ResultRecord>(root, plain.id, "result.json").pass_rule_sha256, null);
 	assert.doesNotMatch(formatOutcome(root, plain.experiment, plain.result), /pass rule/i);
 	writeFileSync(join(root, "pass.md"), "worst slack >= 0\n");
 	await run(root, { file: "pass.md" });
@@ -135,6 +137,46 @@ test("a pass rule that is removed from experiment.json after the run is flagged,
 	// Negative control: a run that never had a pass rule has no flag.
 	const plain = await run(root);
 	assert.deepEqual(passRuleFlags(root, plain.experiment, plain.result), []);
+});
+
+test("a pass rule that is added to experiment.json after the run is flagged, and the summary does not say \"before the run\"", async (t) => {
+	const root = designRoot(t);
+	const simra = (...args: string[]) => spawnSync(process.execPath, [cli, "--root", root, ...args], { encoding: "utf8", env: { ...process.env, SIMRA_NO_ANALYTICS: "1" } }).stdout;
+	const done = await run(root);
+	// The rule is written after the result exists, in the form of a rule that the runner records.
+	const edited = json<ExperimentRecord>(root, done.id, "experiment.json");
+	edited.pass_rule = recordPassRule(root, { text: "x >= 1 V" });
+	writeFileSync(join(root, "simra/experiments", done.id, "experiment.json"), JSON.stringify(edited));
+	const flags = passRuleFlags(root, edited, done.result);
+	assert.equal(flags.length, 2);
+	assert.match(flags[0], /^PASS RULE CHANGED: experiment\.json has a pass rule \(sha256:[0-9a-f]{12}\); the run started without a pass rule \(result\.json\)\. The rule was added to the record after the run started\.$/);
+	assert.match(flags[1], /^PASS RULE CHANGED: the pass rule has the time .*; experiment\.json was made at .*, before it\./);
+	assert.equal(passRuleOrigin(edited, done.result), "changed");
+	const show = simra("show", done.id);
+	assert.match(show, /^pass rule: "x >= 1 V" sha256:[0-9a-f]{12}, recorded .* \(the record changed after the run started\)$/m);
+	assert.doesNotMatch(show, /\(before the run\)/);
+	assert.match(show, /^PASS RULE CHANGED: experiment\.json has a pass rule/m);
+	assert.match(simra("digest"), /^PASS RULE: 1 changed, 0 failed$/m);
+	// A rule with an early time in the record: result.json still says that the run started without a rule.
+	const early = { ...edited, pass_rule: { ...edited.pass_rule, recorded_at: "2000-01-01T00:00:00.000Z" } } as ExperimentRecord;
+	assert.equal(passRuleFlags(root, early, done.result).length, 1);
+	assert.equal(passRuleOrigin(early, done.result), "changed");
+
+	// A result without the field (an earlier kernel wrote none for a run without a rule) proves nothing.
+	const legacy = { ...done.result };
+	delete legacy.pass_rule_sha256;
+	assert.match(passRuleFlags(root, edited, legacy).join("\n"), /the pass rule has the time/, "the time of the rule is after the record");
+	assert.deepEqual(passRuleFlags(root, early, legacy), []);
+	assert.equal(passRuleOrigin(early, legacy), "unverified");
+	const summary = formatOutcome(root, early, legacy);
+	assert.match(summary, /^pass rule: "x >= 1 V" sha256:[0-9a-f]{12}, recorded 2000-01-01T00:00:00\.000Z \(not verified: result\.json has no copy of the hash\)$/m);
+	assert.doesNotMatch(summary, /\(before the run\)/);
+
+	// Negative control: a run that started with the rule says "before the run", and has no flag.
+	const ruled = await run(root, { text: "x >= 1 V" });
+	assert.equal(passRuleOrigin(ruled.experiment, ruled.result), "before_run");
+	assert.deepEqual(passRuleFlags(root, ruled.experiment, ruled.result), []);
+	assert.match(simra("show", ruled.id), /^pass rule: "x >= 1 V" sha256:[0-9a-f]{12}, recorded .* \(before the run\)$/m);
 });
 
 test("a rule file: the record keeps the wording, so a later change of the file does not lose it", async (t) => {

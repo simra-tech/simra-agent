@@ -17,7 +17,10 @@ export interface EnvironmentConfig {
 	image_id?: string;
 	/** CPU list for taskset, for example "121-123,127". */
 	cpus?: string;
-	/** Environment variables for the adapter process. */
+	/**
+	 * Environment variables for the adapter process. SIMRA_TECHNOLOGY_DIR and SIMRA_ADAPTER_DIRS are not allowed: the
+	 * runner sets them (from technology_dirs, and from uses_adapters of the adapter manifest).
+	 */
 	env?: Record<string, string>;
 }
 

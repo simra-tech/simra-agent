@@ -2,7 +2,11 @@
 // A rule is a text or a file of the design root. The record has its sha256. Three changes are flagged:
 //   - an earlier run with a result used another rule under the same key (the rule changed after results existed);
 //   - the rule file changed after the run started;
-//   - the rule in experiment.json is not the rule that the runner copied into result.json.
+//   - the rule in experiment.json is not the rule that the runner copied into result.json: another hash, a rule where
+//     the run started without one, or a rule with a time after the experiment was recorded.
+// result.json says what the run started with: pass_rule_sha256 is the hash of the rule, or null for a run without a
+// rule. A result without the field (an earlier kernel, or a result that a wait wrote for a run whose process was gone)
+// says nothing: a rule in experiment.json is then "not verified", not "before the run".
 // The check reads the records and hashes files, as the design record does (record.ts). It runs no tool.
 
 import { createHash } from "node:crypto";
@@ -111,11 +115,40 @@ function earlierRules(root: string, rule: PassRuleRecord): PassRuleChange[] {
 	return out;
 }
 
-/** `pass rule: <key or text> sha256:<12 chars>, recorded <time> (before the run)`. */
-export function formatPassRule(rule: PassRuleRecord): string {
+/**
+ * What the records show about the time of the rule of experiment.json:
+ *   "before_run"  the run has no result yet, or result.json has the hash of this rule (the runner copied it at the start)
+ *   "unverified"  result.json has no field pass_rule_sha256: nothing shows that the run started with this rule
+ *   "changed"     the rule is not the rule of the start: result.json has another hash or says that the run had no rule,
+ *                 or the rule has a time after the experiment was recorded
+ */
+export type PassRuleOrigin = "before_run" | "unverified" | "changed";
+
+/** true when the rule has a time after the time of the experiment record. The runner records the rule first. */
+function recordedLate(rule: PassRuleRecord, experiment: Pick<ExperimentRecord, "created_at">): boolean {
+	return Date.parse(rule.recorded_at) > Date.parse(experiment.created_at);
+}
+
+/** See PassRuleOrigin. The experiment must have a pass rule. */
+export function passRuleOrigin(experiment: ExperimentRecord, result: ResultRecord | null): PassRuleOrigin {
+	const rule = experiment.pass_rule as PassRuleRecord;
+	if (recordedLate(rule, experiment)) return "changed";
+	if (!result) return "before_run";
+	if (result.pass_rule_sha256 === undefined) return "unverified";
+	return result.pass_rule_sha256 === rule.sha256 ? "before_run" : "changed";
+}
+
+const ORIGIN_TEXT: Record<PassRuleOrigin, string> = {
+	before_run: "before the run",
+	unverified: "not verified: result.json has no copy of the hash",
+	changed: "the record changed after the run started",
+};
+
+/** `pass rule: <key or text> sha256:<12 chars>, recorded <time> (before the run)`. The words in brackets follow the origin. */
+export function formatPassRule(rule: PassRuleRecord, origin: PassRuleOrigin = "before_run"): string {
 	const what = rule.file ? `file ${rule.file}` : `"${(rule.text ?? "").trim().split("\n")[0].slice(0, 100)}"`;
 	const id = rule.key !== null && rule.key !== rule.file ? `${rule.key}: ` : "";
-	return `pass rule: ${id}${what} sha256:${rule.sha256.slice(0, 12)}, recorded ${rule.recorded_at} (before the run)`;
+	return `pass rule: ${id}${what} sha256:${rule.sha256.slice(0, 12)}, recorded ${rule.recorded_at} (${ORIGIN_TEXT[origin]})`;
 }
 
 /**
@@ -140,8 +173,14 @@ export function passRuleFlags(root: string, experiment: ExperimentRecord, result
 	} else if (rule.text !== undefined && sha256Text(rule.text) !== rule.sha256) {
 		out.push("PASS RULE CHANGED: the rule text in experiment.json does not have the recorded sha256. The record was changed after the run started.");
 	}
-	if (result && result.pass_rule_sha256 !== undefined && result.pass_rule_sha256 !== rule.sha256) {
+	if (result && typeof result.pass_rule_sha256 === "string" && result.pass_rule_sha256 !== rule.sha256) {
 		out.push(`PASS RULE CHANGED: experiment.json has sha256:${rule.sha256.slice(0, 12)}; the run started with sha256:${result.pass_rule_sha256.slice(0, 12)} (result.json). The record was changed after the run started.`);
+	}
+	if (result && result.pass_rule_sha256 === null) {
+		out.push(`PASS RULE CHANGED: experiment.json has a pass rule (sha256:${rule.sha256.slice(0, 12)}); the run started without a pass rule (result.json). The rule was added to the record after the run started.`);
+	}
+	if (recordedLate(rule, experiment)) {
+		out.push(`PASS RULE CHANGED: the pass rule has the time ${rule.recorded_at}; experiment.json was made at ${experiment.created_at}, before it. The rule was added to the record after the run was recorded.`);
 	}
 	return out;
 }

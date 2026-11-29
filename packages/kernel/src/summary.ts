@@ -4,7 +4,7 @@
 import { join, relative } from "node:path";
 import type { RuntimeEstimate } from "./estimate.ts";
 import { experimentDecisionFlags, formatCited, listDecisions, verdictDecisionFlags } from "./decisions.ts";
-import { formatPassRule, passRuleFlags } from "./passrule.ts";
+import { formatPassRule, passRuleFlags, passRuleOrigin } from "./passrule.ts";
 import { formatStale, staleInputs } from "./record.ts";
 import { type CommandRun, experimentDir, type ExperimentRecord, type ResultRecord } from "./records.ts";
 import { formatTouchstone } from "./touchstone.ts";
@@ -32,7 +32,7 @@ export function formatEstimate(e: RuntimeEstimate): string {
 
 /** The pass rule of the run and its flags: nothing for a run without a pass rule. */
 function passRuleLines(root: string, experiment: ExperimentRecord, result: ResultRecord | null): string[] {
-	return [...(experiment.pass_rule ? [formatPassRule(experiment.pass_rule)] : []), ...passRuleFlags(root, experiment, result)];
+	return [...(experiment.pass_rule ? [formatPassRule(experiment.pass_rule, passRuleOrigin(experiment, result))] : []), ...passRuleFlags(root, experiment, result)];
 }
 
 /**
