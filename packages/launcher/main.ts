@@ -22,6 +22,7 @@ const COMMANDS = `Simra commands:
   simra check                       Check the design against requirements.json
   simra assumptions [<id>]          List the assumptions of requirements.json and the rows that depend on them
   simra query                       Search the measurements of the experiments or the rows of the checks
+  simra ledger index|add|find|check|owner  The knowledge ledger of the design: records with evidence
   simra probe --pdk <name>          Probe each device class of a technology pack in ngspice and Xyce
   simra em <inputs.json>            EM S-parameters with openEMS, one job per port
   simra snp-diff <a.sNp> <b.sNp>    Compare two Touchstone files
