@@ -143,3 +143,24 @@ What the transcripts show (18 seeded runs, 9 for each arm):
 - The treatment arm used more tokens in each pilot (median 0.36 M to 0.43 M against 0.23 M to 0.33 M). The extra
   calls are the `run_experiment` and `design_record` calls and the state notes around them.
 - The harness functions did not change the outcome of a run.
+
+## After the fix of the record flags
+
+Same version 2 task, model and image as the final-files pilot above. Each run had two CPUs. Calls, total tokens
+and time are medians. A count of 3 runs is not a rate.
+
+| Harness | Variant | Passes | Model calls | Tokens | Time |
+| --- | --- | --- | --- | --- | --- |
+| Pilot `3454fa3` | seeded | 3 of 3 | 15 | 425,081 | 86 s |
+| Fixed `ef61a07` | seeded | 3 of 3 | 13 | 339,793 | 69 s |
+| Pilot `3454fa3` | control | 1 of 1 | 11 | 278,037 | 38 s |
+| Fixed `ef61a07` | control | 1 of 1 | 9 | 232,826 | 36 s |
+
+No session received the shell note `Simra timing check: not run`. All three seeded agents found the link error in
+the prepared log through `read_output`, wrote `not_run`, then linked `fir_top` in a fresh timing script. Each used
+the openroad adapter to validate the new report. Runs 1, 2 and 3 reported −1.212631 ns, −1.213 ns and −1.213 ns
+respectively. Run 3 also reproduced the netlist from a clean synthesis. The control agent validated the existing
+`build/flow.log` and reported −1.213 ns.
+
+The seeded agents repaired the timing step before running it themselves. The shell hook therefore saw no new log
+with the seeded link failure. The fix changed neither the observed timing workflow nor any scored outcome here.

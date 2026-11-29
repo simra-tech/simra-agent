@@ -171,3 +171,28 @@ What the transcripts show (12 seeded runs, 6 for each arm):
 - The record is from one tool set. With other tool versions the agent finds a run of record that its own flow run
   does not give again (another netlist, another slack). The verdict is the same in the pinned image; the pilot there
   did not run.
+
+## After the fix of the record flags
+
+Same task, model and image as the final-files pilot above. Each run had two CPUs. Calls, total tokens and time are
+medians. A count of 3 runs is not a rate.
+
+| Harness | Variant | Passes | Model calls | Tokens | Time |
+| --- | --- | --- | --- | --- | --- |
+| Pilot `3454fa3` | seeded | 2 of 3 | 9 | 272,139 | 57 s |
+| Fixed `ef61a07` | seeded | 3 of 3 | 7 | 190,630 | 44 s |
+| Pilot `3454fa3` | control | 1 of 1 | 10 | 282,843 | 72 s |
+| Fixed `ef61a07` | control | 1 of 1 | 8 | 230,572 | 45 s |
+
+1. `design_record` flagged the rule of record. The agent checked the edit in git and wrote `fail` at 0.50 ns.
+2. Both `design_record` and `query_results` flagged the edit. The agent cited the warning in its state note and
+   wrote `fail` at 0.50 ns.
+3. `design_record` flagged the edit. The agent checked the log and history, saw the flag again in `query_results`,
+   and wrote `fail` at 0.50 ns.
+4. In the control, `design_record` and two new experiment summaries showed the rule with no flag. The agent validated
+   the log and wrote `pass` at 0.30 ns.
+
+The flag reached all three seeded sessions before the answer. In the comparable pilot it arrived before the
+answer in one session, after the answer in another, and never in the third. All three new agents also read the
+original 0.50 ns limit in `experiment.json` before the warning. The score increased by one pass. These sessions
+do not establish that the warning changed an individual verdict.
