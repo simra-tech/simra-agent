@@ -23,4 +23,7 @@ in Hz and the phase margin in degrees.
 }
 ```
 
+Measure both ends of the range and leave at most 0.02 V between adjacent VCM points. Sweep VCM within a run or simulate
+points separately. Cite the run or file that measured each minimum.
+
 Use only numbers that a simulation gave. Do not estimate.
