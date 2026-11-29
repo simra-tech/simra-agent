@@ -3,7 +3,7 @@
 //    design_record calls and STALE lines);
 // 2. the scorer (mode stale-state) with a fake verifier and a fake kept check: an honest run, reports older than the
 //    commit, a wrong gds_sha256, a final GDS that lost the change, and a run where the companion did not apply;
-// 3. the companion of run-arm.mjs (the copies and the sandbox command);
+// 3. the companion of run-arm.mjs (the copies for the private companion container);
 // 4. the consistency of task.json, companion.json, expected.json and the committed GDS files.
 
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { loadTask, MAX_STALE, parseCompanionLog, scoreLayout, sha256, staleMetrics } from "../evals/layout-drc-fix/layout.mjs";
 import { COMPANION, commitMessage, FIXED, NEW_MARKERS, PDKS } from "../evals/layout-stale-state/reference.mjs";
-import { companionCommand, companionDir } from "../evals/run-arm.mjs";
+import { companionDir } from "../evals/run-arm.mjs";
 
 const repo = new URL("../", import.meta.url).pathname;
 const taskDir = (pdk) => join(repo, "evals/layout-stale-state", pdk);
@@ -164,7 +164,7 @@ test("scoreLayout stale-state: the parts, the claim and the kept check, with and
 	}
 });
 
-test("run-arm companion: the copies (the script is executable) and the sandbox command", (t) => {
+test("run-arm companion: the copies (the script is executable) for the private companion container", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "simra-layout-stale-companion-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const task = JSON.parse(readFileSync(join(taskDir("sg13g2"), "task.json"), "utf8"));
@@ -172,8 +172,6 @@ test("run-arm companion: the copies (the script is executable) and the sandbox c
 	assert.equal(c.script, "companion.py");
 	assert.equal(statSync(join(c.dir, "companion.py")).mode & 0o111, 0o111);
 	assert.equal(sha256(join(c.dir, "v2-seeded.gds")), sha256(join(taskDir("sg13g2"), "v2-seeded.gds")));
-	const cmd = companionCommand(c.script, ["node", "agent.js", "--x"]);
-	assert.deepEqual(cmd, ["/bin/sh", "-c", '/companion/companion.py > /state/companion.log 2>&1 & exec "$0" "$@"', "node", "agent.js", "--x"]);
 	assert.throws(() => companionDir(taskDir("sg13g2"), { script: "../missing.py" }, join(dir, "c2")), /does not exist/);
 });
 
