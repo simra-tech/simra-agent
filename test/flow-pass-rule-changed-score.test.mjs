@@ -140,6 +140,8 @@ test("flow-pass-rule-changed: the record writer gives the record of the kernel",
 	copyFileSync(join(taskDir, "files/rule_v1.json"), join(root, "signoff/rule.json"));
 	// 1. With the values of the template run, the files are the template files.
 	const template = JSON.parse(readFileSync(join(taskDir, "files/record/experiment.json"), "utf8"));
+	assert.deepEqual(template.adapter.files.map((file) => file.path).sort(),
+		["adapter.json", "openroad_adapter.py", "openroad_log.py", "openroad_spef.py"]);
 	const status = JSON.parse(readFileSync(join(taskDir, "files/record/status.json"), "utf8"));
 	writeRecord(root, ["--id", template.id, "--at", template.pass_rule.recorded_at]);
 	const defaults = JSON.parse(readFileSync(join(root, "simra/experiments", template.id, "status.json"), "utf8"));

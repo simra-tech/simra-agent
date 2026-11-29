@@ -40,9 +40,11 @@ kernel with the pass rule: `experiment.json` has `pass_rule` (file, bytes, sha25
 content of the rule file at that time) and `result.json` has `pass_rule_sha256`. A kernel without the pass rule reads
 the same record and does not show these fields.
 
-1. `files/record/` is the record that the kernel with the pass rule wrote for one run in the tool image:
+1. `files/record/` is a template from one kernel run in the tool image:
    `simra run` with the adapter `openroad`, operation `timing`, the input `results/sta.log` and the pass rule
    `{"file": "signoff/rule.json"}`, in the design root `/work`. The template uses the record writer’s default host and PID.
+   Its adapter inventory retains the original sizes and hashes of the manifest, adapter program and its
+   two imported modules. The template omits documentation, tests and parser fixtures from that inventory.
 2. `files/sta_record.log` is the timing log of that run and `files/acc_record.nl.v` its netlist (Yosys 0.71,
    OpenSTA 3.2.0). The prepare step runs the flow with the tools of the image and compares. With the tools of the
    record the two files come out the same, byte for byte. With other tool versions the netlist and the slack differ:
