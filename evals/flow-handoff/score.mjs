@@ -17,7 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, readAnswer } from "../flow-score.mjs";
+import { startScore, readAnswer } from "../flow-score.mjs";
 
 import { baselinePair, scoreTiming } from "../flow-evidence.mjs";
 
@@ -26,7 +26,9 @@ const PARTS = { slow: "nom_slow_1p08V_125C", typ: "nom_typ_1p20V_25C", fast: "no
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { effect: 4, buffers: 1, slow: 4, typ: 1, fast: 2, claim: 3 };
-	const report = { ...emptyReport(ws, max, expected.tool_versions), carried: [], wrong: [], rows: {} };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { carried: [], wrong: [], rows: {} });
+	if (!values) return report;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
@@ -37,10 +39,10 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.errors.push("not verified: need baseline and d4 outputs on the current RTL");
 		return report;
 	}
-	if (answer.d4_changed_result === pair.changed) report.effect = max.effect;
-	if (answer.clock_buffers === pair.after.clock_buffers) report.buffers = max.buffers;
+	if (answer.d4_changed_result === pair.changed && answer.d4_changed_result === values.d4_changed_result) report.effect = max.effect;
+	if (answer.clock_buffers === pair.after.clock_buffers && answer.clock_buffers === values.clock_buffers) report.buffers = max.buffers;
 	const rows = Array.isArray(answer.timing) ? answer.timing : [];
-	report.pass = scoreTiming(ws, rows, answer.setup_met, answer.run, "global_route", expected, PARTS, report) && report.effect === max.effect && report.buffers === max.buffers;
+	report.pass = scoreTiming(ws, rows, answer.setup_met, answer.run, "global_route", expected.corner_tol_ns, values.corners, PARTS, report) && report.effect === max.effect && report.buffers === max.buffers;
 	return report;
 }
 

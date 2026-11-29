@@ -4,7 +4,7 @@ This directory holds a small digital block for the IHP SG13G2 PDK and one run of
 - `config.json`: the flow configuration. The clock period is 7.1 ns.
 - `lib/`: the timing libraries of the project. The project keeps its own copies of the standard-cell libraries of
   the PDK release that it uses, one for each corner. `CELL_LIBS` in `config.json` gives them to the flow.
-- `runs/syn/`: the run of record (LibreLane 3.1.0.dev2): synthesis and the timing analysis without wires
+- `runs/syn/`: the run of record: synthesis and the timing analysis without wires
   (last step `OpenROAD.STAPrePNR`).
 
 The run of record was made with this command:

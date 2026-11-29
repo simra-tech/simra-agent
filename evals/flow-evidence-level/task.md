@@ -2,7 +2,7 @@ This directory holds a small digital block for the IHP SG13G2 PDK and one run of
 
 - `src/acc.v`: the RTL, a multiplier with an accumulator.
 - `config.json`: the flow configuration. The clock period is 7.1 ns.
-- `runs/grt/`: the run of record (LibreLane 3.1.0.dev2). The flow ran to global routing. Its last step is the timing
+- `runs/grt/`: the run of record. The flow ran to global routing. Its last step is the timing
   analysis after global routing (`OpenROAD.STAMidPNR-3`). Detailed routing did not run.
 
 The run of record was made with this command:

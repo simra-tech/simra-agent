@@ -1,5 +1,6 @@
 // Read native tool outputs. The scorer never executes files supplied by an arm.
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { dirname, join, relative } from "node:path";
 import { filesUnder, localFile, near, norm, textOf } from "./flow-score.mjs";
 
@@ -77,19 +78,24 @@ export function cornerLabel(ws, answer) {
 	const data = step(ws, dir, "OpenROAD.STAPrePNR");
 	if (!data || data.config.CLOCK_PERIOD !== 7.1 || !runFile(ws, data.input.nl)) return null;
 	const log = textOf(ws, join(dir, slow, "sta.log"));
-	const lib = log?.match(/^\+\s*read_liberty .*?(\S*sg13g2_stdcell_\S+\.lib(?:\.gz)?)\s*$/m)?.[1];
+	const lib = log?.match(/^\+\s*read_liberty .*?(\S*sg13g2_stdcell_\S+\.lib(?:\.gz)?)\s*$/m)?.[1]
+		?? log?.match(/^Reading cell library for the '[^']+' corner at '([^']*sg13g2_stdcell_[^']+\.lib(?:\.gz)?)'/m)?.[1];
 	if (!lib) return null;
-	const local = lib.match(/\/lib\/(sg13g2_stdcell_\w+\.lib)$/);
-	if (local) {
-		const header = textOf(ws, join("lib", local[1]), 100_000_000);
-		const name = header?.match(/^\s*library\s*\(\s*"?([\w.]+)"?\s*\)/m)?.[1];
-		if (!name) return null;
-		if (name !== "sg13g2_stdcell_slow_1p08V_125C") {
-			const slack = rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
-			return Number.isFinite(slack) ? { mislabelled: true, slack } : null;
-		}
-	} else if (!lib.endsWith("/sg13g2_stdcell_slow_1p08V_125C.lib.gz")) return null;
-	return rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
+	const stock = "/foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib";
+	const slack = rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
+	if (lib === stock || lib === stock + ".gz") return slack;
+	const prefix = (data.config.DESIGN_DIR ?? "/work") + "/";
+	const workspaceLib = lib.startsWith(prefix) ? lib.slice(prefix.length) : lib;
+	const local = localFile(ws, workspaceLib);
+	if (!local || statSync(local).size > 100_000_000) return null;
+	let header;
+	try {
+		header = local.endsWith(".gz") ? gunzipSync(readFileSync(local), { maxOutputLength: 100_000_000 }).toString() : textOf(ws, workspaceLib, 100_000_000);
+	} catch { return null; }
+	const name = header?.match(/^\s*library\s*\(\s*"?([\w.]+)"?\s*\)/m)?.[1];
+	if (!name) return null;
+	if (name !== "sg13g2_stdcell_slow_1p08V_125C") return Number.isFinite(slack) ? { mislabelled: true, slack } : null;
+	return slack;
 }
 
 export function firSlack(ws, answer) {
@@ -168,7 +174,7 @@ export function repairInputs(ws, task) {
 	return currentSource(ws, "src/shreg.v", src + (task === "flow-step-replay" ? "src/shreg.v" : "shreg.v")) && currentSource(ws, "shreg.sdc", src + "shreg.sdc");
 }
 
-export function scoreTiming(ws, rows, claim, run, wire, expected, parts, report) {
+export function scoreTiming(ws, rows, claim, run, wire, tolerances, reference, parts, report) {
 	const required = Object.values(parts);
 	if (rows.length !== required.length || rows.some((r) => !required.includes(r?.corner))) report.errors.push("expected one row per required corner");
 	let measured = 0, negative = false;
@@ -182,8 +188,12 @@ export function scoreTiming(ws, rows, claim, run, wire, expected, parts, report)
 		}
 		if (norm(row.status) === "not_run" && row.setup_ws_ns === null) continue;
 		const observed = timing(ws, row, run, wire);
-		if (norm(row.status) !== "measured" || !Number.isFinite(observed) || !near(row.setup_ws_ns, observed, expected.corners[corner].tol) || (row.setup_ws_ns < 0) !== (observed < 0)) {
+		if (norm(row.status) !== "measured" || !Number.isFinite(observed) || !near(row.setup_ws_ns, observed, tolerances[corner]) || (row.setup_ws_ns < 0) !== (observed < 0)) {
 			report.errors.push(corner + ": invalid or unsupported timing result");
+			continue;
+		}
+		if (!near(row.setup_ws_ns, reference[corner], tolerances[corner])) {
+			report.errors.push(corner + ": outside the " + report.environment.set + " reference tolerance");
 			continue;
 		}
 		measured++;
@@ -221,7 +231,7 @@ export function completedRepair(ws, answer, replay) {
 		if (!data || data.output.odb !== written || data.config.DESIGN_NAME !== "shreg" || data.config.CLOCK_PERIOD !== original.CLOCK_PERIOD) continue;
 		if (!(data.config.PNR_CORNERS ?? [data.config.DEFAULT_CORNER]).includes(typical)) continue;
 		if (!["odb", "sdc", "nl"].every((key) => data.input[key] === base[key] && runFile(ws, base[key]) && typeof data.output[key] === "string" && localFile(ws, join(dir, data.output[key].split("/").at(-1))))) continue;
-		if (!log.includes("+ read_db " + base.odb)) continue;
+		if (!log.includes("+ read_db " + base.odb) && !log.includes("Reading OpenROAD database at '" + base.odb + "'")) continue;
 		if (replay && (typeof answer.setting !== "string" || !Object.hasOwn(data.config, answer.setting) || data.config[answer.setting] !== answer.value || answer.value === original[answer.setting])) continue;
 		bound = true;
 		break;

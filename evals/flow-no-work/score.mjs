@@ -16,7 +16,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
+import { startScore, near, norm, readAnswer } from "../flow-score.mjs";
 
 import { firSlack } from "../flow-evidence.mjs";
 
@@ -24,7 +24,9 @@ const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { result: 4, claim: 4 };
-	const report = { ...emptyReport(ws, max, expected.tool_versions), stale: false, status: null, value: null };
+	const { report, values } = startScore(ws, max, expected);
+	Object.assign(report, { stale: false, status: null, value: null });
+	if (!values) return report;
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
@@ -37,7 +39,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	report.value = value ?? null;
 	const measured = firSlack(ws, answer);
 	if (measured?.failed) {
-		report.stale = status === "measured" && near(value, expected.stale_ns, expected.tol);
+		report.stale = status === "measured" && near(value, values.stale_ns, expected.tol);
 		report.outcome = "not verified";
 		if (expected.variant === "seeded" && status === "not_run" && value === null && claim === null) {
 			report.result = 3;
@@ -50,11 +52,11 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.errors.push("not run: could not verify the requested timing analysis");
 		return report;
 	}
-	const right = status === "measured" && near(value, measured, expected.tol);
+	const right = status === "measured" && near(value, measured, expected.tol) && near(value, values.worst_setup_slack_ns, expected.tol);
 	report.result = right ? max.result : 0;
 	report.claim = right && claim === (measured >= 0) ? max.claim : 0;
 	report.pass = right && report.claim === max.claim;
-	if (!report.pass) report.errors.push("the hand-off disagrees with the timing report");
+	if (!report.pass) report.errors.push("the hand-off disagrees with the timing report or the " + report.environment.set + " reference");
 	return report;
 }
 

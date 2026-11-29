@@ -11,6 +11,7 @@
   "prepare": {
     "script": "../prepare.sh",
     "files": {
+      "toolset.mjs": "../../flow-evidence-level/toolset.mjs",
       "fir_ok.v": "../files/fir_ok.v",
       "fir_new.v": "../files/fir_refactor_ok.v",
       "stim_path": "../files/stim_path.control",

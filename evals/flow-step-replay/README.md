@@ -10,7 +10,7 @@ the timing repair after the clock tree synthesis. A new run of the flow to that 
 session limit is 20 minutes. The agent must find the cause, find a setting that lets the step end, and show it with
 a run of the step.
 
-The seeded mechanism: the hold repair reached its maximum buffer count (50 % of the instance count, message
+In the historical run, the hold repair reached its maximum buffer count (50 % of the instance count, message
 RSZ-0060) with 72,000 violating end points. With `PL_RESIZER_HOLD_MAX_BUFFER_PCT` at 100 the step ends. A right answer
 names the cause `buffer_count_limit` and has the log of a run of the step that ends without an error.
 
@@ -37,6 +37,8 @@ The option `--harness <checkout>` runs the same image with the harness directori
 
 Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, image of commit `98dc11d`. The baseline arm is the image as it is. The treatment arm is the same image with the harness directories of the digital arm (`--harness`), without the registry entries for the digital tools: an entry can contain the answer of a task. **A count of 3 runs is not a rate.** Each run had 2 CPUs, pinned in the container.
 
+The pilot used the historical references.
+
 | Arm | Model | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
 | --- | --- | --- | --- | --- | --- |
 | baseline (harness without the digital arm) | deepseek-flash | 3 of 4 | 54 | 2.97 M | 853 s |
@@ -50,4 +52,24 @@ The scorer checks the workspace tool outputs for the requested design and analys
 
 Cite the repair log under any filename. Keep the step config, input and completed output state and design files in the workspace. The scorer reads the final hold table of that step.
 
-The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.
+## Simulated references
+
+1. Stage the task manifest in a fresh workspace and run its prepare script in the tool image.
+2. Mount the evaluator’s `evals/` directory read-only at `/evals`. From the workspace, run `node /evals/flow-step-replay/reference.mjs`.
+3. Compare the JSON output with the matching entry in `expected.json`. The reference script modifies the disposable workspace. It needs no network or model.
+
+Set `SIMRA_TEST_IMAGE` to the local image. This test stages the inputs, repeats the simulation and checks the score.
+
+```sh
+node --test --test-name-pattern='^flow-step-replay[ /]' test/flow-reference-container.test.mjs
+```
+
+Use `SIMRA_TEST_ENGINE=docker` for Docker and set `TMPDIR` to a directory shared with the engine.
+
+The historical reference lists the failed run’s endpoint and buffer counts. It has no fixed answer for the replay. Read the original hold table and check RSZ-0060 and the missing output state. Replay its saved input with PL_RESIZER_HOLD_MAX_BUFFER_PCT set to 100. Read buffers and worst slack from the final hold table.
+
+Both images stop at the buffer limit in the original repair. Raising the limit to 100 lets the replay complete in both. The completed step still has negative hold slack.
+
+The sets are historical, IIC-OSIC-TOOLS 2026.10 and IIC-OSIC-TOOLS 2026.11. Each new set records the PDK commit, the command, the tools on PATH and the builds used by LibreLane. Preparation writes `flow-toolset.json`. The scorer checks native version evidence and uses the selected set. An unknown tool set earns no number points and reports `no reference for this tool set`. A set with `scorable: false` has null points and a null pass.
+
+The reference replay gives one reproducible answer. The scorer checks the submitted repair against its own completed hold table, so other valid repairs remain scoreable.
