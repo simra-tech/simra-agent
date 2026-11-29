@@ -76,11 +76,15 @@ A variable in "set" that the step does not read fails the request before the run
 Operation "preflight". Inputs: tools (optional; a list of tool names, default all known; a name that the check does
 not know, or a value that is no list of names, fails the request: no tool is checked), pdk_root and pdk (optional;
 default $PDK_ROOT and $PDK), min_free_gb (optional, default 5). It starts the version command of each flow tool with
-the PATH of the librelane launcher, lists the views of each library of the PDK (counts of lib, lef, gds and verilog
-files), and checks the free space of the design root and a write to the work directory. Measurements: tools_ok,
+the PATH of the librelane launcher, lists the views of each library of the PDK, and checks the free space of the
+design root and a write to the work directory. The view counts are by file name: lib (.lib), lef (.lef, .tlef), gds
+(.gds, .gds2, .gdsii) and verilog (.v, .sv), each with or without the ending of a compressed file (.gz, .bz2, .xz,
+.zst), in upper or lower case. A file with another name in one of these four view directories is not counted: the
+row says "(<n> other files)" and a warning names the files. The row ends with the other view directories of the
+library and the number of files in each. Measurements: tools_ok,
 tools_failed, pdk_libraries, disk_free_gb, writable. Warnings: a tool that is not found or does not start; two builds
-of a tool with different versions (the launcher PATH and the default PATH); a PDK that is not found; low free space;
-a failed write.
+of a tool with different versions (the launcher PATH and the default PATH); a PDK that is not found; a file in a
+view directory that is not counted; low free space; a failed write.
 """
 
 import json
@@ -627,7 +631,29 @@ def replay(request):
 TOOLS = (("librelane", ["--version"]), ("openroad", ["-version"]), ("sta", ["-version"]), ("yosys", ["-V"]),
          ("klayout", ["-v"]), ("magic", ["--version"]), ("netgen", ["-batch", "quit"]), ("verilator", ["--version"]),
          ("iverilog", ["-V"]), ("vvp", ["-V"]))
-VIEWS = (("lib", (".lib", ".lib.gz")), ("lef", (".lef",)), ("gds", (".gds", ".gds.gz")), ("verilog", (".v",)))
+# The views that the report counts for each library, with the file name endings of each format. A name can have
+# the ending of a compressed file after it. The endings are those of the formats, not of one PDK.
+VIEWS = (("lib", (".lib",)), ("lef", (".lef", ".tlef")), ("gds", (".gds", ".gds2", ".gdsii")), ("verilog", (".v", ".sv")))
+COMPRESSED = (".gz", ".bz2", ".xz", ".zst")
+
+
+def view_files(directory, endings):
+    """The files of a view directory: (the number with one of the endings, the names of the other files). Upper
+    and lower case are the same; a compressed file counts by the name before the ending of the compression."""
+    count, other = 0, []
+    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+        if not os.path.isfile(os.path.join(directory, name)):
+            continue
+        low = name.lower()
+        for ending in COMPRESSED:
+            if low.endswith(ending):
+                low = low[:-len(ending)]
+                break
+        if low.endswith(endings):
+            count += 1
+        else:
+            other.append(name)
+    return count, other
 
 
 def start(argv, env):
@@ -698,10 +724,24 @@ def preflight(request):
                 continue
             counts = []
             for view, endings in VIEWS:
+                count, other = view_files(os.path.join(base, library, view), endings)
+                counts.append("{} {}{}".format(view, count, " ({} other file{})".format(len(other), "" if len(other) == 1 else "s") if other else ""))
+                if other:
+                    # A file with another name is not counted: a count of 0 alone would say that the view is empty.
+                    diagnostics.append(warning(
+                        ("pdk {} library {}: the view directory {} has {} file{} with another name than {} (with or without "
+                         "{}): {}{}. They are not counted. Check that the flow can read them.").format(
+                             pdk, library, view, len(other), "" if len(other) == 1 else "s", ", ".join("*" + e for e in endings),
+                             ", ".join(COMPRESSED), ", ".join(other[:5]), ", ..." if len(other) > 5 else ""),
+                        os.path.join(pdk_root, pdk, "libs.ref", library, view)))
+            # The other view directories of the library: the number of files in each.
+            known = [view for view, _ in VIEWS]
+            more = []
+            for view in sorted(os.listdir(os.path.join(base, library))):
                 directory = os.path.join(base, library, view)
-                names = os.listdir(directory) if os.path.isdir(directory) else []
-                counts.append("{} {}".format(view, sum(1 for n in names if n.endswith(endings))))
-            report.append("pdk {} library {}: {}".format(pdk, library, ", ".join(counts)))
+                if view not in known and os.path.isdir(directory):
+                    more.append("{} {}".format(view, sum(1 for n in os.listdir(directory) if os.path.isfile(os.path.join(directory, n)))))
+            report.append("pdk {} library {}: {}{}".format(pdk, library, ", ".join(counts), "; other views: " + ", ".join(more) if more else ""))
             libraries += 1
         measurements["pdk_libraries"] = measured(libraries, "", os.path.join(pdk_root, pdk, "libs.ref"))
     else:

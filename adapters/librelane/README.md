@@ -60,6 +60,10 @@ four operations:
   and a write. It gives a warning for a tool that does not start and for two builds of a tool with different
   versions. The report is the record of the tool versions. The input `tools` selects tools by name; a name that
   the check does not know (a wrong spelling) fails the request, and no tool is checked.
+  The view counts are by file name: `lib` (`.lib`), `lef` (`.lef`, `.tlef`), `gds` (`.gds`, `.gds2`, `.gdsii`) and
+  `verilog` (`.v`, `.sv`), each with or without `.gz`, `.bz2`, `.xz` or `.zst`. A file with another name in one of
+  these view directories is not counted: the row says so and a warning names it. The row ends with the other view
+  directories of the library.
 
 `read` also records the hashes of the design inputs that the run names (the RTL and the SDC files, as they are now)
 and of the launcher files that the request gives (input `launcher`).

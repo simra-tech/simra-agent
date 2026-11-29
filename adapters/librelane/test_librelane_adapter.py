@@ -824,5 +824,29 @@ class Preflight(unittest.TestCase):
             shutil.rmtree(base)
 
 
+    def test_preflight_counts_compressed_and_systemverilog_views(self):
+        base = tempfile.mkdtemp()
+        try:
+            cells = os.path.join(base, "pdk", "demo", "libs.ref", "cells")
+            # A kit with a compressed LEF file, a SystemVerilog library, a GDS archive of another kind and a view
+            # directory that the check does not know.
+            for name in ("lef/demo.lef.gz", "lef/demo.TLEF", "verilog/demo.sv", "gds/demo.gds.zip", "spice/demo.spice", "spice/demo.cdl"):
+                write(os.path.join(cells, name), "x\n")
+            response = self.preflight(base, {"tools": ["yosys"], "pdk_root": os.path.join(base, "pdk"), "pdk": "demo"})
+            self.assertIn("pdk demo library cells: lib 0, lef 2, gds 0 (1 other file), verilog 1; other views: spice 2", response["report"])
+            other = [d["message"] for d in response["diagnostics"] if "gds" in d["message"] and "not counted" in d["message"]]
+            self.assertEqual(len(other), 1)
+            self.assertIn("demo.gds.zip", other[0])
+            # Negative control: a kit with the plain names has one file in each view and no warning about a view.
+            plain = os.path.join(base, "pdk", "plain", "libs.ref", "cells")
+            for name in ("lib/a.lib", "lef/a.lef", "gds/a.gds", "verilog/a.v"):
+                write(os.path.join(plain, name), "x\n")
+            response = self.preflight(base, {"tools": ["yosys"], "pdk_root": os.path.join(base, "pdk"), "pdk": "plain"})
+            self.assertIn("pdk plain library cells: lib 1, lef 1, gds 1, verilog 1", response["report"])
+            self.assertEqual([d["message"] for d in response["diagnostics"] if "not counted" in d["message"]], [])
+        finally:
+            shutil.rmtree(base)
+
+
 if __name__ == "__main__":
     unittest.main()
