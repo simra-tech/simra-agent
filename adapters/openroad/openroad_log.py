@@ -47,11 +47,40 @@ def _number(cell):
     return float(m.group(0)) if m else None
 
 
-def repair_tables(text):
-    """The progress tables of repair_timing and repair_design.
+# The columns that make a table with an iteration column a table of the resizer (repair_timing, repair_design): a
+# buffer count, a worst slack or a count of repaired nets. Other tools print iteration tables too (the global
+# placement, the legalizer of the detailed placement).
+REPAIR_COLUMN = re.compile(r"buffers|^wns$|^nets_repaired$")
+TABLE_RULE = re.compile(r"\s*-{10,}\s*$")
+COMMAND_ECHO = re.compile(r"^\s*\+ (\S+)")
 
-    Each table: {kind, line, columns, rows, final, endpoints_found, inserted_buffers}. A row is a dict with the
-    iteration (an integer, or "final") and one number for each column that the table has (wns, tns, buffers, ...).
+
+def _table_columns(lines, at):
+    """The column names of the table whose header has the iteration cell in line index at, and the index of the
+    line after the header. A header can have two lines, in each order: the line with 'Iter' or 'Iteration' and a
+    line with an empty first cell above it or below it. The labels of one column are joined ('Inserted' above
+    'Buffers' is inserted_buffers)."""
+    first, last = at, at
+    while first > 0 and "|" in lines[first - 1] and not _cells(lines[first - 1])[0] and not TABLE_RULE.match(lines[first - 1]):
+        first -= 1
+    while last + 1 < len(lines) and "|" in lines[last + 1] and not _cells(lines[last + 1])[0] and not TABLE_RULE.match(lines[last + 1]):
+        last += 1
+    parts = [_cells(line) for line in lines[first:last + 1]]
+    width = max(len(cells) for cells in parts)
+    labels = [" ".join(cells[n] for cells in parts if n < len(cells) and cells[n]) for n in range(width)]
+    return [re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_") for label in labels], last + 1
+
+
+def iteration_tables(text):
+    """The tables of the log that have an iteration column, in order.
+
+    Each table: {kind, repair, line, columns, rows, final, endpoints_found, inserted_buffers, codes}. repair: True
+    for a table of the resizer (see REPAIR_COLUMN); False for the table of another tool, with the kind "other". A
+    row is a dict with the iteration (an integer, or "final"; a mark after the number, as in '10*' and '1140+', is
+    not part of it) and one number for each column that the table has (wns, tns, buffers, ...). codes: the codes
+    of the messages that belong to the table: those from its header to the next command of the log (a command
+    echo line '+ <command>', a line 'Found <n> endpoints with ... violations', the move sequence line of a new
+    repair) or to the next table. A repair prints its messages (RSZ-0060, RSZ-0062, RSZ-0064) after its table.
     """
     lines = text.splitlines()
     tables = []
@@ -60,22 +89,27 @@ def repair_tables(text):
     i = 0
     while i < len(lines):
         line = lines[i]
-        if "repair_timing" in line and line.lstrip().startswith("+"):
+        m = COMMAND_ECHO.match(line)
+        if m and m.group(1) == "repair_timing":
             kind = "hold" if re.search(r"\s-hold\b", line) else "setup" if re.search(r"\s-setup\b", line) else "timing"
             endpoints = None
-        elif "repair_design" in line and line.lstrip().startswith("+"):
+        elif m and m.group(1) == "repair_design":
             kind, endpoints = "design", None
+        elif m:
+            # Another command: a table after it is not a table of the repair before it.
+            kind, endpoints = None, None
         m = ENDPOINTS.search(line)
         if m:
             endpoints, kind = int(m.group(1)), m.group(2)
         if re.match(r"\s*Iter(ation)?\s*\|", line):
-            columns = [re.sub(r"[^a-z0-9]+", "_", c.lower()).strip("_") for c in _cells(line)]
-            table = {"kind": kind or "timing", "line": i + 1, "columns": columns, "rows": [], "final": None,
-                     "endpoints_found": endpoints, "inserted_buffers": None}
-            i += 1
+            columns, after_header = _table_columns(lines, i)
+            repair = any(REPAIR_COLUMN.search(name) for name in columns)
+            table = {"kind": (kind or "timing") if repair else "other", "repair": repair, "line": i + 1, "columns": columns, "rows": [],
+                     "final": None, "endpoints_found": endpoints if repair else None, "inserted_buffers": None, "codes": []}
+            i = after_header
             while i < len(lines):
                 row = lines[i]
-                if re.match(r"\s*-{10,}\s*$", row):
+                if TABLE_RULE.match(row):
                     if table["rows"] or table["final"]:
                         break
                     i += 1
@@ -83,24 +117,54 @@ def repair_tables(text):
                 if "|" not in row:
                     break
                 cells = _cells(row)
-                first = cells[0].rstrip("*").strip()
+                first = cells[0].rstrip("*+").strip()
                 entry = {"iteration": "final" if first == "final" else int(first) if first.isdigit() else first}
                 for name, cell in zip(columns[1:], cells[1:]):
-                    entry[name] = cell if name in ("endpoint", "worst_endpoint") else _number(cell)
+                    entry[name] = cell if name in ("endpoint", "worst_endpoint", "worst_endpt") else _number(cell)
                 if entry["iteration"] == "final":
                     table["final"] = entry
                 else:
                     table["rows"].append(entry)
                 i += 1
-            for after in lines[i:i + 8]:
-                m = INSERTED.search(after)
-                if m:
-                    table["inserted_buffers"] = int(m.group(1))
-                    break
+            table["end"] = i
+            if repair:
+                for after in lines[i:i + 8]:
+                    m = INSERTED.search(after)
+                    if m:
+                        table["inserted_buffers"] = int(m.group(1))
+                        break
             tables.append(table)
             endpoints = None
         i += 1
+    for number, table in enumerate(tables):
+        # The messages of this table: from its header to the next command or the next table.
+        stop = tables[number + 1]["line"] - 1 if number + 1 < len(tables) else len(lines)
+        for at in range(table["end"], stop):
+            if COMMAND_ECHO.match(lines[at]) or ENDPOINTS.search(lines[at]) or "RSZ-0100" in lines[at]:
+                stop = at
+                break
+        for at in range(table["line"], stop):
+            m = MESSAGE.match(lines[at].strip())
+            if m and m.group(2) not in table["codes"]:
+                table["codes"].append(m.group(2))
+        del table["end"]
     return tables
+
+
+def repair_tables(text):
+    """The progress tables of repair_timing and repair_design (see iteration_tables). The iteration table of
+    another tool is not a repair table: it is not in the list."""
+    return [table for table in iteration_tables(text) if table["repair"]]
+
+
+def last_row(table):
+    """The values of the last row of a repair table (its final row, else its last row): {wns, tns, buffers}, each
+    None when the table has no such column. buffers: the column Buffers or Inserted Buffers, else the count of the
+    line 'Inserted <n> buffers' after the table."""
+    final = table["final"] or (table["rows"][-1] if table["rows"] else {})
+    buffers_column = _column(table, "buffers", "inserted_buffers")
+    return {"wns": final.get("wns"), "tns": final.get("tns"),
+            "buffers": final.get(buffers_column) if buffers_column else table["inserted_buffers"]}
 
 
 def _column(table, *names):
@@ -112,14 +176,14 @@ def _column(table, *names):
 
 def diagnose_repair(table, found_messages=()):
     """Name the pattern of a repair table that did not close: [{pattern, message}]. An empty list means that the
-    table shows no known pattern, or that the repair closed."""
-    codes = {m["code"] for m in found_messages}
-    final = table["final"] or (table["rows"][-1] if table["rows"] else None)
-    if final is None:
+    table shows no known pattern, or that the repair closed. The messages that count are those of this table
+    (table["codes"], see iteration_tables): a message of another repair of the same log is not a message about this
+    table. found_messages is used only for a table without codes (a table that the caller made)."""
+    codes = set(table["codes"]) if "codes" in table else {m["code"] for m in found_messages}
+    if table["final"] is None and not table["rows"]:
         return []
-    wns = final.get("wns")
-    buffers_column = _column(table, "buffers", "inserted_buffers")
-    buffers = final.get(buffers_column) if buffers_column else table["inserted_buffers"]
+    final = last_row(table)
+    wns, buffers = final["wns"], final["buffers"]
     out = []
     closed = wns is not None and wns >= 0
     if closed:

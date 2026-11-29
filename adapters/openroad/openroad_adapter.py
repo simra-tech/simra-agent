@@ -9,14 +9,15 @@ Operation "parse". Inputs:
             and each library that the log loaded for a corner is compared with the conditions in the corner name
 It reads the files and runs no tool. Measurements: errors, warnings (message counts); for each repair table n
 (repair_timing, repair_design; n counts from 1): repair<n>_rows, repair<n>_wns_ns, repair<n>_tns_ns,
-repair<n>_buffers of its last row; route_usage_pct, route_overflow, route_wirelength_um when the log has a
+repair<n>_buffers of its last row (a table with a header of two lines is read; the iteration table of another
+tool, as the legalizer of detailed_placement, is not a repair and is named in the report); route_usage_pct, route_overflow, route_wirelength_um when the log has a
 congestion report of global_route (the usage is over all routing resources of the die); corner_label_check when
 the log names the library of a corner (1 when each loaded library agrees with its corner name; failed with the
 reason "mismatch"; missing with the reason "not checked" when a name or a header cannot be read or the library is
 not an input: never a pass). Diagnostics: one warning for each library that differs or was not checked; one error for
 each error message code; one warning for each repair table that did not close and shows a known pattern
 (the maximum buffer count, one pass for each end point, a constant worst slack), or that closed with a
-margin-only message. The report has one line for each table, message code and loaded library.
+margin-only message after it (a message belongs to the table before it, up to the next command of the log). The report has one line for each table, message code and loaded library.
 
 Operation "timing". Inputs:
   log                a log or a report of a timing step (OpenSTA, or OpenROAD with report_checks, report_wns,
@@ -103,19 +104,25 @@ def parse(request):
     measurements = {"errors": measured(sum(m["count"] for m in found if m["severity"] in ("error", "critical")), "", shown),
                     "warnings": measured(sum(m["count"] for m in found if m["severity"] == "warning"), "", shown)}
     diagnostics, report = [], []
-    for number, table in enumerate(orlog.repair_tables(text), 1):
-        final = table["final"] or (table["rows"][-1] if table["rows"] else {})
+    tables = orlog.iteration_tables(text)
+    for number, table in enumerate((t for t in tables if t["repair"]), 1):
+        final = orlog.last_row(table)
         source = "{}:{}".format(shown, table["line"])
         measurements["repair{}_rows".format(number)] = measured(len(table["rows"]), "", source)
         for key, unit in (("wns", "ns"), ("tns", "ns"), ("buffers", "")):
-            if final.get(key) is not None:
+            if final[key] is not None:
                 measurements["repair{}_{}{}".format(number, key, "_ns" if unit else "")] = measured(final[key], unit, source)
         report.append("repair table {} ({}) at line {}: {} rows, end points found {}, last row wns {} tns {} buffers {}".format(
             number, table["kind"], table["line"], len(table["rows"]), table["endpoints_found"] if table["endpoints_found"] is not None else "-",
-            final.get("wns", "-"), final.get("tns", "-"), final.get("buffers", table["inserted_buffers"])))
+            *("-" if final[key] is None else final[key] for key in ("wns", "tns", "buffers"))))
         for finding in orlog.diagnose_repair(table, found):
             diagnostics.append({"severity": "warning", "source": source, "message": "{} repair table at line {} ({}): {}".format(
                 table["kind"], table["line"], finding["pattern"], finding["message"])})
+    for table in tables:
+        if not table["repair"]:
+            # The iteration table of another tool (the global placement, the legalizer): not a repair.
+            report.append("table at line {} is not a repair table (columns: {}): not counted as a repair".format(
+                table["line"], ", ".join(name.replace("_", " ") for name in table["columns"][1:])))
     route = orlog.global_route(text)
     if route and route["total"]:
         source = "{}:{}".format(shown, route["line"])

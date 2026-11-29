@@ -47,6 +47,83 @@ class RepairTables(unittest.TestCase):
         self.assertTrue(hold)
         self.assertEqual(found, [])
 
+    def test_a_header_of_two_lines_and_the_table_of_another_tool(self):
+        """The setup table has a header of two lines: its last row is read. The table of the legalizer is not a
+        repair. A message after the setup table is not a message about the hold table."""
+        found = orlog.messages(COMBINED_REPAIR_LOG)
+        tables = orlog.repair_tables(COMBINED_REPAIR_LOG)
+        self.assertEqual([(t["kind"], t["line"], t["endpoints_found"]) for t in tables], [("setup", 5, 19), ("hold", 18, 37)])
+        setup, hold = tables
+        self.assertEqual(setup["columns"], ["iter", "removed_buffers", "resized_gates", "inserted_buffers", "cloned_gates", "pin_swaps",
+                                            "area", "wns", "tns", "viol_endpts", "worst_endpoint"])
+        # The second header line is not a row, and the marks after the iteration are not part of the number.
+        self.assertEqual([row["iteration"] for row in setup["rows"]], [0, 10, 1144])
+        self.assertEqual(setup["final"]["worst_endpoint"], "_5611_/D")
+        self.assertEqual(orlog.last_row(setup), {"wns": -1.422, "tns": -9.1, "buffers": 303})
+        self.assertEqual(orlog.last_row(hold), {"wns": 0.117, "tns": 0.0, "buffers": 39})
+        # RSZ-0062 is in the log one time, after the setup table: it is a message of the setup repair.
+        self.assertIn("RSZ-0062", setup["codes"])
+        self.assertNotIn("RSZ-0062", hold["codes"])
+        self.assertEqual(orlog.diagnose_repair(hold, found), [])
+        other = [t for t in orlog.iteration_tables(COMBINED_REPAIR_LOG) if not t["repair"]]
+        self.assertEqual([(t["kind"], t["columns"]) for t in other], [("other", ["iteration", "total_violations", "illegal_cells", "illegal_sites"])])
+        # Control: the same message after the hold table is about the hold table.
+        text = COMBINED_REPAIR_LOG.replace("[INFO RSZ-0032] Inserted 39 hold buffers.\n",
+                                           "[INFO RSZ-0032] Inserted 39 hold buffers.\n[WARNING RSZ-0064] Unable to repair all hold checks within margin.\n")
+        hold = orlog.repair_tables(text)[1]
+        self.assertEqual([f["pattern"] for f in orlog.diagnose_repair(hold, orlog.messages(text))], ["margin_only"])
+        # Control: a table that a caller made, without codes, takes the messages of the caller.
+        del hold["codes"]
+        self.assertEqual([f["pattern"] for f in orlog.diagnose_repair(hold, found)], ["margin_only"])
+
+    def test_the_tables_of_a_real_log(self):
+        # A setup table with a header of two lines (its repair closed), then a hold table.
+        tables = orlog.repair_tables(orlog.read_text(os.path.join(FIX, "hold_closed.log")))
+        self.assertEqual([t["kind"] for t in tables], ["setup", "hold"])
+        self.assertEqual(orlog.last_row(tables[0]), {"wns": 0.195, "tns": 0.0, "buffers": 3})
+        self.assertEqual(len(tables[0]["rows"]), 5)
+        # The table of the global placement (Iteration | Overflow | HPWL) is not a repair; the table of repair_design is.
+        text = orlog.read_text(os.path.join(FIX, "placed_repair_before_and_after.log"))
+        self.assertEqual([(t["repair"], t["columns"][1]) for t in orlog.iteration_tables(text)], [(False, "overflow"), (True, "area")])
+        self.assertEqual(len(orlog.repair_tables(text)), 1)
+
+
+# A step log with a setup repair that did not close (a header of two lines, rows with a mark after the iteration),
+# a hold repair that closed, and the table of the legalizer of the detailed placement. The forms are those of
+# OpenROAD 26Q4.
+COMBINED_REPAIR_LOG = """+ repair_timing -verbose -setup -setup_margin 0.05 -max_buffer_percent 50.0
+[INFO RSZ-0100] Repair move sequence: UnbufferMove SizeUpMove SwapPinsMove BufferMove CloneMove SplitLoadMove
+[INFO RSZ-0094] Found 19 endpoints with setup violations.
+[INFO RSZ-0099] Repairing 19 out of 19 (100.00%) violating endpoints...
+   Iter   | Removed | Resized | Inserted | Cloned |  Pin  |   Area   |    WNS   |    TNS     |  Viol  |  Worst
+          | Buffers |  Gates  | Buffers  |  Gates | Swaps |          |          |            | Endpts | Endpoint
+------------------------------------------------------------------------------------------------------------------------------
+       0* |       0 |       0 |        0 |      0 |     0 |    +0.0% |   -2.769 |      -24.9 |     19 | _5610_/D
+      10* |       0 |       0 |        6 |      0 |     4 |    +0.1% |   -2.690 |      -23.7 |     19 | _5610_/D
+    1144+ |      25 |     330 |      303 |      0 |   181 |   +11.2% |   -1.422 |       -9.1 |     13 | _5611_/D
+    final |      25 |     330 |      303 |      0 |   181 |   +11.2% |   -1.422 |       -9.1 |     13 | _5611_/D
+------------------------------------------------------------------------------------------------------------------------------
+[INFO RSZ-0059] Removed 25 buffers.
+[INFO RSZ-0040] Inserted 303 buffers.
+[WARNING RSZ-0062] Unable to repair all setup violations.
++ repair_timing -verbose -hold -setup_margin 0.05 -hold_margin 0.1 -max_buffer_percent 50.0
+[INFO RSZ-0046] Found 37 endpoints with hold violations.
+Iteration | Resized | Buffers | Cloned Gates |   Area   |   WNS   |   TNS   | Endpoint
+--------------------------------------------------------------------------------------
+        0 |       0 |       0 |            0 |    +0.0% |  -0.071 |  -1.059 | _5583_/D
+    final |       0 |      39 |            0 |    +1.7% |   0.117 |   0.000 | _5598_/D
+--------------------------------------------------------------------------------------
+[INFO RSZ-0032] Inserted 39 hold buffers.
++ detailed_placement -max_displacement  500 100
+[INFO DPL-1102] Legalizing using negotiation legalizer.
+          |      Total |  Illegal |  Illegal
+Iteration | Violations |    Cells |    Sites
+---------------------------------------------
+        0 |       1824 |       384 |      1304
+        5 |          0 |         0 |         0
+Negotiation phase 1 converged at iteration 5.
+"""
+
 
 class OtherReaders(unittest.TestCase):
     def test_global_route(self):
@@ -243,6 +320,23 @@ class ParseOperation(unittest.TestCase):
             self.assertIn("demo__tt_025C_1v80.lib is not an input", check["reason"])
             # A log that loads no library has no such check.
             self.assertNotIn("corner_label_check", parse("[INFO GRT-0001] nothing\n")["measurements"])
+
+
+    def test_a_combined_repair_log(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "resizer.log"), "w") as f:
+                f.write(COMBINED_REPAIR_LOG)
+            response = self.run_parse({"log": "resizer.log"}, root=root)
+        m = response["measurements"]
+        self.assertEqual((m["repair1_rows"]["value"], m["repair1_wns_ns"]["value"], m["repair1_tns_ns"]["value"], m["repair1_buffers"]["value"]),
+                         (3, -1.422, -9.1, 303))
+        self.assertEqual((m["repair2_wns_ns"]["value"], m["repair2_buffers"]["value"]), (0.117, 39))
+        # Two repairs. The table of the legalizer is in the report, and it is not a third repair.
+        self.assertNotIn("repair3_rows", m)
+        self.assertIn("table at line 27 is not a repair table (columns: total violations, illegal cells, illegal sites): not counted as a repair",
+                      response["report"])
+        self.assertEqual([d for d in response["diagnostics"] if "margin_only" in d["message"]], [])
+        self.assertIn("repair table 1 (setup) at line 5: 3 rows, end points found 19, last row wns -1.422 tns -9.1 buffers 303.0", response["report"])
 
 
 class TimingCheck(unittest.TestCase):

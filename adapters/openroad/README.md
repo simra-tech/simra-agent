@@ -14,6 +14,21 @@ no tool. It has three operations:
   | `worst_slack_constant` | the worst slack does not change in the last third of the rows, or more |
   | `margin_only` | no negative slack is left; the message "unable to repair ... within margin" is about the margin |
 
+  Rules of the repair tables:
+
+  1. A repair table is a table with an iteration column and a column of the resizer: a buffer count, `WNS` or
+     `Nets repaired`. Other tools print iteration tables too (the global placement, the legalizer of
+     `detailed_placement`). Such a table is not a repair: it has no `repair<n>` measurement, and the report names it
+     as `table at line <n> is not a repair table`.
+  2. A header can have two lines (`Inserted` above `Buffers`): the labels of one column are joined. A mark after
+     the iteration number (`10*`, `1140+`) is not part of the number.
+  3. `repair<n>_buffers` is the column `Buffers` or `Inserted Buffers` of the last row, else the count of the line
+     `Inserted <n> buffers` after the table.
+  4. A message belongs to the table before it, up to the next command of the log (a line `+ <command>`, a line
+     `Found <n> endpoints with ... violations`, or the next table). The pattern `margin_only` of a table needs the
+     message after that table: `Unable to repair all setup violations` after the setup table says nothing about
+     the hold table.
+
   With the input `liberty`, `parse` compares each library that the log loaded for a corner (the line
   `Reading timing library for the '<corner>' corner at '<file>'`) with the conditions in the corner name. The
   measurement `corner_label_check` is there when the log has such a line. It has one of three results:
@@ -123,7 +138,8 @@ no tool. It has three operations:
   `extract_parasitics -lef_res` and a technology LEF without `RESISTANCE` values.
 
 The inputs and measurements are in [adapter.json](adapter.json). `openroad_log.py` has the readers; the librelane
-adapter uses them too. `label_check` gives the three results of the label check for one corner name and one header;
+adapter uses them too. `repair_tables` gives the repair tables only; `iteration_tables` gives each table with an
+iteration column, with `repair` False for the table of another tool. `label_check` gives the three results of the label check for one corner name and one header;
 `label_mismatch` gives only the differences, so an empty list from it is not a pass.
 
 The adapter has no PDK facts. It needs only the Python standard library (Python 3.6 or later).
