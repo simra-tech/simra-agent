@@ -1701,7 +1701,7 @@ worst slack max 5.349
                         self.assertIsNone(m["value"])
                         self.assertTrue(m["reason"].startswith("not run: the "), m["reason"])
                         self.assertIn("no-such-input is not there", m["reason"])
-                    self.assertIn("not run", response["report"][0])
+                    self.assertEqual(response["report"][0], operation + " check: not run")
                     self.assertIn("no-such-input is not there", response["diagnostics"][0]["message"])
                     # The same for an input with a wrong value and for a request without the input.
                     for inputs in ({}, {key: 5}):

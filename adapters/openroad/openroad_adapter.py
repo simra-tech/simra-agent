@@ -160,7 +160,7 @@ def failure(message, files=None):
 NOT_RUN = {"parse": (("errors", "missing", ""), ("warnings", "missing", "")),
            "timing": (("timing_check", "failed", ""), ("worst_slack_ns", "missing", "ns")),
            "spef": (("spef_check", "missing", ""),)}
-NOT_RUN_LINE = {"parse": "parse: not run", "timing": "timing check: not run", "spef": "spef check: not run"}
+NOT_RUN_LINE = {"parse": "parse check: not run", "timing": "timing check: not run", "spef": "spef check: not run"}
 
 
 def not_run(response, operation):
