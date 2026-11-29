@@ -389,9 +389,12 @@ for each field:
     - by: agent <model id>              (or: owner)
     - date: 2026-01-31
 
-Leave out a line that has no value. Do not edit a record. To correct one, add a record that names it in
-"supersedes", set the old record to "standing: superseded" and give it the line "superseded-by: <new id>" (the
-command does both). The text in brackets above is not part of a line. Each line of "State today" names its record ids.
+Required lines: type, statement, standing, by and date; and for every type except open-question also level,
+evidence and quote (a rejection and an assumption have a level too: how the claim was obtained). Leave out any other
+line that has no value. Do not edit a record. To correct one, add a record that names it in "supersedes", set the old
+record to "standing: superseded" and give it the line "superseded-by: <new id>" (the command does both). The text in
+brackets above is not part of a line. Each line of "State today" names its record ids. Run `simra ledger check` after
+a change by hand.
 -->
 
 ## State today
