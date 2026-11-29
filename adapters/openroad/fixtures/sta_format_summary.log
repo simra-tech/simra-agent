@@ -1,0 +1,27 @@
+OpenSTA 3.2.0 4e6ff54479 Copyright (c) 2026, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details. 
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+ time 1ns
+ capacitance 1pF
+ resistance 1kohm
+ voltage 1v
+ current 1uA
+ power 1pW
+ distance 1um
+Startpoint                           Endpoint                                Slack
+---------------------------------------------------------------------------------
+_155_/Q (sg13g2_dfrbpq_1)            _154_/D (sg13g2_dfrbpq_1)              17.970
+_139_/Q (sg13g2_dfrbpq_1)            _138_/D (sg13g2_dfrbpq_1)              -0.030
+
+Startpoint                           Endpoint                                Slack
+---------------------------------------------------------------------------------
+_155_/Q (sg13g2_dfrbpq_1)            _147_/D (sg13g2_dfrbpq_1)               0.390
+_139_/Q (sg13g2_dfrbpq_1)            _131_/D (sg13g2_dfrbpq_1)               0.390
+
+Clock                   Period          Waveform
+----------------------------------------------------
+ca                       20.00        0.00     10.00
+cb                        2.00        0.00      1.00

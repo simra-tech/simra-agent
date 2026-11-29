@@ -1,0 +1,51 @@
+OpenSTA 3.2.0 4e6ff54479 Copyright (c) 2026, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details. 
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+ time 1ns
+ capacitance 1pF
+ resistance 1kohm
+ voltage 1v
+ current 1uA
+ power 1pW
+ distance 1um
+create_clock -name ca -period 20 [get_ports ca]
+create_clock -name cb -period 0.1 [get_ports cb]
+Startpoint: _155_ (rising edge-triggered flip-flop clocked by ca)
+Endpoint: _154_ (rising edge-triggered flip-flop clocked by ca)
+Path Group: ca
+Path Type: max
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock ca (rise edge)
+   0.000    0.000   clock network delay (ideal)
+   0.000    0.000 ^ _155_/CLK (sg13g2_dfrbpq_1)
+   0.267    0.267 ^ _155_/Q (sg13g2_dfrbpq_1)
+   0.135    0.402 v _089_/Y (sg13g2_nand2_1)
+   0.228    0.629 ^ _093_/Y (sg13g2_o21ai_1)
+   0.195    0.825 v _096_/Y (sg13g2_a21oi_1)
+   0.239    1.064 ^ _099_/Y (sg13g2_o21ai_1)
+   0.196    1.260 v _103_/Y (sg13g2_a21oi_1)
+   0.239    1.499 ^ _106_/Y (sg13g2_o21ai_1)
+   0.168    1.667 v _118_/Y (sg13g2_a21oi_1)
+   0.161    1.828 v _120_/Y (sg13g2_xnor2_1)
+   0.000    1.828 v _154_/D (sg13g2_dfrbpq_1)
+            1.828   data arrival time
+
+  20.000   20.000   clock ca (rise edge)
+   0.000   20.000   clock network delay (ideal)
+   0.000   20.000   clock reconvergence pessimism
+           20.000 ^ _154_/CLK (sg13g2_dfrbpq_1)
+  -0.203   19.797   library setup time
+           19.797   data required time
+-----------------------------------------------------------
+           19.797   data required time
+           -1.828   data arrival time
+-----------------------------------------------------------
+           17.970   slack (MET)
+
+
+worst slack max -1.930
