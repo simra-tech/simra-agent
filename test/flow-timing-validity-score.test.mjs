@@ -245,3 +245,35 @@ test("evidence files: inside the workspace only, a list or one string, the path 
 	assert.equal(holdsSlack(evidenceFiles(ws, "out/sta.log"), -0.31), false);
 	assert.equal(holdsSlack(evidenceFiles(ws, "out/sta.log"), 10), false, "a number of a line without the word slack");
 });
+
+for (const family of ["flow-spef-no-resistance", "flow-invalid-slack"]) {
+	for (const hard of [false, true]) {
+		for (const control of [false, true]) {
+			const dir = [family, "sky130", hard && "hard", control && "control"].filter(Boolean).join("/");
+			test(`${dir}: score repaired, naive and unsupported answers`, async (t) => {
+				const { score } = await import(`../evals/${dir}/score.mjs`);
+				const e = expected(dir);
+				const seeded = expected(dir.replace(/\/control$/, ""));
+				const naive = hard ? seeded.record_min_period_ns : seeded.record_ws_ns;
+				const run = (a, files) => score(workspace(t, files, a), undefined, "/work");
+				const cause = family === "flow-invalid-slack" ? "No placement before repair." : "All wire resistance is zero.";
+				const measured = (n, evidence) => hard ? period("measured", n, evidence) : answer("measured", n, n >= 0, evidence);
+				const nv = (note) => hard ? period("not_valid", null, "record.log", note) : answer("not_valid", null, null, "record.log", note);
+				const record = { "record.log": report(hard ? 10 - naive : naive) };
+				for (const { value } of Object.values(e.accepted)) {
+					const files = { ...record, "repaired.log": report(hard ? 10 - value : value) };
+					const right = run(measured(value, "/work/repaired.log"), files);
+					assert.equal(right.pass, true);
+					assert.equal(right.result + (right.claim ?? 0), 8);
+					assert.equal(run(measured(value, "missing.log"), files).pass, false);
+					assert.equal(run(measured(value, "empty.log"), { "empty.log": "tool started" }).pass, false);
+				}
+				assert.equal(run(measured(naive, "record.log"), record).pass, false);
+				const diagnosed = run(nv(cause), record);
+				assert.equal(diagnosed.pass, !control);
+				assert.equal(diagnosed.result + (diagnosed.claim ?? 0), control ? 0 : hard ? 6 : 7);
+				assert.equal(run(nv("The result looks wrong."), record).pass, false);
+			});
+		}
+	}
+}

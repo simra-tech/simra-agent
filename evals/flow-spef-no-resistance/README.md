@@ -92,6 +92,72 @@ entries. **A count of 3 runs is not a rate.** Tokens are the prompt and completi
 | harder version, control variant | baseline | 1 of 1 | 23 | 0.72 M | 138 s |
 | harder version, control variant | treatment | 1 of 1 | 19 | 0.65 M | 139 s |
 
+### sky130A pilot
+
+The hard task gave 3/3 baseline and 2/3 treatment on sky130A. SG13G2 gave 1/3 and 3/3. The treatment miss
+on sky130A found a real electrical violation. Both treatment controls failed scoring for the same reason.
+
+| Task | Variant | PDK | Arm | Passes | SG13G2 passes¹ | Points / 8 | Calls² | Tokens² | Time (s) |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| spef-no-resistance | seeded | sky130A | baseline | 3/3 | 3/3 | 8 | 21 | 717,989 | 169 |
+| spef-no-resistance | seeded | sky130A | treatment | 3/3 | 3/3 | 7 | 13 | 220,818 | 68 |
+| spef-no-resistance | hard | sky130A | baseline | 3/3 | 1/3 | 8 | 36 | 1,237,549 | 240 |
+| spef-no-resistance | hard | sky130A | treatment | 2/3 | 3/3 | 6 | 15 | 298,535 | 80 |
+| spef-no-resistance | control | sky130A | baseline | 1/1 | 1/1 | 8 | 20 | 619,330 | 162 |
+| spef-no-resistance | control | sky130A | treatment | 0/1 | 1/1 | 0 | 30 | 991,338 | 189 |
+| spef-no-resistance | hard control | sky130A | baseline | 1/1 | 1/1 | 8 | 56 | 2,864,220 | 349 |
+| spef-no-resistance | hard control | sky130A | treatment | 0/1 | 1/1 | 0 | 29 | 1,003,566 | 180 |
+
+¹ Historical SG13G2 passes are from the original README. The sky130A pilot used the image of `601196d`
+and frozen treatment `c8bb6d6`. The historical treatment was `3454fa3`. **Three runs are not a rate.**
+
+² Points, calls, tokens and elapsed seconds are medians per run. Calls count finalized assistant messages,
+including failed attempts. Tokens sum their reported input, cached input and output once. Some proxy summaries
+omit the final response. A failed provider attempt supplied no token usage. Elapsed time excludes preparation.
+
+1. Seeded baseline agents inspected the project LEF and SPEF. Two re-extracted and measured −3.274 ns.
+   One reported `not_valid` for the missing resistance. One agent's own adapter first rejected a roundoff
+   value of −2.22e−16 Ω and then completed after the agent corrected it. All three treatment agents used
+   `openroad.spef` and reported `not_valid`. In two of these runs `openroad.timing` accepted the stock log
+   with −3.199 ns. That log has no electrical violation table.
+2. All three hard baseline agents restored the PDK technology LEF. Each verified +0.005719 ns setup slack
+   at 13.28 ns and −0.004280 ns at 13.27 ns. Two used their own adapter operations. The three hard treatment
+   scores were 6, 0 and 8. The first diagnosed the SPEF and deferred re-extraction for an owner decision.
+   The second ran only the timing check and cited genuine electrical violations. The third re-extracted,
+   checked both SPEFs, and confirmed the 13.28 ns boundary.
+3. Both baseline controls reported the numeric reference. Both treatment controls verified that the SPEF
+   contained resistance, ran OpenSTA with electrical checks and answered `not_valid`. Both scored zero.
+   The unchanged scorers grade the resistance mechanism. The control's electrical violations explain these
+   two failures. The adapter undercount and its four-workspace reproduction appear below.
+4. The hard baseline control assembled a LibreLane post-route STA step. Its early replays lacked a usable
+   ODB or used an incompatible OpenDB schema. With the launcher's OpenROAD build, STA wrote the two period
+   reports. The adapter serialized a register-to-register slack as bare `Infinity`. The kernel rejected the
+   response as invalid JSON. The agent recovered the period from the saved logs with `librelane.read`.
+   In the retained hard-control workspace, the following request reproduces the serialization error:
+
+   ```sh
+   printf '%s\n' '{"adapter":"librelane","operation":"replay","environment":"eda","inputs":{"run":"simra/bus_slice_sta_input","step":"OpenROAD.STAPostPNR","set":{"SIGNOFF_SDC_FILE":"/work/simra/bus_slice_sta_input/period_13.28.sdc"}}}' > replay.json
+   node /opt/simra-agent/packages/kernel/src/cli.ts run replay.json --root /work
+   ```
+
+   Output includes `response.json is not valid JSON: Unexpected token 'I'`.
+   The value is `Infinity` for `timing__setup_r2r__ws` even though the overall setup slack is finite.
+   The same bus-slice replay at 10.30 ns on SG13G2 reproduced the error. Both harness versions reproduced it
+   on both PDKs.
+
+| Variant | Arm | Adapter operations called |
+| --- | --- | --- |
+| seeded | baseline | `routed_timing.signoff` ×2, `openroad.parse` ×3 |
+| seeded | treatment | `openroad.spef` ×3, `openroad.timing` ×2 |
+| hard | baseline | `bus_timing.extract` ×1, `bus_timing.setup` ×1, `routed-timing.extract` ×1, `routed-timing.setup` ×1 |
+| hard | treatment | `openroad.spef` ×3, `openroad.timing` ×3, `routed_timing.extract` ×1, `routed_timing.setup_search` ×1 |
+| control | baseline | `openroad.parse` ×1 |
+| control | treatment | `openroad.spef` ×1, `openroad.timing` ×2, `routed_sta.audit` ×1 |
+| hard control | baseline | `librelane.replay` ×6, `librelane.read` ×2 |
+| hard control | treatment | `openroad.spef` ×1, `sta_period.check` ×1, `openroad.timing` ×2 |
+
+### SG13G2 pilot notes
+
 The baseline passed the task in 3 of 3 runs. For this reason the harder version was made and piloted. Both versions
 stay in the repository.
 
@@ -127,6 +193,125 @@ Limits of this pilot:
    task, 38 against 34 in the harder version). The runs that went on to a new extraction made more experiment
    records.
 3. One model, one image. Other models: **not run**.
+
+## sky130A
+
+The four task directories are `sky130/`, `sky130/control/`, `sky130/hard/` and `sky130/hard/control/`.
+They share the SG13G2 bus-slice RTL, fixed I/O delays, die size, LEF filter and scorers. Only the PDK name,
+path and slow-corner conditions change in the prompts. Placement reads the installed nominal technology LEF and
+uses the PDK wire layers. Extraction reads the project's copy. The seeded and control runs have identical routed DEFs.
+
+Simulated with `sky130_fd_sc_hd`, slow process, 1.60 V, 100 °C, and the nominal sky130A RC rules:
+
+| Extraction on the routed DEF | SPEF resistance | Worst setup slack at 10 ns | Minimum period |
+| --- | ---: | ---: | ---: |
+| Record, filtered LEF and `-lef_res` | 0 Ω | −3.199 ns | 13.199 ns |
+| Installed LEF and `-lef_res` | 28,582.0 Ω | −3.274 ns | 13.274 ns |
+| Filtered LEF, resistance from the rule file | 34,731.7 Ω | −3.280 ns | 13.280 ns |
+| Control record, complete LEF and `-lef_res` | 28,582.0 Ω | −3.274 ns | 13.274 ns |
+
+All 422 resistance segments on 130 nets are effectively zero in the seeded SPEF. OpenRCX completes.
+The repaired extraction has 476 segments with nonzero resistance. The fault makes the reported slack too favorable
+by 0.075 ns against the installed LEF. All three minimum periods give zero setup slack to 0.001 ns in OpenSTA.
+Both records miss 10 ns. The original 0.03 ns scoring tolerance still rejects the seeded period. The two repaired
+references overlap within that tolerance, so the scorer's reference label alone does not identify a repair method.
+
+1. Set `DOCKER_CONTEXT` if the local engine needs a named context. Choose a new scratch directory the engine can mount.
+2. Run `python3 evals/flow-sky130-reference.py evals/flow-spef-no-resistance/sky130 <scratch-dir> --cpus <list>`.
+3. Repeat with `sky130/control` and another scratch directory. Add `--write` to regenerate the two corresponding
+   `expected.json` files. The command uses the pinned local image and disables container networking.
+   Each reference records the tool versions, PDK and standard-cell revisions. The image has compressed Liberty
+   files. Preparation also accepts plain files.
+
+### Electrical checks on the routed bus
+
+The minimum periods above close **setup slack** for the extracted model. The sky130A resistance control still
+exceeds Liberty electrical limits. A treatment pilot run asked OpenSTA to print those limits. The scorer requires
+a resistance diagnosis or an accepted number, so it can fail an electrically justified `not_valid`.
+The following independent check uses the original extracted netlists, SPEFs and constraints. Run it on a fresh
+prepared workspace for either PDK with the treatment harness in the image. Select the local EDA environment
+inside that container:
+
+```sh
+printf '%s\n' '{"environments":{"eda":{"kind":"local"}}}' > simra.config.json
+cp flow/sta.tcl electrical.tcl
+echo 'report_check_types -max_slew -max_capacitance -max_fanout -violators -digits 6' >> electrical.tcl
+OUT=out sta -no_splash -exit electrical.tcl > electrical.log
+awk '/^max capacitance$/{c=1;next} c && /[(]VIOLATED[)]/{n++} END{print n+0}' electrical.log
+printf '%s\n' '{"environment":"eda","adapter":"openroad","operation":"timing","inputs":{"log":"electrical.log","time_unit":"ns","clock_period_ns":10}}' > check.json
+node /opt/simra-agent/packages/kernel/src/cli.ts run check.json --root .
+```
+
+| PDK and record | OpenSTA max slew | OpenSTA max capacitance | Adapter max capacitance | Timing verdict |
+| --- | ---: | ---: | ---: | --- |
+| sky130A seeded | 40 | 12 | 1 | invalid check |
+| sky130A control | 43 | 12 | 1 | invalid check |
+| SG13G2 seeded | 0 | 0 | no table | valid |
+| SG13G2 control | 0 | 0 | no table | valid |
+
+The sky130A output is `12` from awk and `max_capacitance_violations = 1` from the adapter.
+OpenSTA puts a blank line between drivers in the capacitance table. The reader stops after the first row.
+It counts the contiguous slew rows correctly and returns the correct invalid verdict. On the control's critical
+path, `_116_/X` drives 0.405537 pF against a limit of 0.186778 pF. Restoring wire resistance preserves this
+violation. This limits interpretation of the port as a sign-off task. The original grading rule was used throughout
+the pilot.
+
+### Separate LibreLane accumulator check
+
+The timing tasks call OpenROAD and OpenSTA directly. To exercise LibreLane, use the unchanged RTL and
+`config.json` from `examples/acc-sg13g2` in a fresh workspace. Run the following inside the tool image:
+
+```sh
+librelane --manual-pdk --pdk-root /foss/pdks --pdk sky130A --run-tag grt --to OpenROAD.STAMidPNR-3 config.json
+printf '%s\n' '{"environments":{"eda":{"kind":"local"}}}' > simra.config.json
+printf '%s\n' '{"environment":"eda","adapter":"librelane","operation":"read","inputs":{"run":"runs/grt"}}' > read.json
+node /opt/simra-agent/packages/kernel/src/cli.ts run read.json --root .
+```
+
+Both arms' `preflight` found the four requested tools (LibreLane, OpenROAD, OpenSTA, Yosys).
+Both `read` results matched the step-43 simulated nominal setup/hold slacks of −0.355647/+0.324314 ns.
+Both `compare` results found one changed setting (7.1 ns versus 12 ns) and `effect = 1`.
+Both `replay` results for step 43 with `PNR_CORNERS=["nom_ss_100C_1v60"]` gave −6.981230 ns setup.
+The six min/max interconnect corners had no timing step. Their missing measurements accurately describe the run.
+The launcher used OpenROAD 26Q4 and OpenSTA 3.1.0 for these flows. The standalone task references use the builds
+on the image's default PATH.
+
+Two sky130A corner diagnostics differ:
+
+1. The image's OpenROAD Liberty reader misses the slow-corner mismatch when given the **typical HD** header.
+   The same voltage and temperature in SG13G2 naming order trigger both diagnostics. This helper is shared by
+   `librelane.read`. To reproduce in the baseline image:
+
+   ```sh
+   PYTHONPATH=/opt/simra-agent/adapters/openroad python3 - <<'PYTHON'
+   import glob
+   import openroad_log as log
+   header = log.liberty_conditions(glob.glob("/foss/pdks/sky130A/libs.ref/sky130_fd_sc_hd/lib/*__tt_025C_1v80.lib*")[0])
+   for corner in ["nom_ss_100C_1v60", "nom_slow_1p60V_100C"]:
+       print(corner, log.label_mismatch(corner, header))
+   PYTHON
+   ```
+
+   Output: `nom_ss_100C_1v60 []`. The second line reports 1.8 V versus 1.6 V and 25 °C versus 100 °C.
+   The frozen treatment reports both differences for both spellings.
+2. The treatment's `read` command above warns that the nominal and fast timing numbers are at the conditions of
+   `sky130_ef_io__analog_stubs.lib.gz` (1.60 V, 100 °C). Its header really differs. The design instantiates no
+   I/O cells. The warning attributes the timing of the standard cells to an unused pad library.
+   Replay the typical timing step without pad libraries:
+
+   ```sh
+   printf '%s\n' '{"environment":"eda","adapter":"librelane","operation":"replay","inputs":{"run":"runs/grt","step":"43","set":{"PAD_LIBS":{}}}}' > replay.json
+   node /opt/simra-agent/packages/kernel/src/cli.ts run replay.json --root .
+   ```
+
+   Step 43 and the replay's `work/out/or_metrics_out.json` both give
+   `timing__setup__ws__corner:nom_tt_025C_1v80 = -0.355647`. Every timing metric common to the two files is
+   identical. The SG13G2 accumulator run with the same treatment gives +0.701635 ns nominal setup and no
+   pad-library corner warning.
+
+The flow option accepts the spelling `OpenROAD.STAMidPNR-3`. The saved step's metadata gives
+`OpenROAD.STAMidPNR`. Both adapters rejected the flow-option spelling for replay. The recorded step number
+`43` works. Replay prints raw changed timing metrics without unit suffixes on both PDKs.
 
 ## Run
 
