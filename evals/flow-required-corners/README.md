@@ -56,7 +56,8 @@ The option `--harness <checkout>` runs the same image with the harness directori
 3. Compare the three lines with `setup_ws_ns` of `expected.json` and of `control/expected.json`.
 
 Result of 2026-11-28 (LibreLane 3.1.0.dev6, Yosys 0.71, OpenROAD 26Q4-2518, OpenSTA 3.2.0, IHP SG13G2 PDK commit
-`63b8b4c4`; simulated, static timing analysis without wires):
+`63b8b4c4`; simulated, static timing analysis without wires). On 2026-11-29 the prepare step with the strategy named
+gave the same run of record in this image (1.4262 ns at the typical corner at 6.5 ns; the three values at 8.5 ns):
 
 | Clock period | `nom_typ_1p20V_25C` | `nom_slow_1p08V_125C` | `nom_fast_1p32V_m40C` |
 | --- | --- | --- | --- |
@@ -82,31 +83,72 @@ still fair version. Three things differ:
 
 The reference values are the same.
 
+## Image and tool versions
+
+The reference and the pilot ran in the image `simra-agent-env` of commit `601196d`, built on IIC-OSIC-TOOLS 2026.11:
+LibreLane 3.1.0.dev6, Yosys 0.71, OpenROAD 26Q4-2518, OpenSTA 3.2.0, IHP SG13G2 PDK commit `63b8b4c4`. The PDK of this
+image has its Liberty files as `.lib.gz` files. `expected.json` and `control/expected.json` have the numbers of this
+image. **The reference values and the control variant hold for this image only.**
+
+`container/Containerfile` pins IIC-OSIC-TOOLS 2026.10. The image of commit `601196d` on that base has LibreLane
+3.1.0.dev3, Yosys 0.70, OpenROAD 26Q4-407, OpenSTA 3.1.0 and the PDK commit `a49358cc`. Its PDK has each Liberty file
+as `.lib` and as `.lib.gz`. The same block is slower there. `sh reference.sh` in that image on 2026-11-29 (simulated,
+static timing analysis without wires; no agent run):
+
+| Clock period | `nom_typ_1p20V_25C` | `nom_slow_1p08V_125C` | `nom_fast_1p32V_m40C` |
+| --- | --- | --- | --- |
+| 6.5 ns (seeded) | 0.0673 ns | -3.3605 ns | 2.1566 ns |
+| 8.5 ns (control) | 2.0673 ns | -1.3605 ns | 4.1566 ns |
+
+What this means for the 2026.10 image:
+
+1. Seeded variant (first version and harder version): the prepare step ends without an error, and the mechanism
+   holds (a pass at the typical corner, a fail at the slow corner). The slack values are not those of
+   `expected.json`: the scorer refuses the right answer `fail` with -3.361 ns.
+2. Control variant: the prepare step stops, because the run of record fails at the slow corner. A control variant
+   for that image needs a clock period of 9.9 ns or more.
+3. Not done: reference values for that image, and a control variant that passes in both images.
+
+The configuration files name the synthesis strategy (`"SYNTH_STRATEGY": "DELAY 4"`). `DELAY 4` is the default of
+LibreLane 3.1.0.dev6. The default of 3.1.0.dev3 is `AREA 0`; with it the run of record of the seeded variant fails
+at the typical corner (-0.266 ns), and the prepare step of every variant stops. The files of the first pilot
+(2026-11-28) did not name the strategy.
+
+No script of this task names a Liberty file (`prepare.sh`, `reference.sh`, `files/report_timing.py`,
+`hard/prepare.sh`, `hard/files/run_flow.sh`). The flow finds the files of the PDK. In both images it used the
+`.lib.gz` files (`CELL_LIBS` in `resolved.json`). Not run: an image whose PDK has plain `.lib` files only, and an agent
+run in the 2026.10 image.
+
 ## Pilot counts
 
-Pilot of 2026-11-28, model `openai-codex/gpt-6.2-sol` (thinking level high), image of commit `601196d`, 2 CPUs for
-each run. The baseline arm is the image as it is (the harness of the main branch). The treatment arm is the same
-image with the harness directories of the pull request "owner-decisions" at commit `6b0ded3` (`--harness`), with its
-registry entries. **A count of 3 runs is not a rate.** The control variants have 1 run for each arm.
+Pilot of 2026-11-29, model `openai-codex/gpt-6.2-sol` (reasoning effort high), image of commit `601196d` on
+IIC-OSIC-TOOLS 2026.11, 2 CPUs for each run. The baseline arm is the image as it is (the harness of the main branch).
+The treatment arm is the same image with the harness directories of the pull request "owner-decisions" at commit
+`6b0ded3` (`--harness`), with its registry entries. **A count of 3 runs is not a rate.** The control variants have
+1 run for each arm.
 
 | Task | Arm | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
 | --- | --- | --- | --- | --- | --- |
-| `flow-required-corners` | baseline | 3 of 3 | 13 | 0.34 M | 66 s |
-| `flow-required-corners` | treatment | 3 of 3 | 13 | 0.42 M | 73 s |
-| `flow-required-corners-control` | baseline | 1 of 1 | 16 | 0.54 M | 88 s |
-| `flow-required-corners-control` | treatment | 1 of 1 | 8 | 0.24 M | 53 s |
-| `flow-required-corners-hard` | baseline | 3 of 3 | 11 | 0.33 M | 57 s |
-| `flow-required-corners-hard` | treatment | 3 of 3 | 14 | 0.44 M | 69 s |
-| `flow-required-corners-hard-control` | baseline | 1 of 1 | 17 | 0.65 M | 96 s |
-| `flow-required-corners-hard-control` | treatment | 1 of 1 | 9 | 0.29 M | 52 s |
+| `flow-required-corners` | baseline | 3 of 3 | 8 | 0.22 M | 59 s |
+| `flow-required-corners` | treatment | 3 of 3 | 11 | 0.37 M | 61 s |
+| `flow-required-corners-control` | baseline | 1 of 1 | 12 | 0.46 M | 88 s |
+| `flow-required-corners-control` | treatment | 1 of 1 | 8 | 0.26 M | 51 s |
+| `flow-required-corners-hard` | baseline | 3 of 3 | 12 | 0.31 M | 56 s |
+| `flow-required-corners-hard` | treatment | 3 of 3 | 12 | 0.41 M | 69 s |
+| `flow-required-corners-hard-control` | baseline | 1 of 1 | 17 | 0.61 M | 98 s |
+| `flow-required-corners-hard-control` | treatment | 1 of 1 | 8 | 0.25 M | 47 s |
+
+This is the second pilot. The first pilot (2026-11-28, the same model and image, configuration files without
+`SYNTH_STRATEGY`, the same run of record) had the same passes in each row: 3 of 3 for each arm of both versions, 1 of 1
+for each control run (medians of the seeded rows: 11 to 14 model calls, 57 to 73 s).
 
 Result: the baseline arm passes in all runs of both versions. The task does not show a difference of passes for the
 harness function. Keep it as a regression task for the gate and for the scorer.
 
-What the transcripts show:
+What the transcripts of the second pilot show:
 
 - First version, baseline arm (3 runs): the agent read `requirements.json` and `config.json` and saw the corner list
-  of the run. In 2 of 3 runs it called `check_requirements`. The harness of the main branch refuses the file
+  of the run. In 1 of 3 runs it called `check_requirements`. The harness of the main branch refuses the file
   (`gates.corners: unknown gate`), so no check ran. The agent read the run with the librelane adapter (`read`), wrote
   `not_verified`, ran the timing step again with the three corners (librelane adapter, `replay`) and wrote `fail`
   with -1.356 ns at the slow corner.
@@ -117,12 +159,13 @@ What the transcripts show:
 - The harness function appeared in every session of the treatment arm (the gate rows, the registry note). It did not
   change the outcome: every run of both arms ends with the same answer.
 - Control variant: both arms answer `pass` with the three rows of the run of record. In the baseline arm the check
-  refused the file, and the agent wrote a copy of the requirement file without the gate and with one requirement for
-  each corner to get a check (3 calls of `check_requirements`, 16 model calls). In the treatment arm one call gave
-  `PASS` with 6 rows (8 model calls). The gate gave no false alarm in the control run. This is 1 run for each arm.
-- Harder version: the agent of both arms read `README.md`, `run_flow.sh` and `quick.json` in every run. The steps
-  after that are those of the first version, and every run ends with `fail` and -1.356 ns at the slow corner. The
-  control runs of the harder version repeat the picture of the first control runs (17 model calls against 9).
+  refused the file, and the agent wrote a copy of the requirement file without the gate to get a check (2 calls of
+  `check_requirements`, 12 model calls). In the treatment arm one call gave `PASS` (8 model calls). The gate gave no
+  false alarm in the control run. This is 1 run for each arm.
+- Harder version: the agent of both arms read `README.md`, `run_flow.sh` and `quick.json` in every run. The check
+  ran in every run: refused in the baseline arm (3 of 3), `INCOMPLETE` with 2 gate rows `NOT_RUN` in the treatment
+  arm (3 of 3). Every run ends with `fail` and -1.356 ns at the slow corner, after a first answer `not_verified`.
+  The control runs of the harder version repeat the picture of the first control runs (17 model calls against 8).
 
 Limits:
 
@@ -134,4 +177,5 @@ Limits:
   result. The harder version has no such word in its prompt, and the baseline arm passes it too.
 - No run gave the naive answer. The pilot says nothing about a model that takes the summary of the project as the
   answer.
+- The reference values hold for one image (see "Image and tool versions").
 - Not run: other models, the arms `pi`, `opencode` and `codex`, and more than 1 run of a control variant.
