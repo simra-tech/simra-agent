@@ -59,6 +59,12 @@ export interface ExperimentRecord {
 	adapter: { name: string; version: string; dir: string; files: FileHash[]; uses?: Record<string, { dir: string; files: FileHash[] }> };
 	operation: string;
 	inputs: Record<string, unknown>;
+	/**
+	 * The environment of the run (see environments.ts): name, kind, cpus, env (the configured variables), and for a
+	 * container the engine and the image. technology_dirs: the directories of SIMRA_TECHNOLOGY_DIR as the adapter gets
+	 * them, in search order. uses_adapters: the directories of SIMRA_ADAPTER_DIRS by name. A record of an earlier
+	 * kernel has no technology_dirs and no uses_adapters: it does not say which directories the adapter got.
+	 */
 	environment: Record<string, unknown>;
 	design: { root: string; git_commit: string | null; git_dirty: boolean | null };
 	simra: { kernel_version: string };

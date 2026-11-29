@@ -81,6 +81,12 @@ KLayout binary.
 The kernel gives the pack directories to the adapter in `SIMRA_TECHNOLOGY_DIR`, separated by `:`, in search
 order. A container environment mounts each directory read-only at the same path.
 
+Only the kernel sets `SIMRA_TECHNOLOGY_DIR`. `experiment.json` has the directories that the adapter got, in search
+order, in `environment.technology_dirs`. To add a directory, use `technology_dirs` of the configuration. An `env` of
+an environment in `simra.config.json` or `simra.local.json` that sets `SIMRA_TECHNOLOGY_DIR` (or
+`SIMRA_ADAPTER_DIRS`) is an error: the run does not start. A value of the variable in the shell is not passed on to
+the adapter.
+
 ## Packs outside the repository
 
 A pack can be in a directory outside this repository, for example in a separate repository of a project.

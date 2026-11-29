@@ -210,8 +210,10 @@ Rules:
   a technology pack in the directories that `SIMRA_TECHNOLOGY_DIR` gives, a list separated by `:` that the
   adapter searches in order (see [technologies/README.md](technologies/README.md)). The runner sets this
   variable from `technology_dirs` of the configuration and the built-in directory, and a container environment
-  mounts each directory read-only. The adapter adds the pack file to `input_files` with the role
-  `technology`.
+  mounts each directory read-only. Only the runner sets this variable (and `SIMRA_ADAPTER_DIRS`): an `env` of an
+  environment that sets one of them is an error, and `experiment.json` has the directories in
+  `environment.technology_dirs` and `environment.uses_adapters`. The adapter adds the pack file to `input_files`
+  with the role `technology`.
 
 Optional operations for PDK onboarding (`simra pack init` and `simra pack check` run them):
 

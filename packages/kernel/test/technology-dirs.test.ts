@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -67,4 +67,31 @@ test("a configured directory that does not exist stops the run before an experim
 	const root = designRoot(t);
 	writeFileSync(join(root, "simra.local.json"), JSON.stringify({ technology_dirs: ["../nowhere"] }));
 	await assert.rejects(checkDesign(root, "test-pack"), /technology_dirs: directory not found/);
+});
+
+test("experiment.json has the search path that the adapter got; an env that sets it stops the run before a record exists", async (t) => {
+	const root = designRoot(t);
+	// An adapter of the design root that reports the variable as it sees it.
+	const dir = join(root, "adapters", "echo");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "adapter.json"), JSON.stringify({ contract: "simra.adapter/0", name: "echo", version: "1", command: ["node", "{adapter_dir}/echo.mjs"], operations: { run: { description: "Test adapter. It reports SIMRA_TECHNOLOGY_DIR." } } }));
+	writeFileSync(join(dir, "echo.mjs"), `import { readFileSync, writeFileSync } from "node:fs";
+const request = JSON.parse(readFileSync(process.argv[2], "utf8"));
+writeFileSync(request.response_path, JSON.stringify({ contract: "simra.adapter/0", status: "completed", tool: { name: "echo", version: "1" }, input_files: { files: [], complete: true }, outputs: [], measurements: {}, diagnostics: [], report: [String(process.env.SIMRA_TECHNOLOGY_DIR)] }));
+`);
+	const config = (env?: Record<string, string>) => writeFileSync(join(root, "simra.config.json"), JSON.stringify({ technology_dirs: ["../packs"], adapter_dirs: ["adapters"], environments: { local: { kind: "local", ...(env ? { env } : {}) } } }));
+	const run = () => runExperiment({ root, adapter: "echo", operation: "run", inputs: {} });
+
+	config({ SIMRA_TECHNOLOGY_DIR: join(root, "..", "packs") });
+	await assert.rejects(run(), /environment "local": env must not set SIMRA_TECHNOLOGY_DIR\. The runner sets it from technology_dirs of the configuration/);
+	assert.equal(existsSync(join(root, "simra")), false, "the refused run left a record");
+
+	// Negative control: without the variable in env, the run completes, and the record has what the adapter saw.
+	config({ PDK_ROOT: "/pdk" });
+	const { experiment, result } = await run();
+	assert.equal(result.status, "completed");
+	const recorded = experiment.environment.technology_dirs as string[];
+	assert.deepEqual(recorded, [join(root, "..", "packs"), BUILTIN_TECHNOLOGY_DIR]);
+	assert.deepEqual(result.report, [recorded.join(":")]);
+	assert.deepEqual(experiment.environment.env, { PDK_ROOT: "/pdk" });
 });
