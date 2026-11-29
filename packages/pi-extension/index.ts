@@ -475,7 +475,7 @@ const PASS_RULE = Type.Object(
 	{
 		text: Type.Optional(Type.String({ description: "The rule as text, for example \"setup slack >= 0 ns at every corner, with extracted wires\"" })),
 		file: Type.Optional(Type.String({ description: "The rule as a file of the design root (give text or file, not both)" })),
-		id: Type.Optional(Type.String({ description: "A name that joins the runs that answer the same question: another rule under the same id after a result is flagged" })),
+		id: Type.Optional(Type.String({ description: "A name that joins runs that answer the same question. A changed rule under the same id or at the same file path is flagged." })),
 	},
 	{ description: "The rule that decides pass or fail, recorded before the run starts" },
 );
