@@ -284,6 +284,53 @@ class Touchstone(unittest.TestCase):
             shutil.rmtree(d)
 
 
+class Solver(unittest.TestCase):
+    """The record of the solver run: the command of the contract and the version of the solver."""
+
+    def test_a_command_is_a_record_with_argv_exit_code_and_runtime(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "run.log")
+            cmd = [sys.executable, "-c", "import sys; print('a b'); sys.exit(3)"]
+            rc, record = oa.run_solver(cmd, log, 60)
+            self.assertEqual((rc, record["argv"], record["exit_code"]), (3, cmd, 3))
+            self.assertIsInstance(record["runtime_s"], float)
+            self.assertEqual(sorted(record), ["argv", "exit_code", "runtime_s"])
+            with open(log) as fh:
+                self.assertEqual(fh.read(), "a b\n")
+            # Control: a run that ends well. A run that does not end in the time has no exit code.
+            self.assertEqual(oa.run_solver([sys.executable, "-c", "pass"], log, 60)[1]["exit_code"], 0)
+            rc, record = oa.run_solver([sys.executable, "-c", "import time; time.sleep(30)"], log, 0.2)
+            self.assertEqual((rc, record["exit_code"]), (None, None))
+            self.assertLess(record["runtime_s"], 20)
+
+    def test_the_solver_version_is_read_from_the_banner_of_the_log(self):
+        # Two lines of the banner of a real log (openEMS in the environment image).
+        banner = " | openEMS 64bit -- version v0.37.0-87-gccb4472\n\tUsed external libraries:\n\t\tCSXCAD -- Version: v0.7.0-11-g7a24c75\n"
+        self.assertEqual(oa.solver_versions(banner), {"openems": "v0.37.0-87-gccb4472", "csxcad": "v0.7.0-11-g7a24c75"})
+        # Control: a log without a banner (the solver did not start) gives no version, never a guess.
+        self.assertEqual(oa.solver_versions("Traceback (most recent call last):\n"), {"openems": None, "csxcad": None})
+
+    def test_merge_reports_the_solver_version_of_the_column_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            def run(docs):
+                for name, doc in docs.items():
+                    with open(os.path.join(root, name), "w") as fh:
+                        json.dump(doc, fh)
+                return oa.merge({"root": root, "work_dir": os.path.join(root, "work"), "inputs": {"columns": sorted(docs)}})
+            tool = {"name": "simra-openems", "version": "0.1.0", "openems": "v0.37.0-87-gccb4472", "csxcad": "v0.7.0-11-g7a24c75"}
+            r = run({"a.json": dict(columns_doc([1]), tool=tool), "b.json": dict(columns_doc([2]), tool=tool)})
+            self.assertEqual((r["status"], r["tool"]["openems"], r["tool"]["csxcad"]), ("completed", tool["openems"], tool["csxcad"]))
+            self.assertEqual((r["tool"]["name"], r["tool"]["version"]), ("simra-openems", "0.1.0"))
+            # Column files of an adapter before this field stay readable: the version is not known.
+            r = run({"a.json": columns_doc([1]), "b.json": columns_doc([2])})
+            self.assertEqual((r["status"], r["tool"]["openems"]), ("completed", None))
+            # Two solver versions: no single version, and a warning.
+            other = dict(tool, openems="v0.0.36")
+            r = run({"a.json": dict(columns_doc([1]), tool=tool), "b.json": dict(columns_doc([2]), tool=other)})
+            self.assertEqual((r["status"], r["tool"]["openems"], r["tool"]["csxcad"]), ("completed", None, tool["csxcad"]))
+            self.assertTrue(any("different openems versions: v0.0.36, v0.37.0-87-gccb4472" in d["message"] for d in r["diagnostics"]))
+
+
 class Simulate(unittest.TestCase):
     def test_missing_gds_is_refused(self):
         r = oa.simulate({"root": tempfile.gettempdir(), "work_dir": tempfile.mkdtemp(), "inputs": {"stackup": "x.xml"}})

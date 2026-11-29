@@ -437,6 +437,28 @@ def read_log(text, end_criteria_db):
     return out
 
 
+SOLVER_VERSION = re.compile(r"openEMS\s+\S+\s+--\s+version\s+(\S+)")
+CSXCAD_VERSION = re.compile(r"CSXCAD\s+--\s+Version:\s+(\S+)")
+
+
+def solver_versions(text):
+    """{"openems": version, "csxcad": version} from the banner of an openEMS log. None: the log does not give it."""
+    a, b = SOLVER_VERSION.search(text), CSXCAD_VERSION.search(text)
+    return {"openems": a.group(1) if a else None, "csxcad": b.group(1) if b else None}
+
+
+def run_solver(cmd, log, timeout):
+    """Run the solver child process with its output in the file log. Returns (exit code, or None after a timeout; the
+    command record of the contract: argv, exit_code, runtime_s)."""
+    t0 = time.time()
+    with open(log, "w") as fh:
+        try:
+            rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            rc = None
+    return rc, {"argv": list(cmd), "exit_code": rc, "runtime_s": round(time.time() - t0, 3)}
+
+
 def energy_text(c):
     """"energy E dB after N timesteps", or with the timestep of E when E is of a progress line before the end."""
     if c.get("energy_timestep") in (None, c.get("timesteps")):
@@ -528,6 +550,8 @@ def simulate(request):
                        input_files=files)
     allow = bool(inputs.get("allow_unconverged", False))
     outputs, diagnostics, conv, columns, commands = [], [], {}, {}, []
+    # The solver and its version come from the banner of the solver log. Without a solver run they are not known.
+    tool = dict(TOOL, openems=None, csxcad=None)
     plan_path = os.path.join(work, "plan.json")
     if inputs.get("dry_run"):
         with open(plan_path, "w") as fh:
@@ -538,7 +562,7 @@ def simulate(request):
             m["min_cell_%s_um" % a] = measured(round(min(b - c for c, b in zip(plan["mesh"][a], plan["mesh"][a][1:])), 4), "um")
         for name, f in sorted(sigma_scale.items()):
             m["via_fill_%s" % name] = measured(round(f, 6))
-        return {"contract": CONTRACT, "status": "completed", "tool": dict(TOOL), "input_files": files,
+        return {"contract": CONTRACT, "status": "completed", "tool": tool, "input_files": files,
                 "outputs": [file_entry(plan_path, root, "plan")], "measurements": m, "diagnostics": [],
                 "report": ["dry run: cell %s, %d cells %s, no solver run" % (cell, plan["cells"], [len(plan["mesh"][a]) for a in "xyz"])]}
     timeout = float(inputs.get("solve_timeout_s", 3000))
@@ -550,15 +574,12 @@ def simulate(request):
             json.dump(one, fh)
         log = os.path.join(work, "openems_p%d.log" % k)
         cmd = [sys.executable, os.path.abspath(__file__), "--solve", plan_path]
-        commands.append(" ".join(cmd))
-        with open(log, "w") as fh:
-            try:
-                rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout).returncode
-            except subprocess.TimeoutExpired:
-                rc = None
+        rc, command = run_solver(cmd, log, timeout)
+        commands.append(command)
         outputs.append(file_entry(log, root, "log"))
         with open(log, errors="replace") as fh:
             text = fh.read()
+        tool.update({name: v for name, v in solver_versions(text).items() if v})
         conv[str(k)] = read_log(text, plan["end_criteria_db"])
         if rc != 0 or not os.path.isfile(one["out"]):
             why = "timeout after %g s" % timeout if rc is None else "exit code %s" % rc
@@ -583,7 +604,7 @@ def simulate(request):
            "r_ohm": [p["r_ohm"] for p in plan["ports"]], "f_hz": plan["f_hz"], "columns": columns, "convergence": conv,
            "cells": plan["cells"], "boundaries": plan["boundaries"], "end_criteria_db": plan["end_criteria_db"],
            "model": {"sha256": model_fingerprint(plan), "gds_sha256": files["files"][0]["sha256"],
-                     "stackup_sha256": files["files"][1]["sha256"]}}
+                     "stackup_sha256": files["files"][1]["sha256"]}, "tool": tool}
     col_path = os.path.join(work, "columns.json")
     with open(col_path, "w") as fh:
         json.dump(doc, fh)
@@ -600,7 +621,7 @@ def simulate(request):
         outputs.append(file_entry(ts, root, "touchstone"))
     elif len(columns) == n:
         diagnostics.append({"severity": "info", "source": "adapter", "message": "no Touchstone file: a run did not converge"})
-    return {"contract": CONTRACT, "status": "failed" if errors else "completed", "tool": dict(TOOL), "input_files": files,
+    return {"contract": CONTRACT, "status": "failed" if errors else "completed", "tool": tool, "input_files": files,
             "outputs": outputs, "measurements": measurements, "diagnostics": diagnostics, "commands": commands,
             "report": ["openEMS: cell %s, %d ports, excited %s, %d cells" % (cell, n, ",".join(str(k) for k in plan["excite"]), plan["cells"])]
             + ["port %s: %s, %s, %s s" % (k, "converged" if c["end_criteria_reached"] else "NOT converged", energy_text(c),
@@ -753,7 +774,15 @@ def merge(request):
         ts = write_from_columns(doc, work, first["cell"], inputs.get("deembed"))
     except ValueError as e:
         return failure(str(e), measurements, files)
-    return {"contract": CONTRACT, "status": "completed", "tool": dict(TOOL), "input_files": files,
+    # merge runs no solver: the solver version is the one of the column files (None for files that do not give it)
+    tool = dict(TOOL)
+    for name in ("openems", "csxcad"):
+        versions = sorted({str((d.get("tool") or {}).get(name)) for d in docs})
+        tool[name] = (docs[0].get("tool") or {}).get(name) if len(versions) == 1 else None
+        if len(versions) > 1:
+            diagnostics.append({"severity": "warning", "source": "adapter", "message": (
+                "the column files come from different %s versions: %s" % (name, ", ".join(versions)))})
+    return {"contract": CONTRACT, "status": "completed", "tool": tool, "input_files": files,
             "outputs": [file_entry(ts, root, "touchstone")], "measurements": measurements, "diagnostics": diagnostics,
             "report": ["merged %d columns of cell %s into %s" % (n, first["cell"], os.path.basename(ts))]}
 

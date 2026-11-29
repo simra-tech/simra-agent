@@ -43,6 +43,13 @@ test("openEMS: a short TopMetal2 line on the IHP SG13G2 stackup gives a converge
 		assert.equal(result.measurements[`end_criteria_reached_p${k}`].value, 1, `port ${k} converged`);
 		assert.ok(result.measurements[`energy_end_db_p${k}`].value <= -40, `port ${k} energy`);
 		t.diagnostic(`port ${k}: ${(result.report ?? []).join("; ")}`);
+		// The record of the solver run: one command per port run with argv, exit code and runtime, and the openEMS version.
+		assert.equal(result.commands.length, 1);
+		assert.ok(Array.isArray(result.commands[0].argv) && result.commands[0].argv.includes("--solve"), JSON.stringify(result.commands));
+		assert.equal(result.commands[0].exit_code, 0);
+		assert.ok(result.commands[0].runtime_s > 0);
+		assert.match(result.tool.openems, /^v?\d+\.\d+/);
+		assert.equal(result.tool.name, "simra-openems");
 	}
 	const rows = readFileSync(join(root, out.touchstone), "utf8").split("\n").filter((l) => l.trim() && !/^[!#]/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
 	assert.equal(rows.length, 60);

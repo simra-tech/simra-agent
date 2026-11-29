@@ -92,7 +92,12 @@ steps.
 ## Headless operation
 
 The adapter never opens a viewer (AppCSXCAD). The solver runs in a child process (`openems_adapter.py --solve
-plan.json`) with one thread per CPU of the job. Its output goes to the log file. The simulation paths are absolute,
+plan.json`) with one thread per CPU of the job. Its output goes to the log file. The response has one record in
+`commands` per port run: `argv`, `exit_code` (`null` after `solve_timeout_s`) and `runtime_s`. `tool` names the adapter
+(`simra-openems` and its version) and gives `gdstk`, `openems` and `csxcad`: the versions that the solver prints in the
+banner of its log, for example `v0.37.0-87-gccb4472`. A dry run starts no solver, so `openems` is `null`. `merge`
+starts no solver either: it gives the solver version of the column files, `null` for files that do not have it or do
+not agree (then with a warning). The simulation paths are absolute,
 because openEMS 0.37 stops when the working directory differs from the simulation path.
 
 ## Fixtures
