@@ -676,26 +676,38 @@ def _path(lines, start, end):
     return out
 
 
+# A line of a flow script that names the corner of the reports after it: '===== nom_typ_1p20V_25C Corner ====='.
+CORNER_BANNER = re.compile(r"^\s*=+\s*(\S+)\s+corner\s*=+\s*$", re.I)
+
+
 def design_violations(text):
     """The slew, fanout and capacitance violations that a log reports, before and after a repair:
-    {found: {kind: count} (repair_design 'Found N ... violations'), remaining: {kind: count} (the newest violator
-    table of report_check_types, or 'violation count' line, of each kind after the last repair of the log; a kind that
-    the log does not report after the last repair is not in the dict), before_repair: {kind: count} (the tables before
-    the last repair), buffers (the buffers that the repair inserted, or None), repair_line}."""
+    {found, remaining, by_corner, before_repair, incomplete, buffers, repair_line}.
+
+    found: {kind: count} of repair_design ('Found N ... violations'). remaining: {kind: count} after the last repair
+    of the log; a kind that the log does not report after the last repair is not in the dict. A report is a violator
+    table of report_check_types or a 'violation count' line. A log can report each corner after a line with the
+    corner name ('=== <name> Corner ==='): the newest report of each corner counts, and remaining is the highest
+    count over the corners (by_corner: {kind: {corner: count}} for the kinds with such lines). A report of one corner
+    never replaces the count of another corner. before_repair: {kind: count} of the reports before the last repair.
+    incomplete: the tables that end with the log [{kind, line, rows, corner}]: the tool ends each table with an
+    empty line and prints no table without rows, so such a table was cut. A cut table never lowers a count; its
+    rows count as 'this many or more'. buffers: the buffers that the repair inserted, or None. repair_line."""
     lines = text.splitlines()
-    found, remaining, before_repair = {}, {}, {}
+    found, before_repair, counts, incomplete = {}, {}, {}, []
     buffers, repair_line = None, None
-    heading = None
+    corner = None
+    heading, head_line, head_corner = None, 0, None
     rows = 0
     ruled = False
     in_repair = False
 
     def close():
         nonlocal heading
-        # The newest table of a kind replaces an older one. A heading without the rule line of its table (a log
-        # that ends there) is not a table: the older count stays.
+        # The newest table of a kind replaces an older one of the same corner. A heading without the rule line of
+        # its table is not a table.
         if heading is not None and (ruled or rows):
-            remaining[heading] = rows
+            counts.setdefault(heading, {})[head_corner] = rows
         heading = None
 
     for number, line in enumerate(lines, 1):
@@ -708,34 +720,45 @@ def design_violations(text):
             # A repair: the tables before it show the design before the repair.
             close()
             if not in_repair:
-                before_repair.update(remaining)
-                remaining.clear()
+                before_repair.update({kind: max(by.values()) for kind, by in counts.items()})
+                counts.clear()
                 in_repair = True
             repair_line = repair_line or number
         if found_here:
             found[found_here.group(2)] = found.get(found_here.group(2), 0) + int(found_here.group(1))
         if inserted:
             buffers = (buffers or 0) + int(inserted.group(1))
+        m = CORNER_BANNER.match(line)
+        if m:
+            close()
+            corner = m.group(1)
+            continue
         m = VIOLATION_COUNT.match(line)
         if m:
             close()
             in_repair = False
-            remaining[KIND[m.group(1).lower()]] = int(m.group(2))
+            counts.setdefault(KIND[m.group(1).lower()], {})[corner] = int(m.group(2))
             continue
         m = CHECK_HEADING.match(line)
         if m:
             close()
             in_repair = False
-            heading, rows, ruled = m.group(1), 0, False
+            heading, head_line, head_corner, rows, ruled = m.group(1), number, corner, 0, False
             continue
         if heading is not None:
             if re.match(r"^-{5,}\s*$", line):
                 ruled = True
             elif VIOLATOR_ROW.search(line):
                 rows += 1
-            elif line.startswith("[") or line.startswith("Startpoint:") or SUMMARY_LINE.match(line):
+            elif (ruled and not line.strip()) or line.startswith("[") or line.startswith("Startpoint:") or SUMMARY_LINE.match(line):
+                # The empty line after the rows is the end of a table.
                 close()
-    close()
+    if heading is not None:
+        # The log ends inside a table (or after its heading): the table was cut. Its rows are a lower limit.
+        incomplete.append({"kind": heading, "line": head_line, "rows": rows, "corner": head_corner})
+        older = counts.get(heading, {}).get(head_corner)
+        if rows > (older or 0):
+            counts.setdefault(heading, {})[head_corner] = rows
     if buffers is None:
         # repair_design prints no 'Inserted' line when it inserts no buffer: the last row of its table has the count.
         for table in repair_tables(text):
@@ -743,7 +766,11 @@ def design_violations(text):
             if "nets_repaired" in table["columns"] and last and last.get("buffers") is not None:
                 buffers = int(last["buffers"])
                 repair_line = repair_line or table["line"]
-    return {"found": found, "remaining": remaining, "before_repair": before_repair, "buffers": buffers, "repair_line": repair_line}
+    remaining = {kind: max(by.values()) for kind, by in counts.items()}
+    by_corner = {kind: {name: count for name, count in by.items() if name is not None}
+                 for kind, by in counts.items() if any(name is not None for name in by)}
+    return {"found": found, "remaining": remaining, "by_corner": by_corner, "before_repair": before_repair, "incomplete": incomplete,
+            "buffers": buffers, "repair_line": repair_line}
 
 
 # A slack below this multiple of the clock period (negative) is not a timing result: a path cannot be that slow in a
@@ -782,7 +809,7 @@ def slack_limit(report, clock_period=None, max_slack_periods=MAX_SLACK_PERIODS):
 def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SLACK_PERIODS, max_violations=MAX_VIOLATIONS):
     """The verdict of a timing log: (status, reasons). status: "not run" (the log has no complete slack line and no
     summary line, or the last run in the log has none), "invalid check" (the numbers are there, but they are not timing
-    results), or "valid". The reasons of an invalid check do not have the slack in ns: it is not a result. A slack
+    results; also a violator table that the end of the log cuts), or "valid". The reasons of an invalid check do not have the slack in ns: it is not a result. A slack
     limit that could not be checked is not a reason (see slack_limit)."""
     if not report["slack_lines"] and not report["summaries"]:
         why = report["first_problem"]
@@ -811,8 +838,18 @@ def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SL
     left = {k: v for k, v in violations["remaining"].items() if v > max_violations}
     if left:
         repaired = violations["repair_line"] is not None
+
+        def where(kind, count):
+            # The corner with this count, when the log reports more than one corner.
+            by = violations.get("by_corner", {}).get(kind, {})
+            names = [name for name, value in by.items() if value == count]
+            return " (corner {})".format(names[0]) if names and len(by) > 1 else ""
+
         reasons.append("{}: {} (the limit is {}){}".format(
             "after repair_design these violations remain" if repaired else "the report has these violations",
-            ", ".join("{} max {}".format(v, k) for k, v in sorted(left.items())), max_violations,
+            ", ".join("{} max {}{}".format(v, k, where(k, v)) for k, v in sorted(left.items())), max_violations,
             "; the repair inserted {} buffers".format(violations["buffers"] or 0) if repaired else ""))
+    for table in violations.get("incomplete", []):
+        reasons.append(("the max {} table at line {} is cut off (the log ends inside it, after {} row{}): the violations of "
+                        "this kind cannot be counted").format(table["kind"], table["line"], table["rows"], "" if table["rows"] == 1 else "s"))
     return ("invalid check", reasons) if reasons else ("valid", [])

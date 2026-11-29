@@ -509,6 +509,60 @@ class TimingEvidence(unittest.TestCase):
         empty = "max fanout\n\nPin  Limit Fanout  Slack\n-----------------\n\n[INFO] next\n"
         self.assertEqual(orlog.design_violations(table + empty)["remaining"], {"fanout": 0})
 
+    def test_a_table_that_ends_with_the_log_does_not_clear_a_count(self):
+        # The tool prints a violator table as a heading, an empty line, a column line, a rule line, the rows and an
+        # empty line. It prints no table for a clean check: a table without rows is a table that was cut.
+        table = "max fanout\n\nPin  Limit Fanout  Slack\n-----------------\n"
+        row = "u{}/X  8  12  -4 (VIOLATED)\n"
+        # Three violations, then a newer table that ends with the log after its rule line.
+        _, violations, (status, reasons) = self.check(None, text="worst slack max 0.5\nmax fanout violation count 3\n" + table)
+        self.assertEqual(violations["remaining"], {"fanout": 3})
+        self.assertEqual(violations["incomplete"], [{"kind": "fanout", "line": 3, "rows": 0, "corner": None}])
+        self.assertEqual(status, "invalid check")
+        self.assertIn("3 max fanout", reasons[0])
+        self.assertIn("the max fanout table at line 3 is cut off", reasons[1])
+        # Without an older count, a cut table is not a count of 0: the check is invalid.
+        _, violations, (status, reasons) = self.check(None, text="worst slack max 0.5\n" + table)
+        self.assertEqual((violations["remaining"], len(violations["incomplete"])), ({}, 1))
+        self.assertEqual(status, "invalid check")
+        # A table that is cut after two rows has two violations or more.
+        _, violations, (status, _) = self.check(None, text="worst slack max 0.5\n" + table + row.format(1) + row.format(2), max_violations=5)
+        self.assertEqual(violations["remaining"], {"fanout": 2})
+        self.assertEqual(violations["incomplete"][0]["rows"], 2)
+        self.assertEqual(status, "invalid check", "a cut table is a reason also below the limit")
+        # Negative control: the same table with its empty line at the end of the log is complete.
+        _, violations, (status, _) = self.check(None, text="worst slack max 0.5\n" + table + row.format(1) + row.format(2) + "\n", max_violations=5)
+        self.assertEqual((violations["remaining"], violations["incomplete"]), ({"fanout": 2}, []))
+        self.assertEqual(status, "valid")
+        # Negative control: a complete newer table replaces an older count.
+        complete = "max fanout violation count 3\n" + table + row.format(1) + "\n"
+        self.assertEqual(orlog.design_violations(complete)["remaining"], {"fanout": 1})
+
+    def test_the_violations_of_each_corner_count(self):
+        # A run of the tool with two corners, in the form of a flow script: a line with the corner name, then the
+        # violator table of that corner. The slow corner has 56 max slew violators; the fast corner, last in the
+        # log, has 18.
+        _, violations, (status, reasons) = self.check("sta_two_corners_slew.log", max_violations=20)
+        self.assertEqual(violations["by_corner"], {"slew": {"slow": 56, "fast": 18}})
+        self.assertEqual(violations["remaining"], {"slew": 56})
+        self.assertEqual(status, "invalid check")
+        self.assertIn("56 max slew (corner slow)", reasons[0])
+        _, _, (status, _) = self.check("sta_two_corners_slew.log", max_violations=56)
+        self.assertEqual(status, "valid")
+        # The count lines of a flow script: the 0 of the fast corner does not clear the 3 of the slow corner.
+        counts = "worst slack max 0.1\n=== slow corner ===\nmax fanout violation count {}\n=== fast corner ===\nmax fanout violation count {}\n"
+        _, violations, (status, _) = self.check(None, text=counts.format(3, 0))
+        self.assertEqual((violations["remaining"], status), ({"fanout": 3}, "invalid check"))
+        # Negative control: each corner clean; and a second report of one corner replaces its first report.
+        _, violations, (status, _) = self.check(None, text=counts.format(0, 0))
+        self.assertEqual((violations["remaining"], status), ({"fanout": 0}, "valid"))
+        again = counts.format(3, 0) + "=== slow corner ===\nmax fanout violation count 0\n"
+        self.assertEqual(orlog.design_violations(again)["remaining"], {"fanout": 0})
+        # A repair between two reports starts a new state for each corner.
+        repaired = counts.format(3, 0) + "[INFO RSZ-0058] Inserted 4 buffers in 3 nets.\n=== fast corner ===\nmax fanout violation count 0\n"
+        violations = orlog.design_violations(repaired)
+        self.assertEqual((violations["remaining"], violations["before_repair"]), ({"fanout": 0}, {"fanout": 3}))
+
     def test_clock_network_cells_are_not_stages(self):
         text = orlog.read_text(os.path.join(FIX, "sta_valid.log"))
         launch = "   0.000    0.000 ^ _910_/CLK (sg13g2_dfrbpq_1)\n"
@@ -940,6 +994,27 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertEqual(full["measurements"]["slack_limit_check"]["value"], 1)
         self.assertEqual(full["measurements"]["worst_path_stages"]["status"], "measured")
         self.assertTrue(any("logic of the worst path" in d["message"] for d in full["diagnostics"]))
+
+    def test_violations_by_corner_and_a_cut_table_in_the_response(self):
+        response = self.run_op("timing", {"log": "sta_two_corners_slew.log", "max_violations": 20})
+        self.assertEqual(response["status"], "failed")
+        self.assertEqual(response["measurements"]["max_slew_violations"]["value"], 56)
+        self.assertIn("max slew violations by corner: slow 56, fast 18", response["report"])
+        self.assertEqual(self.run_op("timing", {"log": "sta_two_corners_slew.log", "max_violations": 56})["status"], "completed")
+        with tempfile.TemporaryDirectory() as work:
+            with open(os.path.join(work, "cut.log"), "w") as f:
+                f.write("worst slack max 0.5\nmax slew\n\nPin  Limit  Slew  Slack\n-----------------\n")
+            request = {"contract": "simra.adapter/0", "experiment": None, "adapter": "openroad", "operation": "timing",
+                       "inputs": {"log": "cut.log"}, "root": work, "work_dir": work, "response_path": os.path.join(work, "response.json")}
+            with open(os.path.join(work, "request.json"), "w") as f:
+                json.dump(request, f)
+            self.assertEqual(openroad_adapter.main(["openroad_adapter.py", os.path.join(work, "request.json")]), 0)
+            with open(request["response_path"]) as f:
+                cut = json.load(f)
+        self.assertEqual(cut["status"], "failed")
+        count = cut["measurements"]["max_slew_violations"]
+        self.assertEqual((count["status"], count["value"]), ("missing", None))
+        self.assertIn("cut off", count["reason"])
 
     def test_timing_appended_failure_is_not_run(self):
         response = self.run_op("timing", {"log": "sta_valid_then_not_a_module.log"})

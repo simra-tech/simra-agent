@@ -44,7 +44,7 @@ no tool. It has three operations:
   | Verdict | When | Response |
   | --- | --- | --- |
   | `not run` | the log has no complete slack line and no `wns`, `tns` or `worst slack` line: the tool did not read or link the design. The exit code of a script does not show this. Also: a line after the last result says that the tool had no design (a failed run appended to an old log). Also: the tool found no constrained path (`No paths found.`, a worst slack of `INF`) and the log has no slack value: a design without a clock or without constraints gives a `wns` of 0, which is not a result. | status `failed`; `worst_slack_ns` is missing |
-  | `invalid check` | the worst slack is more than `max_slack_periods` clock periods negative (default 10), or more than `max_violations` max slew, max fanout or max capacitance violations remain (default 0) | status `failed`; `worst_slack_ns` has no value and the report has no slack number; `worst_path_stages` and `worst_path_logic_depth` are measured |
+  | `invalid check` | the worst slack is more than `max_slack_periods` clock periods negative (default 10), or more than `max_violations` max slew, max fanout or max capacitance violations remain (default 0), or a violator table ends with the log | status `failed`; `worst_slack_ns` has no value and the report has no slack number; `worst_path_stages` and `worst_path_logic_depth` are measured |
   | `valid` | else | status `completed`; `worst_slack_ns` is measured |
 
   Rules of the reader:
@@ -72,9 +72,17 @@ no tool. It has three operations:
   5. The slack limit is not checked when the slack is negative and the period is not known, or when the period is an
      input and the unit of the log is an assumption. The measurement `slack_limit_check` is then missing with the
      reason `not run`, and the response has a warning. The verdict does not include that check.
-  6. The violations that remain are those of the newest table of each kind after the last repair of the log. A table
-     before the repair does not count. A heading without its table (a log that is cut off) does not replace a count.
-  7. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
+  6. The violations that remain are those of the newest report of each kind after the last repair of the log (a
+     violator table of `report_check_types`, or a `violation count` line). A table before the repair does not
+     count. A log can report each corner after a line with the corner name (`=== <name> Corner ===`, the form of
+     the flow scripts): the newest report of each corner counts, and the measurement is the highest count over
+     the corners. A report of one corner never replaces the count of another corner; the report then has a line
+     `max <kind> violations by corner`.
+  7. The tool ends a violator table with an empty line and prints no table for a clean check. A table that ends
+     with the log (after its heading, after its rule line, or after a row) was cut. It never lowers a count, its
+     rows count as "this many or more", and the verdict is `invalid check`. When it has no row and the log has no
+     older count, the measurement of that kind is missing: it is not 0.
+  8. The stages of the worst path start at the start point. Cells of the clock network before it are not stages.
      The worst path is the worst setup path when the log has one: a hold path is short and does not show the logic
      depth. When another line of the log has a lower slack of that check than every path report, the log does not
      show its worst path: `worst_path_stages` and `worst_path_logic_depth` are then missing with the reason, and

@@ -26,6 +26,7 @@ fixtures (`hold_*.log`, `global_route.log`) are from OpenROAD 26Q1-1024.
 | `sta_no_paths.log` | `make/inv_top.v` (one inverter, no clock) with `make/no_constraint_sta.tcl`: no constraint, so the tool finds no path. It prints a `wns` of 0 and a worst slack of `INF`. The exit code was 0. | none |
 | `sta_units_twice.log` | `make/inv_top.v` with `make/units_twice_sta.tcl`: one slack, reported in ps and then in ns, with `report_units` before each | none |
 | `sta_two_clocks_one_path.log`, `sta_two_clocks.log` | `make/two_clocks.v` (two clock domains, ca at 20 ns and cb at 0.1 ns), `make/two_clocks_synth.ys`, then `make/two_clocks_sta.tcl` with `PATHS=ca` (the path report of ca, slack 17.970 ns, then the worst slack of the design, -1.930 ns, which is on cb) and with `PATHS="ca cb"` (the path report of each clock). The script prints its two `create_clock` lines. | none |
+| `sta_two_corners_slew.log` | the netlist of `make/two_clocks.v` with `make/two_corners_sta.tcl` (OpenSTA 3.1.0, the build that has `define_corners`): two corners, and for each a line with the corner name and `report_check_types`, as a flow script prints them. With a slew limit of 0.095 ns the slow corner has 56 max slew violators; the fast corner, last in the log, has 18. | none |
 | `hand_triplets.spef`, `hand_unknown_unit.spef` | written by hand, not tool output: OpenROAD writes single values and known units. Triplets (`best:typical:worst`) are part of the SPEF format. | - |
 | `slow.lib`, `typ_named_slow.lib`, `ps_unit.lib` | test headers, not PDK files | - |
 

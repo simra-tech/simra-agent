@@ -41,7 +41,8 @@ It reads the file and runs no tool. The check has three results:
 Measurements: timing_check (1 when valid; else failed, with the result and the reason), worst_slack_ns (measured
 only when the check is valid), setup_ws_ns and hold_ws_ns (the lowest slack of each check that the log has), paths, slack_lines, worst_path_stages and worst_path_logic_depth (the cells of the
 worst path; measured also for an invalid check; missing when the log has no path report for its worst slack), clock_period_ns, repair_buffers, and max_slew_violations,
-max_fanout_violations, max_capacitance_violations when the log reports them. The response status is "failed" for
+max_fanout_violations, max_capacitance_violations when the log reports them (the highest count over the corners that
+the log reports; a violator table that the end of the log cuts never lowers a count and makes the check invalid). The response status is "failed" for
 "not run" and for "invalid check": such a step is never recorded as a completed timing run.
 
 Operation "spef". Inputs:
@@ -317,8 +318,18 @@ def timing(request):
                 path_report["line"], report["worst_slack_line"], described))
     if violations["buffers"] is not None:
         measurements["repair_buffers"] = measured(violations["buffers"], "", shown)
+    cut = {table["kind"]: table for table in violations["incomplete"]}
     for kind, count in sorted(violations["remaining"].items()):
-        measurements["max_{}_violations".format(kind)] = measured(count, "", shown)
+        measurements["max_{}_violations".format(kind)] = measured(count, "", shown + (
+            " (a table that the end of the log cuts: this count or more)" if kind in cut else ""))
+        if len(violations["by_corner"].get(kind, {})) > 1:
+            lines.append("max {} violations by corner: {}".format(kind, ", ".join(
+                "{} {}".format(name, value) for name, value in violations["by_corner"][kind].items())))
+    for kind, table in sorted(cut.items()):
+        if kind not in violations["remaining"]:
+            # A table that was cut before its first row: the count is not known. It is not 0.
+            measurements["max_{}_violations".format(kind)] = not_measured("missing", "", (
+                "the max {} table at line {} is cut off: the log ends inside it, before a row").format(kind, table["line"]))
     for kind, count in sorted(violations["found"].items()):
         lines.append("repair_design found {} {} violations".format(count, kind))
     for kind, count in sorted(violations["before_repair"].items()):
