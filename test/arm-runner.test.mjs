@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -19,4 +19,24 @@ test("reserveRun claims distinct directories for the same timestamp", (t) => {
 	assert.notEqual(first, second);
 	writeFileSync(join(first, "marker"), "first");
 	assert.equal(existsSync(join(second, "marker")), false);
+});
+
+test("writeScore keeps the run record when the scorer rejects an answer", async (t) => {
+	const run = temp(t);
+	const ws = join(run, "ws");
+	mkdirSync(ws);
+	const summary = { exit: { code: 0 }, model_calls: 2 };
+	const score = (dir) => ({ points: JSON.parse(readFileSync(join(dir, "answer.json"))).points, max: { points: 1 } });
+	const record = () => JSON.parse(readFileSync(join(run, "score.json")));
+	writeFileSync(join(ws, "answer.json"), "null");
+	await runner.writeScore(run, summary, score);
+	assert.deepEqual(record().exit, { code: 0 });
+	assert.equal(record().model_calls, 2);
+	assert.equal(record().score_status, "failed");
+	assert.equal(record().score, null);
+	assert.match(record().score_error, /points/);
+	writeFileSync(join(ws, "answer.json"), '{"points":1}');
+	await runner.writeScore(run, summary, score);
+	assert.equal(record().score_status, "completed");
+	assert.equal(record().score.points, 1);
 });

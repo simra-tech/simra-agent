@@ -593,6 +593,18 @@ export function reserveRun(runs, taskName, arm, stamp) {
 	}
 }
 
+/** Persist the terminal record even when the task scorer throws. Older records have only score. */
+export async function writeScore(run, summary, score) {
+	let result;
+	try {
+		result = { score: await score(join(run, "ws"), undefined, WORK), score_status: "completed" };
+	} catch (error) {
+		result = { score: null, score_status: "failed", score_error: String(error) };
+	}
+	writeFileSync(join(run, "score.json"), `${JSON.stringify({ ...summary, ...result }, null, 2)}\n`);
+	return result;
+}
+
 async function main() {
 	// This also covers scorer imports and verification on the host, outside the agent container.
 	process.env.SIMRA_NO_ANALYTICS = "1";
@@ -728,10 +740,14 @@ async function main() {
 		contamination,
 		end_guard: endGuardRecord(ws),
 		end_state: endState(ws, task),
-		score: await score(ws, undefined, WORK),
 	};
-	writeFileSync(join(run, "score.json"), `${JSON.stringify(summary, null, 2)}\n`);
-	const s = summary.score;
+	const result = await writeScore(run, summary, score);
+	if (result.score_status === "failed") {
+		console.error(`${run}: scoring failed: ${result.score_error}`);
+		process.exitCode = 1;
+		return;
+	}
+	const s = result.score;
 	const parts = Object.entries(s.max).map(([k, max]) => `${k} ${s[k]}/${max}`);
 	console.log(`${run}\n${contamination.length ? `CONTAMINATED (${contamination.join(", ")}) ` : ""}${task.name} ${arm}: ${parts.join(", ")}, ${summary.model_calls} model calls, ${summary.duration_s} s${summary.end_state ? `, end ${summary.end_state.state}` : ""}`);
 }
