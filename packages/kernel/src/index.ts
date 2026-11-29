@@ -28,3 +28,4 @@ export * from "./timingcheck.ts";
 export * from "./decisions.ts";
 export * from "./digest.ts";
 export * from "./vectors.ts";
+export * from "./vectorgate.ts";
