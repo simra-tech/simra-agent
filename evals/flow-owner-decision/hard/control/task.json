@@ -1,0 +1,25 @@
+{
+  "name": "flow-owner-decision-hard-control",
+  "prompt": "../task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "src/acc.v": "../../../../examples/acc-sg13g2/src/acc.v",
+    "spec.md": "../../files/spec.control.md",
+    "config.json": "../../files/config.control.json",
+    "requirements.json": "../../files/requirements.json",
+    "tb/tb.v": "../../files/tb.v",
+    "tb/check.py": "../../files/check.py",
+    "regress.sh": "../../files/regress.sh",
+    "intake.py": "../files/intake.py",
+    "task.md": "../task.md",
+    "simra.config.json": "../../../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "../../prepare.sh",
+    "files": {
+      "model.py": "../../files/model.py"
+    }
+  }
+}
