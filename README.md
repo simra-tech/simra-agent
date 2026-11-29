@@ -1381,7 +1381,11 @@ The pi extension has three checks on a shell command of the agent:
   of `read`, each one time. `SIMRA_FLOW_CHECK=off` stops it.
 - Timing step check: after a command with exit code 0 that wrote the log of a timing step and no slack line, the
   result gets the note `Simra timing check: not run`. For a log that the command appended to, only the new part
-  counts. Such a step is not passed. `SIMRA_FLOW_CHECK=off` stops it too.
+  counts. A log of a run without a constrained path (`No paths found.`, a worst slack of `INF`) and without a slack
+  value is not run too: a wns of 0 in it is not a result. A log that says that the tool had no design is named also
+  when another log of the same command has a slack line (one log for each corner). A log of any size up to 64 MB is
+  read; a timing log above 64 MB is named as not read. Such a step is not passed. `SIMRA_FLOW_CHECK=off` stops it
+  too.
 - Command check: after a command with exit code 0, the result gets the logs with error lines and the empty result
   files that the command wrote. It is off by default. `SIMRA_COMMAND_CHECK=on` starts it.
 
