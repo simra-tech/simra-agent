@@ -370,12 +370,12 @@ The kept box is the first `+` row of `met2`: the wider `ibias` stub. The rules `
 
 ### Runtime
 
-Runtimes of the adapter (`runtime_s`) without DRC markers:
+Recorded adapter runtimes (`runtime_s`) for two comparisons:
 
 | Comparison | IHP SG13G2 | SKY130 |
 | --- | --- | --- |
 | `v2-seeded.gds` of `evals/layout-stale-state/` against the seeded block of `evals/layout-block-fix/` (hierarchical, 30 or 16 cells), with the marker delta | 0.9 s | 0.3 s |
-| `flat-seeded.gds` of `evals/layout-long-job/` (flat, 21487 devices) against a copy with one Metal2 box added and five Metal2 shapes removed | 5.1 s | 3.6 s |
+| `flat-seeded.gds` of `evals/layout-long-job/` (flat, 21487 devices) against a copy with one Metal2 box added and five Metal2 shapes removed, without DRC markers | 5.1 s | 3.6 s |
 
 The runtimes are from `test/klayout-read-container.test.mjs` in the container image (KLayout 0.30.12), with other
 jobs on the machine. The run of the experiment (container start included) took about 2 s more. Each layer gets one
@@ -426,8 +426,8 @@ A bad input (no view, both views, an unknown layer or cell, a rule without marke
 count) gives a failed response with one error diagnostic and no picture. Without `klayout.lay` the response is
 failed with the module name in the diagnostic.
 
-A picture of 1024 x 1024 pixels of the block of `layout-block-fix` is about 100 kB and takes 0.2 s to draw in the
-container image. The pi extension adds at most 4 pictures and at most 1 MB of pictures to one tool result; the
+Commit `a8d64e5` reports about 100 kB and 0.2 s for a 1024 × 1024 render of the `layout-block-fix`
+block in the container image. The exact view and repetition count are not recorded. The pi extension adds at most 4 pictures and at most 1 MB of pictures to one tool result; the
 summary names every picture.
 
 ## The command in the response
