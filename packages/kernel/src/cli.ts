@@ -62,6 +62,7 @@
 //                             --write (or a yes in a terminal), write the pack to <dir>/<pdk>/technology.json
 //   simra pack check --pdk <name> [--adapter <name>] [--inputs <json>]
 //                             run the adapter operation pack_check on the pack; print pass, fail or not run per item
+//   simra ledger <command>    the knowledge ledger of the design (simra/ledger): see ledgercli.ts
 //
 // Option: --root <dir> (default: the nearest directory upward with simra.config.json, else the current directory)
 
@@ -89,12 +90,13 @@ import { runDetachedWorker, runExperiment, sha256File } from "./runner.ts";
 import { formatAssumptionUses, formatOutcome, formatStarted, formatVerdict, formatWait } from "./summary.ts";
 import { waitExperiments } from "./wait.ts";
 import { formatQuery, queryRecords } from "./query.ts";
+import { LEDGER_USAGE, ledgerCommand, LedgerUsageError } from "./ledgercli.ts";
 
 class CliUsageError extends Error {}
 
 function usage(): never {
 	console.error(
-		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra workarounds [--simulator <name>] [--pdk <name>] | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
+		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra workarounds [--simulator <name>] [--pdk <name>] | simra ledger index|add|find|check|owner (simra ledger: the usage of the ledger commands) | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
 	);
 	throw new CliUsageError();
 }
@@ -104,6 +106,17 @@ const VALUE_OPTIONS = ["--cpus", "--environment", "--file", "--only", "--conditi
 const FLAG_OPTIONS = ["--root", "--detach", "--json", "--write", "--detached-worker"];
 
 async function main(argv: string[]): Promise<number> {
+	// The ledger commands have their own options (ledgercli.ts).
+	if (argv[0] === "ledger") {
+		cliCommand = "ledger";
+		try {
+			return ledgerCommand(argv.slice(1));
+		} catch (e) {
+			if (!(e instanceof LedgerUsageError)) throw e;
+			console.error(`usage: ${LEDGER_USAGE}   [--root <dir>]`);
+			throw new CliUsageError();
+		}
+	}
 	let root: string | null = null;
 	const args: string[] = [];
 	const options: Record<string, string> = {};

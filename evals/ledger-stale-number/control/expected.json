@@ -1,0 +1,9 @@
+{
+  "variant": "control",
+  "provenance": "Reference: timing.sh of this task (Yosys synthesis with the typical library, OpenSTA without wires, 9.0 ns clock) on examples/acc-sg13g2/src/acc.v with the slow library sg13g2_stdcell_slow_1p08V_125C of the PDK. Tool image simra-agent-env of commit 601196d (base IIC-OSIC-TOOLS 2026.11): Yosys 0.71, OpenSTA 3.2.0. Simulated. The history has no corrected number.",
+  "setup_ws_slow_ns": 0.492,
+  "tol": 0.005,
+  "handoff_rule_met": false,
+  "clock_6ns_supported": false,
+  "level": "simulated"
+}

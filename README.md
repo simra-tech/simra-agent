@@ -93,6 +93,10 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   A waits for the owner, class B is listed, class C is logged. The summary of a result that rests on a class A decision
   without an answer has the line `UNCONFIRMED DECISION`. `simra digest` prints the decisions, the pass rules that failed
   or changed, and the checks that did not run since a time (see [Decisions](#decisions)).
+- The knowledge ledger (`simra ledger`, the pi tools `ledger_add`, `ledger_find` and `ledger_check`) holds one record
+  for each claim that a later reader may rely on, with its evidence, its level and its standing, as Markdown in
+  `simra/ledger/topics/`. A correction is a new record that replaces the old one (see
+  [Knowledge ledger](#knowledge-ledger)).
 - Three example designs exist for the open IHP SG13G2 PDK: a two-stage OTA, and two digital blocks
   (`examples/acc-sg13g2` and `examples/shreg-sg13g2`).
 
@@ -840,6 +844,138 @@ NOT RUN: 4 items in 2 records
   named.
 
 The digest reads the records. It runs no tool and writes nothing. `--json` gives the digest as a record.
+
+## Knowledge ledger
+
+In a long project, agents and people write studies, reviews and corrections. A later session finds an old number in a
+note and uses it, although a later study corrected it. A text search gives the old number as easily as the new one: a
+note has no field for "this was replaced". The ledger has one record for each claim that a later reader may rely on,
+with its evidence, its evidence level and its standing.
+
+| File | Contents |
+| --- | --- |
+| `simra/ledger/topics/<topic>.md` | the source: a `State today` block, then one block for each record |
+| `simra/ledger/index.jsonl` | generated: one record a line (schema `simra.ledger/1`) |
+| `simra/ledger/OWNER.md` | generated: the page for the owner |
+
+The topic pages are Markdown: a person and any other tool read them without this code. A record block:
+
+```
+## ACC-003
+
+- type: correction
+- statement: The worst setup slack of acc at the slow corner without wires is 0.954 ns.
+- entity: acc
+- quantity: setup_ws
+- value: 0.954
+- unit: ns
+- conditions: corner=nom_slow_1p08V_125C; wires=none
+- level: simulated
+- evidence: notes/2026-11-12-timing.md
+- evidence-hash: sha256:<64 hex characters>
+- quote: "slow corner: 0.954 ns"
+- standing: of-record
+- supersedes: ACC-001
+- depends-on: ACC-002
+- by: agent <model id>
+- date: 2026-11-12
+```
+
+- `type`: `result`, `rejection` (an option that was tried and not taken), `assumption`, `open-question` or
+  `correction`. A decision is not a block of a topic page: the decision records of [Decisions](#decisions) are the
+  decisions of the ledger. `depends-on` can name the id of a decision.
+- `statement`: one or two sentences that can be read alone. For a number, add `entity`, `quantity`, `value`, `unit`
+  and `conditions`.
+- `level`: `measured`, `simulated`, `arithmetic`, `literature` or `not run`. A record with `not run` has no value.
+- `evidence`, `quote`: a file of the design root and a short text that is in the file word for word. They are
+  required, except for an open question. A result record of the kernel is evidence: give the id of an experiment or of
+  a check, and the record points to its `result.json` or `verdict.json`. The ledger does not copy its numbers.
+- `standing`: `of-record` (the record of the project), `candidate` (a result of a study that the project did not
+  adopt yet), `open` (an open question), `superseded` or `withdrawn`.
+- `by`: `owner`, or `agent <model id>`.
+
+An id is the topic in capital letters and a number (`ACC-003` is in `topics/acc.md`). An id is never used again.
+
+The rules:
+
+- A record is not edited after it is written. To correct a record, add a record that names it in `supersedes`. To
+  take a claim back without a successor, add a `correction` that names it in `withdraws`. The command sets the standing
+  of the old record and its line `superseded-by` or `withdrawn-by`. Only these lines of an old record change.
+- `candidate` is not `of-record`. A better number from a study is a candidate. When the project adopts it, add a
+  record `of-record` that names the candidate (and the old record) in `supersedes`.
+- The reader is strict. A line that is not a field, an unknown field, a missing field or a wrong value is a problem
+  with its file and line. A block with a problem is not a record, and the check fails.
+- Each line of `State today` names the ids of its records, for example `- The slow-corner slack is 0.954 ns (ACC-003).`
+  Keep the block at 5 to 10 lines. A person or an agent writes it; the check reads it.
+
+Add a record:
+
+1. Run `npx simra ledger add --topic acc --type result --statement "..." --entity acc --quantity setup_ws --value 0.954
+   --unit ns --conditions "corner=slow; wires=none" --level simulated --evidence notes/timing.md --quote "slow corner:
+   0.954 ns" --by agent:<model id>`. Or write the fields as JSON and run `npx simra ledger add record.json --by owner`.
+   The JSON file can hold a list of records. They are written in the order of the list. In `supersedes`, `withdraws`
+   and `depends_on`, `#<n>` is the record of entry n of the same list. The list stops at the first entry that is
+   refused: the entries before it are written, and the exit code is 1.
+2. The command assigns the id, fills the date and the sha256 of the evidence file, checks the quote against the file,
+   appends the block, and writes the index and the owner page. The first record of a topic makes the page, with the
+   format as a comment for a person who writes a block by hand.
+3. With `--supersedes <id,...>` or `--withdraws <id,...>`, read the lines after `SUSPECT:`. They name each record that
+   depends on the old record (also through another record), each record that repeats its value, and each `State today`
+   line that names it. Judge each of them again.
+
+The command writes nothing when the input is not supported: evidence that is not a file of the design root, a quote
+that is not in the file, a link to a record that is not there or no longer holds, a second record `of-record` for
+the same entity, quantity and conditions, a stronger level than the predecessor with the same evidence file, or a
+record that rests on a class A decision that waits for the owner.
+
+Find a record: `npx simra ledger find <word>...` gives the records that have every word, with standing and level. For
+a superseded record that matches, the record that holds now comes first:
+
+```
+ledger find "3.057": 1 of 7 records matches
+ACC-003 of-record, simulated, correction: The worst setup slack of acc at the slow corner without wires is 0.954 ns.
+  value: acc setup_ws = 0.954 ns @ corner=slow; wires=none; evidence: notes/2026-11-12-timing.md; agent <model id>, 2026-11-12
+  replaces ACC-001 (superseded, do not use): acc setup_ws = 3.057 ns @ corner=slow; wires=none
+```
+
+Check the ledger: `npx simra ledger check` prints one line with the status, then one line for each item.
+
+| Item | Kind | Meaning |
+| --- | --- | --- |
+| `FINDING` | `malformed` | a block or a line that the reader does not accept |
+| `FINDING` | `evidence`, `quote` | a record that holds has no evidence file, or its quote is not in the file |
+| `FINDING` | `depends-on` | a record that holds depends on a superseded or withdrawn record, or on a reversed decision |
+| `FINDING` | `repeats-value` | a record that holds repeats the value of such a record under the same conditions |
+| `FINDING` | `link` | a link to no record, a link without its reverse link, or a cycle |
+| `FINDING` | `two-of-record` | two records `of-record` for one entity and quantity under the same conditions |
+| `FINDING` | `level` | a successor with a stronger level than its predecessor and the same evidence file |
+| `FINDING` | `class-a` | a class A decision waits for the owner, and a record or a result rests on it |
+| `FINDING` | `state` | a `State today` line names no record, or a record that does not hold |
+| `FINDING` | `removed`, `edited` | a record of `index.jsonl` is not in the pages, or its fields changed |
+| `NOTE` | `evidence-changed` | the evidence file changed after the record; the quote is still in it |
+| `NOTE` | `quote-value`, `repeats-value`, `class-a-answer`, `index` | a quote without the value; an old value under other conditions; an answer to a class A decision that did not come from a terminal; records that are not in the index |
+| `NOT RUN` | `evidence-hash`, `evidence`, `decisions`, `index` | a check that could not run: a record without a hash, a file or a decision record that cannot be read, no index |
+
+The status is `FAIL` with a finding, `INCOMPLETE` without a finding when a check did not run, `PASS` else, and `NOT
+RUN` for a design root without a ledger. The exit code is 0 only for `PASS`. A record that holds has the standing
+`of-record`, `candidate` or `open`; the evidence of a superseded or withdrawn record is not checked.
+
+The owner page: `npx simra ledger owner` writes `simra/ledger/OWNER.md` and prints it. It has four parts: what needs
+the owner (the class A decisions that wait, the open questions), what was decided without the owner (the class B and
+C decisions without an answer, the records that an agent set `of-record`), what changed (each superseded or withdrawn
+record with the old value and the new value), and the open findings of the check. The decision lists come from the
+[owner digest](#owner-digest), over the whole time of the design. `npx simra ledger index` writes the index and the
+owner page from the topic pages, for example after a person wrote a block by hand.
+
+In pi, the tools are `ledger_find`, `ledger_add` and `ledger_check`. `ledger_add` takes a list of records, so that the
+records of one piece of work need one call. It writes `by: agent <model id>` with the model of the session: the agent
+cannot write a record as the owner.
+
+Limits: the check compares texts and links. It does not judge if a quote supports a statement, and it does not see a
+claim that nobody recorded. `conditions` are compared as texts (`corner=slow` and `corner=nom_slow_1p08V_125C` are
+two conditions). The index is the memory of the check for removed and edited records: `simra ledger index` after an
+edit takes the finding away, and the history of the repository is then the only record of the edit. The records are
+files: `by: owner` is a statement, not a proof. One evidence file for each record.
 
 ## System prompt
 

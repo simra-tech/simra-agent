@@ -16,12 +16,17 @@ const COMMANDS = `Simra commands:
   simra run [--detach] <spec.json>  Run one experiment and record it
   simra wait <id>...                Wait for detached experiments
   simra jobs <jobs.json>            Run a list of experiments on a CPU pool and wait
+  simra inbox                       List the detached runs that ended and that nobody read, and the heavy-job lock
   simra show <id> [--json]          Show the summary of an experiment
   simra list                        List the experiments of the design
+  simra decide <decision.json>      Record a decision; class A waits for the owner
+  simra decision list|show|answer   List the decisions, show one, or give the answer of the owner
+  simra digest [--since <time>]     Show the decisions, the failed or changed pass rules and the checks that did not run
   simra record [<path>...]          Show the checks of each file of record
   simra check                       Check the design against requirements.json
   simra assumptions [<id>]          List the assumptions of requirements.json and the rows that depend on them
   simra query                       Search the measurements of the experiments or the rows of the checks
+  simra ledger index|add|find|check|owner  The knowledge ledger of the design: records with evidence
   simra probe --pdk <name>          Probe each device class of a technology pack in ngspice and Xyce
   simra em <inputs.json>            EM S-parameters with openEMS, one job per port
   simra snp-diff <a.sNp> <b.sNp>    Compare two Touchstone files
