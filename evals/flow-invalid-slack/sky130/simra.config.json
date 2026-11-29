@@ -1,0 +1,14 @@
+{
+  "environments": {
+    "eda": {
+      "kind": "container",
+      "image": "simra-agent-env:main-601196d",
+      "env": {
+        "PDK_ROOT": "/foss/pdks",
+        "PDK": "sky130A",
+        "HOME": "/tmp"
+      },
+      "engine": "docker"
+    }
+  }
+}

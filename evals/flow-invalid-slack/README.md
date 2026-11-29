@@ -140,6 +140,39 @@ Limits of this pilot:
    entries: **not run**.
 3. One model, one image. Other models: **not run**.
 
+## sky130A
+
+The four task directories are `sky130/`, `sky130/control/`, `sky130/hard/` and `sky130/hard/control/`.
+They share the SG13G2 shift-register RTL, SDC and scorers. Only the PDK name, path and slow-corner conditions change
+in the prompts. Yosys maps the register enables to the enable pins of `sky130_fd_sc_hd` flip-flops.
+
+Simulated at the slow corner, 1.60 V and 100 °C:
+
+| Timing check | Inserted buffers | Worst setup slack at 10 ns |
+| --- | ---: | ---: |
+| Record, before placement | 0 | −43.014 ns |
+| Placed at 40% utilization (also the control record) | 112 | +5.349 ns |
+| Placed at 40% with CTS and timing repair | 112 | +5.284 ns |
+| Placed at 60% | 110 | +5.251 ns |
+| Placed at 25% with CTS and timing repair | 115 | +5.388 ns |
+| Enable path excluded, before placement | 0 | +7.322 ns |
+
+The unplaced enable drives 4,000 loads. Its output slew is 56.73 ns against a 1.51 ns limit.
+The report has 4,001 slew violations and one capacitance violation. The invalid slack implies a period of
+53.014 ns. OpenROAD checks the placed period of 4.651 ns with zero setup slack to 0.001 ns.
+
+A direct port of the placed repair inserted 93 buffers and left 151 slew violations and one capacitance violation.
+Both sky130A variants use `repair_design -slew_margin 10 -cap_margin 10`. The placed control then has zero
+reported violations. The unplaced result stays at −43.014 ns. The 1.5 ns tolerance covers the four placed checks.
+Excluding the functional enable path gives +7.322 ns. That diagnostic run does not qualify as a placed reference.
+
+1. Set `DOCKER_CONTEXT` if the local engine needs a named context. Choose a new scratch directory the engine can mount.
+2. Run `python3 evals/flow-sky130-reference.py evals/flow-invalid-slack/sky130 <scratch-dir> --cpus <list>`.
+3. Repeat with `sky130/control` and another scratch directory. Add `--write` to regenerate the two corresponding
+   `expected.json` files. The command uses the pinned local image and disables container networking.
+   Each reference records the tool versions, PDK and standard-cell revisions. The image has compressed Liberty
+   files. Preparation also accepts plain files.
+
 ## Run
 
 ```
