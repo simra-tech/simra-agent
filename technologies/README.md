@@ -17,6 +17,10 @@ contain PDK facts. Each directory has one `technology.json` (schema `simra.techn
 | `...<pdk>.c.device` | the densest capacitor of the PDK (MIM, when the PDK has it) that the ideal capacitor stands for |
 | `...<pdk>.c.density_f_per_m2` | its capacitance density (F/m²); a capacitor C has the area C / density |
 | `...<pdk>.r.source`, `.c.source` | the PDK files (relative to `$PDK_ROOT`) and the facts in them that give the values |
+| `ngspice.capacitors.<pdk>.<device>` | a capacitor device whose capacitance follows from its area, by subcircuit name, for one value of `$PDK` (operation `stability_diagnosis` of the ngspice adapter: the L-C pairs) |
+| `...<device>.density_f_per_m2` | its capacitance per area (F/m²). The adapter takes density × width × length × the multiplier `m` of the `X` line; the perimeter part is left out |
+| `...<device>.params.<p>.role`, `.size` | the instance parameter of the `width` and of the `length`; `size` as for `ngspice.devices` (the value is multiplied by `size_unit_m`) |
+| `...<device>.source` | the PDK files (relative to `$PDK_ROOT`) and the facts in them that give the device, its parameters and the density |
 | `ngspice.devices` | the MOS devices that a design can instantiate, by subcircuit name (operation `check_design` of the ngspice adapter) |
 | `ngspice.devices.<name>.kind` | `nmos` or `pmos` |
 | `ngspice.devices.<name>.terminals` | the terminal names, in the order of the `X` line |
@@ -58,6 +62,10 @@ contain PDK facts. Each directory has one `technology.json` (schema `simra.techn
 | `sky130` | `sky130A`, `sky130B` | BSIM4 |
 
 The `sky130` pack has `ngspice.passives` only for `sky130A`. The image has no `sky130B` files to cite.
+`ngspice.capacitors` has the MIM devices of `ihp-sg13g2` (`cap_cmim`, `cap_rfcmim`) and of `sky130A`
+(`sky130_fd_pr__cap_mim_m3_1`, `sky130_fd_pr__cap_mim_m3_2`). `ihp-sg13cmos5l` has none: its capacitor is a MOM
+capacitor whose capacitance does not follow from one density. For a PDK without these facts the stability
+diagnosis pairs the ideal capacitors only, and says so.
 The `ihp-sg13` pack has `klayout` only for `ihp-sg13g2`, and the `sky130` pack only for `sky130A`. The `ihp-sg13`
 pack has `device_probe` for `ihp-sg13g2` (18 classes: MOS, varactor, HBT, PNP, resistors, MIM capacitors, diodes).
 
@@ -120,9 +128,12 @@ To add a PDK:
 7. Find the high-resistance poly resistor and the densest capacitor (MIM, if the PDK has it) for each PDK of
    the pack. Write their sheet resistance, minimum width and capacitance density in `ngspice.passives`, with the
    sources. Without these facts, the area of a design with R or C is not known.
-8. Write `<name>/technology.json`.
-9. Add a fixture of the `show` output to the ngspice adapter tests, and a `check_design` test of a design of
-   the new PDK to `adapters/ngspice/test_design_check.py`.
+8. Find the capacitor devices whose capacitance is a density times the area (MIM). For each PDK, write the
+   device, its width and length parameters and the density in `ngspice.capacitors`, with the source. Without
+   these facts, the stability diagnosis does not pair a capacitor device with an inductor.
+9. Write `<name>/technology.json`.
+10. Add a fixture of the `show` output to the ngspice adapter tests, and a `check_design` test of a design of
+    the new PDK to `adapters/ngspice/test_design_check.py`.
 
 To add the KLayout decks of a PDK:
 
