@@ -1,0 +1,58 @@
+OpenSTA 3.2.0 4e6ff54479 Copyright (c) 2026, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details. 
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+Startpoint: _155_ (rising edge-triggered flip-flop clocked by ca)
+Endpoint: _154_ (rising edge-triggered flip-flop clocked by ca)
+Path Group: ca
+Path Type: max
+
+Fanout      Cap     Slew    Delay     Time   Description
+---------------------------------------------------------------------------------
+                   0.150    0.000    0.000   clock ca (rise edge)
+                            0.000    0.000   clock network delay (ideal)
+                   0.150    0.000    0.000 ^ _155_/CLK (sg13g2_dfrbpq_1)
+     2    0.009    0.073    0.345    0.345 ^ _155_/Q (sg13g2_dfrbpq_1)
+                                             ra[0] (net)
+                   0.073    0.000    0.345 ^ _089_/B (sg13g2_nand2_1)
+     2    0.010    0.114    0.135    0.480 v _089_/Y (sg13g2_nand2_1)
+                                             _040_ (net)
+                   0.114    0.000    0.480 v _093_/A1 (sg13g2_o21ai_1)
+     2    0.009    0.196    0.228    0.707 ^ _093_/Y (sg13g2_o21ai_1)
+                                             _043_ (net)
+                   0.196    0.000    0.707 ^ _096_/A1 (sg13g2_a21oi_1)
+     2    0.010    0.145    0.195    0.903 v _096_/Y (sg13g2_a21oi_1)
+                                             _046_ (net)
+                   0.145    0.000    0.903 v _099_/A1 (sg13g2_o21ai_1)
+     2    0.009    0.198    0.239    1.142 ^ _099_/Y (sg13g2_o21ai_1)
+                                             _049_ (net)
+                   0.198    0.000    1.142 ^ _103_/A1 (sg13g2_a21oi_1)
+     2    0.010    0.146    0.196    1.338 v _103_/Y (sg13g2_a21oi_1)
+                                             _000_ (net)
+                   0.146    0.000    1.338 v _106_/A1 (sg13g2_o21ai_1)
+     2    0.009    0.198    0.239    1.577 ^ _106_/Y (sg13g2_o21ai_1)
+                                             _003_ (net)
+                   0.198    0.000    1.577 ^ _118_/A1 (sg13g2_a21oi_1)
+     1    0.006    0.117    0.168    1.745 v _118_/Y (sg13g2_a21oi_1)
+                                             _007_ (net)
+                   0.117    0.000    1.745 v _120_/A (sg13g2_xnor2_1)
+     1    0.001    0.078    0.126    1.871 ^ _120_/Y (sg13g2_xnor2_1)
+                                             _053_[7] (net)
+                   0.078    0.000    1.871 ^ _154_/D (sg13g2_dfrbpq_1)
+                                     1.871   data arrival time
+
+                   0.150    1.500    1.500   clock ca (rise edge)
+                            0.000    1.500   clock network delay (ideal)
+                            0.000    1.500   clock reconvergence pessimism
+                                     1.500 ^ _154_/CLK (sg13g2_dfrbpq_1)
+                           -0.188    1.312   library setup time
+                                     1.312   data required time
+---------------------------------------------------------------------------------
+                                     1.312   data required time
+                                    -1.871   data arrival time
+---------------------------------------------------------------------------------
+                                    -0.559   slack (VIOLATED)
+
+
