@@ -510,6 +510,7 @@ VIOLATOR_ROW = re.compile(r"\(VIOLATED\)\s*$")
 BUFFERS_INSERTED = re.compile(r"Inserted (\d+) buffers(?: in (\d+) nets)?")
 REPAIR_TABLE_HEAD = re.compile(r"^\s*Iteration\s*\|.*Nets repaired")
 KIND = {"cap": "capacitance", "capacitance": "capacitance", "slew": "slew", "fanout": "fanout"}
+DELAY_RULES = {"slew", "capacitance"}
 # The time unit of a report: the output of report_units (' time 1ps') or a set_cmd_units line of the log.
 TIME_SCALE_NS = {"fs": 1e-6, "ps": 1e-3, "ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
 REPORT_UNITS_TIME = re.compile(r"^\s*time\s+1\s*(fs|ps|ns|us|ms|s)\s*$")
@@ -926,7 +927,7 @@ CORNER_BANNER = re.compile(r"^\s*=+\s*(\S+)\s+corner\s*=+\s*$", re.I)
 
 def design_violations(text):
     """The slew, fanout and capacitance violations that a log reports, before and after a repair:
-    {found, remaining, by_corner, before_repair, incomplete, buffers, repair_line}.
+    {found, remaining, by_corner, before_repair, incomplete, unchecked, buffers, repair_line}.
 
     found: {kind: count} of repair_design ('Found N ... violations'). remaining: {kind: count} after the last repair
     of the log; a kind that the log does not report after the last repair is not in the dict. A report is a violator
@@ -936,7 +937,8 @@ def design_violations(text):
     never replaces the count of another corner. before_repair: {kind: count} of the reports before the last repair.
     incomplete: the tables that end with the log [{kind, line, rows, corner}]: the tool ends each table with an
     empty line and prints no table without rows, so such a table was cut. A cut table never lowers a count; its
-    rows count as 'this many or more'. buffers: the buffers that the repair inserted, or None. repair_line."""
+    rows count as 'this many or more'. unchecked: delay rules found by repair_design without a later check.
+    buffers: the buffers that the repair inserted, or None. repair_line."""
     lines = text.splitlines()
     found, before_repair, counts, incomplete = {}, {}, {}, []
     buffers, repair_line = None, None
@@ -945,6 +947,12 @@ def design_violations(text):
     rows = 0
     ruled = False
     in_repair = False
+    unchecked = set()
+    table_rules = DELAY_RULES
+
+    def checked(kind, at_corner):
+        unchecked.discard((kind, at_corner))
+        unchecked.discard((kind, None))
 
     def close():
         nonlocal heading
@@ -952,9 +960,20 @@ def design_violations(text):
         # its table is not a table.
         if heading is not None and (ruled or rows):
             counts.setdefault(heading, {})[head_corner] = rows
+            # A combined violator report prints tables only for rules with violations.
+            for kind in table_rules | {heading}:
+                checked(kind, head_corner)
         heading = None
 
     for number, line in enumerate(lines, 1):
+        command = COMMAND_ECHO.match(line)
+        report_command = re.match(r"^\s*(?:\+ )?report_check_types\b(.*)", line)
+        if command or report_command:
+            close()
+            table_rules = DELAY_RULES
+            if report_command:
+                flags = report_command.group(1).split()
+                table_rules = {kind for kind in DELAY_RULES if "-max_" + kind in flags}
         if "repair_design" in line and repair_line is None:
             repair_line = number
         found_here = FOUND_VIOLATIONS.search(line)
@@ -969,7 +988,10 @@ def design_violations(text):
                 in_repair = True
             repair_line = repair_line or number
         if found_here:
-            found[found_here.group(2)] = found.get(found_here.group(2), 0) + int(found_here.group(1))
+            count, kind = int(found_here.group(1)), found_here.group(2)
+            found[kind] = found.get(kind, 0) + count
+            if count and kind in DELAY_RULES:
+                unchecked.add((kind, corner))
         if inserted:
             buffers = (buffers or 0) + int(inserted.group(1))
         m = CORNER_BANNER.match(line)
@@ -982,6 +1004,7 @@ def design_violations(text):
             close()
             in_repair = False
             counts.setdefault(KIND[m.group(1).lower()], {})[corner] = int(m.group(2))
+            checked(KIND[m.group(1).lower()], corner)
             continue
         m = CHECK_HEADING.match(line)
         if m:
@@ -1014,7 +1037,7 @@ def design_violations(text):
     by_corner = {kind: {name: count for name, count in by.items() if name is not None}
                  for kind, by in counts.items() if any(name is not None for name in by)}
     return {"found": found, "remaining": remaining, "by_corner": by_corner, "before_repair": before_repair, "incomplete": incomplete,
-            "buffers": buffers, "repair_line": repair_line}
+            "unchecked": sorted({kind for kind, _ in unchecked}), "buffers": buffers, "repair_line": repair_line}
 
 
 # A slack below this multiple of the clock period (negative) is not a timing result: a path cannot be that slow in a
@@ -1059,11 +1082,8 @@ def slack_limit(report, clock_period=None, max_slack_periods=MAX_SLACK_PERIODS):
     return out
 
 
-def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SLACK_PERIODS, max_violations=MAX_VIOLATIONS):
-    """The verdict of a timing log: (status, reasons). status: "not run" (the log has no complete slack line and no
-    summary line, or the last run in the log has none), "invalid check" (the numbers are there, but they are not timing
-    results; also a violator table that the end of the log cuts), or "valid". The reasons of an invalid check do not have the slack in ns: it is not a result. A slack
-    limit that could not be checked is not a reason (see slack_limit)."""
+def no_timing_verdict(report):
+    """The verdict of a log without current timing, or None if the log has timing."""
     if not report["slack_lines"] and not report["summaries"]:
         why = report["first_problem"]
         return "not run", ["the log has no slack line and no summary line: the timing step produced no timing" + (
@@ -1084,6 +1104,17 @@ def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SL
         stale = report["stale"]
         return "not run", [("the last run in the log produced no timing. Line {}: {}. The slack lines up to line {} are of an "
                             "older run in the same log").format(stale["problem"]["line"], stale["problem"]["text"], stale["last_result_line"])]
+    return None
+
+
+def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SLACK_PERIODS, max_violations=MAX_VIOLATIONS):
+    """The verdict of a timing log: (status, reasons). status: "not run" (the log has no complete slack line and no
+    summary line, the last run has none, or a repair lacks a later violation check), "invalid check" (the numbers are there, but they are not timing
+    results; also a violator table that the end of the log cuts), or "valid". The reasons of an invalid check do not have the slack in ns: it is not a result. A slack
+    limit that could not be checked is not a reason (see slack_limit)."""
+    missing = no_timing_verdict(report)
+    if missing:
+        return missing
     reasons = []
     limit = slack_limit(report, clock_period, max_slack_periods)
     if limit["evaluated"] and limit["beyond"] and limit["at_least"]:
@@ -1110,4 +1141,9 @@ def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SL
     for table in violations.get("incomplete", []):
         reasons.append(("the max {} table at line {} is cut off (the log ends inside it, after {} row{}): the violations of "
                         "this kind cannot be counted").format(table["kind"], table["line"], table["rows"], "" if table["rows"] == 1 else "s"))
-    return ("invalid check", reasons) if reasons else ("valid", [])
+    if reasons:
+        return "invalid check", reasons
+    if violations["unchecked"]:
+        return "not run", ["repair_design found {} violations. The log has no follow-up check for these rules.".format(
+            " and ".join(violations["unchecked"]))]
+    return "valid", []

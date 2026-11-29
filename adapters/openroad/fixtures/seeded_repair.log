@@ -1,0 +1,59 @@
+[WARNING EST-0027] no estimated parasitics. Using wire load models.
+Iteration |   Area    | Resized | Buffers | Nets repaired | Remaining
+---------------------------------------------------------------------
+        0 |     +0.0% |       0 |       0 |             0 |      8019
+    final |     +0.0% |       1 |       0 |             1 |         0
+---------------------------------------------------------------------
+[INFO RSZ-0034] Found 1 slew violations.
+[INFO RSZ-0035] Found 1 fanout violations.
+[INFO RSZ-0036] Found 1 capacitance violations.
+[INFO RSZ-0039] Resized 1 instances.
+Startpoint: _11392_ (rising edge-triggered flip-flop clocked by clk)
+Endpoint: _08000_ (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+
+   Delay     Time   Description
+-----------------------------------------------------------
+   0.000    0.000   clock clk (rise edge)
+   0.000    0.000   clock network delay (ideal)
+   0.000    0.000 ^ _11392_/CLK (sg13g2_dfrbpq_2)
+  48.662   48.662 ^ _11392_/Q (sg13g2_dfrbpq_2)
+   7.655   56.317 ^ _06557_/X (sg13g2_mux2_1)
+   0.000   56.317 ^ _08000_/D (sg13g2_dfrbpq_1)
+           56.317   data arrival time
+
+  10.000   10.000   clock clk (rise edge)
+   0.000   10.000   clock network delay (ideal)
+   0.000   10.000   clock reconvergence pessimism
+           10.000 ^ _08000_/CLK (sg13g2_dfrbpq_1)
+  -0.578    9.422   library setup time
+            9.422   data required time
+-----------------------------------------------------------
+            9.422   data required time
+          -56.317   data arrival time
+-----------------------------------------------------------
+          -46.895   slack (VIOLATED)
+
+
+wns max -46.895
+tns max -187581.125
+worst slack max -46.895
+max slew
+
+Pin                                    Limit    Slew   Slack
+------------------------------------------------------------
+_04000_/S                               2.51   69.36  -66.85 (VIOLATED)
+
+max fanout
+
+Pin                                   Limit Fanout  Slack
+---------------------------------------------------------
+_11392_/Q                                 8   4000  -3992 (VIOLATED)
+
+max capacitance
+
+Pin                                    Limit     Cap   Slack
+------------------------------------------------------------
+_11392_/Q                               0.60   22.35  -21.75 (VIOLATED)
+

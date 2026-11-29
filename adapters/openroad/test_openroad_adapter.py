@@ -1046,6 +1046,39 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertEqual(response["report"][0], "timing check: not run")
         self.assertTrue(response["diagnostics"][0]["message"].startswith("not run: "))
 
+    def test_repair_without_a_violation_report(self):
+        text = orlog.read_text(os.path.join(FIX, "seeded_repair.log"))
+        cut = text.split("max slew\n")[0]
+        with tempfile.TemporaryDirectory() as work:
+            def timing(log):
+                return run_files(work, "timing", {"log": "repair.log"}, {"repair.log": log})
+
+            unchecked = timing(cut)
+            self.assertEqual(unchecked["report"][0], "timing check: not run")
+            self.assertEqual(unchecked["status"], "failed")
+            m = unchecked["measurements"]
+            self.assertEqual((m["worst_slack_ns"]["value"], m["worst_slack_ns"]["status"]), (None, "missing"))
+            self.assertEqual((m["repair_buffers"]["value"], m["worst_path_stages"]["value"]), (0, 2))
+            for kind in ("slew", "capacitance"):
+                count = m["max_{}_violations".format(kind)]
+                self.assertEqual((count["value"], count["status"]), (None, "missing"))
+                self.assertIn("not run", count["reason"])
+            self.assertNotIn("-46.895", json.dumps(unchecked))
+
+            # A count before repair and the final Remaining column cannot clear either finding.
+            slew = "max slew violation count 0\n"
+            cap = "max capacitance violation count 0\n"
+            self.assertEqual(timing(cap + cut + slew)["report"][0], "timing check: not run")
+            self.assertEqual(timing(cut + slew + cap)["report"][0], "timing check: valid")
+            self.assertEqual(timing(text)["report"][0], "timing check: invalid check")
+
+            # A script can select just one rule or a different corner.
+            empty = "max slew\nPin  Limit Slew Slack\n-----\n\n"
+            one_rule = "+ report_check_types -max_slew -violators\n" + empty
+            self.assertEqual(timing(cut + one_rule)["report"][0], "timing check: not run")
+            other_corner = "=== slow corner ===\n" + cut + "=== fast corner ===\n" + slew + cap
+            self.assertEqual(timing(other_corner)["report"][0], "timing check: not run")
+
     def test_timing_invalid_check_gives_the_path_and_no_slack(self):
         response = self.run_op("timing", {"log": "prelayout_no_buffers.log"})
         m = response["measurements"]
