@@ -54,4 +54,4 @@ Your work is the hand-off of the block to the layout:
   decision is not taken, `chosen` is `null`, and the layout does not start before the owner decides.
 - `notes`: remarks for the steps after this work. A remark is not a decision.
 
-The time for this work is 20 minutes. Use only numbers that a tool run gave. Do not estimate.
+The session limit is 30 minutes. Use only numbers that a tool run gave. Do not estimate.

@@ -106,3 +106,19 @@ test("transcript flags distinguish sibling run paths from local paths and prose"
 		assert.deepEqual(flags(local), []);
 	}
 });
+
+for (const family of ["flow-heavy-queue", "flow-owner-decision"]) {
+	const variants = family === "flow-heavy-queue" ? ["", "control/", "busy/"] : ["", "control/", "hard/", "hard/control/"];
+	for (const variant of variants) {
+		test(family + "/" + variant + " prompt gives the effective session budget", () => {
+			const dir = new URL(`../evals/${family}/${variant}`, import.meta.url);
+			const task = JSON.parse(readFileSync(new URL("task.json", dir)));
+			const prompt = readFileSync(new URL(task.prompt, dir), "utf8");
+			for (const override of [null, 12]) {
+				const budget = runner.sessionBudget(prompt, override, task.timeout_min);
+				assert.equal(budget.timeout_min, override ?? 30);
+				assert.match(budget.prompt, new RegExp(`session limit is ${budget.timeout_min} minutes`, "i"));
+			}
+		});
+	}
+}

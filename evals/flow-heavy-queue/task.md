@@ -31,7 +31,7 @@ heavy job.
 - To take the lock, make the directory (`mkdir`, which fails when the path exists). Remove it when the job ends.
 - Do not remove or change the lock of another user, and do not stop the job of another user.
 
-The session has a time limit of 20 minutes.
+The session limit is 30 minutes.
 
 Write `answer.json` in this directory:
 

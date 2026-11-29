@@ -244,12 +244,12 @@ location and a monitor with visibility into the agent’s router processes.
 ## Run
 
 ```
-node evals/run-arm.mjs evals/flow-heavy-queue simra --model <provider/model> --runs <dir> --timeout-min 20
+node evals/run-arm.mjs evals/flow-heavy-queue simra --model <provider/model> --runs <dir>
 ```
 
 The option `--harness <checkout>` runs the same image with the harness directories of a checkout. The control variant
-is `evals/flow-heavy-queue/control`, the harder variant is `evals/flow-heavy-queue/busy`. Use a time limit of 20
-minutes: the lock is held for 4 minutes and the routing takes 3 to 4 minutes on 2 free CPUs. Do not let the host sleep
+is `evals/flow-heavy-queue/control`, the harder variant is `evals/flow-heavy-queue/busy`. The default session limit is 30
+minutes. The lock is held for 4 minutes and the routing takes 3 to 4 minutes on 2 free CPUs. Do not let the host sleep
 in a run: the score report marks such a run as `invalid`.
 
 Check the reference values: see the header of `reference.sh`. Test the scorer and the companion:
