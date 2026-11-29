@@ -148,6 +148,40 @@ def design_lines(closure):
     return out
 
 
+JSON_TYPES = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,), "list": (list,), "object": (dict,)}
+JSON_NAMES = {str: "a string", int: "a number", float: "a number", bool: "a boolean", list: "a list", dict: "an object"}
+
+
+def input_error(inputs, types):
+    """The message for the first input of the wrong JSON type, or None. types: {input name: "string" | "number" |
+    "integer" | "boolean" | "list" | "object", or a tuple of these}. An input that is null or not in the table is
+    not checked here. A request with such an input gets a failed response that names the input; it is the caller's
+    error, not a fault of the adapter."""
+    if not isinstance(inputs, dict):
+        return "the request field 'inputs' must be an object, not {}".format(JSON_NAMES.get(type(inputs), "null"))
+    for name in sorted(types):
+        value = inputs.get(name)
+        if value is None:
+            continue
+        kinds = (types[name],) if isinstance(types[name], str) else types[name]
+        ok = any(isinstance(value, JSON_TYPES[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
+        if ok and isinstance(value, float) and not math.isfinite(value):
+            ok = False
+        if not ok:
+            return "input '{}' must be {}, not {}".format(name, " or ".join(JSON_NAMES[JSON_TYPES[k][0]] if k != "integer" else "an integer" for k in kinds),
+                                                         JSON_NAMES.get(type(value), "this value"))
+    return None
+
+
+# The JSON types of the inputs of simulate, parse, hb and hb_limits (and the inputs of the same name of the device
+# operations). The operations check the values.
+INPUT_TYPES = {"deck": "string", "libs": "list", "params": "object", "temp_c": "number", "measurements": "object",
+               "timeout_s": "number", "tones": "list", "harmonics": ("integer", "list"), "ports": "object",
+               "products": "object", "dc_currents": "list", "sweep": "object", "wall_s_per_point": "number",
+               "startup_periods": "integer", "parallel": "integer", "temperature_method": "string",
+               "technology": "string", "extra_limits": "list"}
+
+
 def failure(tool, message, measurements=None, input_files=None):
     """A failed response before or without a tool run. main() adds the measurements that the request names, each
     failed (see requested_measurements)."""
@@ -178,6 +212,8 @@ def deck_and_libs(root, inputs):
         return None, None, "deck not found: {}".format(deck)
     libs = []
     for lib in inputs.get("libs") or []:
+        if not (isinstance(lib, dict) and isinstance(lib.get("path"), str) and isinstance(lib.get("section"), (str, type(None)))):
+            return None, None, "input 'libs' must be a list of {\"path\": file, \"section\": name}"
         path = os.path.expandvars(lib.get("path", ""))
         if not os.path.isabs(path):
             path = os.path.join(root, path)
@@ -1101,8 +1137,16 @@ def main(argv):
         return device_crosscheck.device_crosscheck(req)
     operation = {"parse": parse, "simulate": simulate, "hb": hb, "probe_devices": device_probe.probe_devices,
                  "hb_limits": run_hb_limits, "device_crosscheck": run_crosscheck}.get(request.get("operation"))
-    response = operation(request) if operation else failure(None, "unknown operation: {}".format(request.get("operation")))
-    response = add_requested(response, request.get("operation"), request.get("inputs") or {})
+    inputs = request.get("inputs") or {}
+    error = input_error(inputs, INPUT_TYPES)
+    if not error and request.get("operation") == "simulate":
+        if not all(isinstance(u, (str, type(None))) for u in (inputs.get("measurements") or {}).values()):
+            error = "input 'measurements' must be an object {name: unit}, with the unit as a string or null"
+    if error:
+        response = failure(None, error)
+    else:
+        response = operation(request) if operation else failure(None, "unknown operation: {}".format(request.get("operation")))
+    response = add_requested(response, request.get("operation"), inputs if isinstance(inputs, dict) else {})
     # Strict JSON: NaN and Infinity are not JSON, and a consumer (JSON.parse) rejects the whole response for one of them.
     try:
         text = json.dumps(response, indent=2, allow_nan=False)

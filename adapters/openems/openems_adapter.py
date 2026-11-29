@@ -104,6 +104,63 @@ def failed_m(unit=None, reason=None):
     return m
 
 
+JSON_TYPES = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,), "list": (list,), "object": (dict,)}
+JSON_NAMES = {str: "a string", int: "a number", float: "a number", bool: "a boolean", list: "a list", dict: "an object"}
+
+
+def input_error(inputs, types):
+    """The message for the first input of the wrong JSON type, or None. types: {input name: "string" | "number" |
+    "integer" | "boolean" | "list" | "object", or a tuple of these}. An input that is null or not in the table is
+    not checked here. A request with such an input gets a failed response that names the input; it is the caller's
+    error, not a fault of the adapter."""
+    if not isinstance(inputs, dict):
+        return "the request field 'inputs' must be an object, not {}".format(JSON_NAMES.get(type(inputs), "null"))
+    for name in sorted(types):
+        value = inputs.get(name)
+        if value is None:
+            continue
+        kinds = (types[name],) if isinstance(types[name], str) else types[name]
+        ok = any(isinstance(value, JSON_TYPES[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
+        if ok and isinstance(value, float) and not math.isfinite(value):
+            ok = False
+        if not ok:
+            return "input '{}' must be {}, not {}".format(name, " or ".join(JSON_NAMES[JSON_TYPES[k][0]] if k != "integer" else "an integer" for k in kinds),
+                                                         JSON_NAMES.get(type(value), "this value"))
+    return None
+
+
+# The JSON types of the inputs of simulate and merge. The operations check the values.
+INPUT_TYPES = {"gds": "string", "stackup": "string", "cell": "string", "layers": "list", "ports": "list", "band_hz": "list",
+               "points": "integer", "excite": "list", "boundaries": "list", "max_timesteps": "integer",
+               "end_criteria_db": "number", "margin_um": "number", "mesh_scale": "number", "fine_um": "number",
+               "max_cell_um": "number", "min_cell_um": "number", "dielectric_snap_um": "number", "merge_um": "number",
+               "excite_f0_hz": "number", "excite_fc_hz": "number", "solve_timeout_s": "number", "max_cells": "integer",
+               "via_fill": "object", "faces": "object", "slabs": "list", "cut": "object", "dry_run": "boolean",
+               "allow_unconverged": "boolean", "allow_no_fingerprint": "boolean", "columns": "list"}
+
+# The fields of a column file (schema simra.openems_columns/0) that merge reads, with their JSON types.
+COLUMN_FIELDS = {"cell": "string", "ports": "list", "r_ohm": "list", "f_hz": "list", "boundaries": "list", "columns": "object",
+                 "convergence": "object"}
+
+
+def column_file_error(doc):
+    """The message for a column file that merge cannot read, or None: a field of COLUMN_FIELDS that is missing or of
+    the wrong type, a column without "re" and "im", or an excited port without its convergence record."""
+    for name in sorted(COLUMN_FIELDS):
+        if doc.get(name) is None:
+            return "the field '%s' is missing" % name
+        error = input_error(doc, {name: COLUMN_FIELDS[name]})
+        if error:
+            return error.replace("input '", "the field '", 1)
+    for k, col in doc["columns"].items():
+        if not (isinstance(col, dict) and isinstance(col.get("re"), list) and isinstance(col.get("im"), list)):
+            return "the column of port %s has no lists 're' and 'im'" % k
+        conv = doc["convergence"].get(k)
+        if not (isinstance(conv, dict) and isinstance(conv.get("end_criteria_reached"), bool)):
+            return "the column of port %s has no convergence record with 'end_criteria_reached'" % k
+    return None
+
+
 def failure(message, measurements=None, input_files=None, outputs=None):
     return {"contract": CONTRACT, "status": "failed", "tool": dict(TOOL), "input_files": input_files, "outputs": outputs or [],
             "measurements": measurements or {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
@@ -759,10 +816,16 @@ def merge(request):
         if not os.path.isfile(full):
             return failure("file not found: %s" % p, input_files={"files": files, "complete": False})
         files.append(file_entry(full, root, "sparameter_columns"))
-        with open(full) as fh:
-            d = json.load(fh)
-        if d.get("schema") != COLUMNS_SCHEMA:
-            return failure("%s is not a %s file" % (p, COLUMNS_SCHEMA))
+        try:
+            with open(full) as fh:
+                d = json.load(fh)
+        except ValueError as e:
+            return failure("%s is not a JSON file: %s" % (p, e), input_files={"files": files, "complete": True})
+        if not isinstance(d, dict) or d.get("schema") != COLUMNS_SCHEMA:
+            return failure("%s is not a %s file" % (p, COLUMNS_SCHEMA), input_files={"files": files, "complete": True})
+        error = column_file_error(d)
+        if error:
+            return failure("%s is not a complete %s file: %s" % (p, COLUMNS_SCHEMA, error), input_files={"files": files, "complete": True})
         docs.append(d)
     files = {"files": files, "complete": True}
     first = docs[0]
@@ -910,11 +973,14 @@ def main(argv):
         sys.stderr.write("unsupported contract: {}\n".format(request.get("contract")))
         return 2
     operation = {"simulate": simulate, "merge": merge}.get(request.get("operation"))
+    inputs = request.get("inputs") or {}
+    error = input_error(inputs, INPUT_TYPES)
     try:
-        response = operation(request) if operation else failure("unknown operation: {}".format(request.get("operation")))
+        response = failure(error) if error else operation(request) if operation else failure(
+            "unknown operation: {}".format(request.get("operation")))
     except ValueError as e:
         response = failure(str(e))
-    response = add_requested(response, request.get("operation"), request.get("inputs") or {})
+    response = add_requested(response, request.get("operation"), inputs if isinstance(inputs, dict) else {})
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         json.dump(response, f, indent=2)

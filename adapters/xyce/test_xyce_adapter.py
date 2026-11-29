@@ -295,6 +295,35 @@ class SimulateTest(unittest.TestCase):
         self.assertNotIn("reason", r["measurements"]["vend"])
         self.assertEqual(r["input_files"]["complete"], True)
 
+    def test_an_input_of_the_wrong_type_is_a_failed_response(self):
+        # A request with a valid envelope and an input of the wrong JSON type is the caller's error: the adapter
+        # writes a failed response that names the input, and exits with 0. It does not stop with a traceback.
+        deck = "* a deck\nr1 a 0 1\n"
+        for inputs, text in (
+                ({"deck": "tb.cir", "measurements": ["gain"]}, "input 'measurements' must be an object, not a list"),
+                ({"deck": "tb.cir", "measurements": {"gain": ["dB"]}}, "input 'measurements' must be an object {name: unit}"),
+                ({"deck": "tb.cir", "params": ["rval"]}, "input 'params' must be an object, not a list"),
+                ({"deck": "tb.cir", "libs": ["models.lib"]}, "input 'libs' must be a list of {\"path\": file, \"section\": name}"),
+                ({"deck": "tb.cir", "libs": {"path": "models.lib"}}, "input 'libs' must be a list, not an object"),
+                ({"deck": ["tb.cir"]}, "input 'deck' must be a string, not a list"),
+                ({"deck": "tb.cir", "timeout_s": "ten"}, "input 'timeout_s' must be a number, not a string"),
+                (["tb.cir"], "the request field 'inputs' must be an object, not a list")):
+            r, _ = self.run_op("simulate", inputs, deck=deck)
+            self.assertEqual(r["status"], "failed", inputs)
+            self.assertIn(text, r["diagnostics"][0]["message"])
+            self.assertEqual(r["diagnostics"][0]["severity"], "error")
+        # The other measurements of the request stay in the response, each failed.
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "params": ["rval"], "measurements": {"gain": "dB"}}, deck=deck)
+        self.assertEqual((r["measurements"]["gain"]["value"], r["measurements"]["gain"]["status"]), (None, "failed"))
+        r, _ = self.run_op("hb", {"deck": "tb.cir", "tones": [1e9], "ports": {"out": {"node": "out", "r_ohm": 50}},
+                                  "sweep": ["pin_dbm"]}, deck=deck)
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("input 'sweep' must be an object, not a list", r["diagnostics"][0]["message"])
+        # Control: the same request with the map of measurements runs.
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"vend": "V"}, "timeout_s": 10}, deck=deck,
+                           files=[os.path.join(FIXTURES, "measure.mt0")])
+        self.assertEqual((r["status"], r["measurements"]["vend"]["value"]), ("completed", 9.817401e-01))
+
     def test_a_response_is_strict_json_whatever_the_operation_returns(self):
         # No number of a response may be NaN or infinity. If one is, the response says so and gives no value.
         def infinite(request):

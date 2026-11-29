@@ -37,6 +37,11 @@ sweep of `hb` and `hb_limits`, and the counts of `parse`. A `simulate` request w
 none is given. When the deck or a library is not there, `input_files` has the named files that exist and
 `complete: false`; the error diagnostic names the file that is not there.
 
+An input of the wrong JSON type (for example a list where the adapter reads an object) is the caller's error. The
+adapter checks the type of the inputs of `simulate`, `parse`, `hb` and `hb_limits` before it starts, writes a failed response that names the input
+(`input 'measurements' must be an object, not a list`) and exits with 0. An exit code that is not 0, with a traceback and no
+response, stays the sign of a fault of the adapter itself.
+
 ## Guards
 
 Xyce accepts some inputs with only a warning, or with no message, and then gives a wrong result. The adapter

@@ -58,6 +58,7 @@ images, runtime_s. The report has one line per image: the box, the view box, the
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -186,6 +187,36 @@ def expand(template, values, allowed):
             raise ValueError("unknown placeholder {{{}}} in the technology pack".format(m.group(1)))
         return values[m.group(1)]
     return PLACEHOLDER.sub(one, template)
+
+
+JSON_TYPES = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,), "list": (list,), "object": (dict,)}
+JSON_NAMES = {str: "a string", int: "a number", float: "a number", bool: "a boolean", list: "a list", dict: "an object"}
+
+
+def input_error(inputs, types):
+    """The message for the first input of the wrong JSON type, or None. types: {input name: "string" | "number" |
+    "integer" | "boolean" | "list" | "object", or a tuple of these}. An input that is null or not in the table is
+    not checked here. A request with such an input gets a failed response that names the input; it is the caller's
+    error, not a fault of the adapter."""
+    if not isinstance(inputs, dict):
+        return "the request field 'inputs' must be an object, not {}".format(JSON_NAMES.get(type(inputs), "null"))
+    for name in sorted(types):
+        value = inputs.get(name)
+        if value is None:
+            continue
+        kinds = (types[name],) if isinstance(types[name], str) else types[name]
+        ok = any(isinstance(value, JSON_TYPES[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
+        if ok and isinstance(value, float) and not math.isfinite(value):
+            ok = False
+        if not ok:
+            return "input '{}' must be {}, not {}".format(name, " or ".join(JSON_NAMES[JSON_TYPES[k][0]] if k != "integer" else "an integer" for k in kinds),
+                                                         JSON_NAMES.get(type(value), "this value"))
+    return None
+
+
+# The JSON types of the inputs that the operations use as a name or a path. The operations check the other inputs.
+INPUT_TYPES = {"gds": "string", "cell": "string", "netlist": "string", "rule_set": "string", "technology": "string",
+               "against": "string"}
 
 
 def failure(tool, message, measurements=None, input_files=None):
@@ -1021,8 +1052,11 @@ def main(argv):
         sys.stderr.write("unsupported contract: {}\n".format(request.get("contract")))
         return 2
     operation = {"drc": drc, "lvs": lvs, "query": query, "diff": diff, "render": render}.get(request.get("operation"))
+    error = input_error(request.get("inputs") or {}, INPUT_TYPES)
     if operation is None:
         response = failure(None, "unknown operation: {}".format(request.get("operation")))
+    elif error:
+        response = add_not_run(failure({"name": "klayout", "version": None}, error), request.get("operation"))
     else:
         response = add_not_run(operation(request), request.get("operation"))
     tmp = request["response_path"] + ".tmp"

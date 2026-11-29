@@ -25,6 +25,15 @@ value `null`, the status `failed` and the reason (`not run: file not found: ...`
 a list of ports names no port, and `merge` takes its ports from the column files: these give no measurement before the
 files are read. When a named file is not there, `input_files` has the named files that exist and `complete: false`.
 
+An input of the wrong JSON type (for example a list where the adapter reads an object) is the caller's error. The
+adapter checks the type of the inputs of `simulate` and `merge` before it starts, writes a failed response that names the input
+(`input 'ports' must be a list, not an object`) and exits with 0. An exit code that is not 0, with a traceback and no
+response, stays the sign of a fault of the adapter itself.
+
+`merge` checks each column file before it reads it: the fields `cell`, `ports`, `r_ohm`, `f_hz`, `boundaries`, `columns`
+and `convergence`, and for each excited port the lists `re` and `im` and its convergence record. A file without one of
+them gives a failed response (`a.json is not a complete simra.openems_columns/0 file: the field 'ports' is missing`).
+
 ## Model
 
 | Item | Model |

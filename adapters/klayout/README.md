@@ -27,6 +27,11 @@ value `null`, the status `failed` and the reason (`not run: input 'gds': file no
 When a named file is not there, `input_files` has the named files that exist and `complete: false`; the error
 diagnostic names the file that is not there.
 
+An input of the wrong JSON type (for example a list where the adapter reads an object) is the caller's error. The
+adapter checks the type of the inputs that are a name or a path (`gds`, `cell`, `netlist`, `rule_set`, `technology`, `against`) before it starts, writes a failed response that names the input
+(`input 'rule_set' must be a string, not a list`) and exits with 0. An exit code that is not 0, with a traceback and no
+response, stays the sign of a fault of the adapter itself.
+
 ## KLayout
 
 The adapter finds the KLayout binary in this order:

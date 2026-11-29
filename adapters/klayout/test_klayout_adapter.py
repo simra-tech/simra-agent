@@ -581,6 +581,24 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("reason", r["measurements"]["markers"])
         self.assertTrue(r["input_files"]["files"])
 
+    def test_an_input_of_the_wrong_type_is_a_failed_response(self):
+        # A request with a valid envelope and an input of the wrong JSON type is the caller's error: the adapter
+        # writes a failed response that names the input, and exits with 0. It does not stop with a traceback.
+        for operation, inputs, text_ in (
+                ("drc", {"gds": "block.gds", "cell": "idac", "rule_set": ["main"]}, "input 'rule_set' must be a string, not a list"),
+                ("drc", {"gds": "block.gds", "cell": "idac", "technology": {"name": "fake"}}, "input 'technology' must be a string, not an object"),
+                ("lvs", {"gds": "block.gds", "cell": "idac", "netlist": ["block.spice"]}, "input 'netlist' must be a string, not a list"),
+                ("drc", ["block.gds"], "the request field 'inputs' must be an object, not a list")):
+            r, _ = self.run_op(operation, inputs)
+            self.assertEqual(r["status"], "failed", inputs)
+            self.assertIn(text_, r["diagnostics"][0]["message"])
+            self.assertNotIn("commands", r)
+            # no deck ran: the counts are failed, not left out
+            self.assertEqual((r["measurements"]["runtime_s"]["value"], r["measurements"]["runtime_s"]["status"]), (None, "failed"))
+        # Control: the rule set as a string runs.
+        r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac", "rule_set": "main"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
+        self.assertEqual((r["status"], r["measurements"]["markers"]["value"]), ("completed", 0))
+
     def test_bad_inputs(self):
         for inputs, text_ in (({"cell": "idac"}, "input 'gds' is required"),
                               ({"gds": "absent.gds", "cell": "idac"}, "file not found"),

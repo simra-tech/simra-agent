@@ -415,6 +415,49 @@ class Main(unittest.TestCase):
                          ("completed", -41.0, True))
 
 
+    def test_a_column_file_without_its_fields_and_an_input_of_the_wrong_type_are_failed_responses(self):
+        # A column file with the schema name only, a file that is not JSON, and inputs of the wrong JSON type: the
+        # caller's error. The adapter writes a failed response that names the field, and exits with 0.
+        with open(os.path.join(self.root, "good.json"), "w") as fh:
+            json.dump(columns_doc([1]), fh)
+        broken = {"only-schema.json": {"schema": oa.COLUMNS_SCHEMA},
+                  "no-ports.json": {k: v for k, v in columns_doc([2]).items() if k != "ports"},
+                  "ports-type.json": dict(columns_doc([2]), ports="in out"),
+                  "no-convergence.json": dict(columns_doc([2]), convergence={}),
+                  "a-list.json": [1, 2]}
+        for name, doc in broken.items():
+            with open(os.path.join(self.root, name), "w") as fh:
+                json.dump(doc, fh)
+        with open(os.path.join(self.root, "text.json"), "w") as fh:
+            fh.write("not json\n")
+        for inputs, text in (
+                ({"columns": ["only-schema.json"]}, "only-schema.json is not a complete simra.openems_columns/0 file: the field 'boundaries' is missing"),
+                ({"columns": ["good.json", "no-ports.json"]}, "no-ports.json is not a complete simra.openems_columns/0 file: the field 'ports' is missing"),
+                ({"columns": ["ports-type.json"]}, "the field 'ports' must be a list, not a string"),
+                ({"columns": ["no-convergence.json"]}, "the column of port 2 has no convergence record"),
+                ({"columns": ["a-list.json"]}, "a-list.json is not a simra.openems_columns/0 file"),
+                ({"columns": ["text.json"]}, "text.json is not a JSON file"),
+                ({"columns": "good.json"}, "input 'columns' must be a list, not a string")):
+            r = self.run_main("merge", inputs)
+            self.assertEqual(r["status"], "failed", inputs)
+            self.assertIn(text, r["diagnostics"][0]["message"])
+        sim = {"gds": "line.gds", "stackup": os.path.join(FIX, "stackup-small.xml"), "band_hz": [1e9, 2e9], "points": 2, "ports": PORTS}
+        for change, text in (({"ports": {"in": PORTS[0]}}, "input 'ports' must be a list, not an object"),
+                             ({"points": "two"}, "input 'points' must be an integer, not a string"),
+                             ({"dry_run": "yes"}, "input 'dry_run' must be a boolean, not a string"),
+                             ({"gds": ["line.gds"]}, "input 'gds' must be a string, not a list")):
+            r = self.run_main("simulate", dict(sim, **change))
+            self.assertEqual(r["status"], "failed", change)
+            self.assertIn(text, r["diagnostics"][0]["message"])
+        r = self.run_main("simulate", ["line.gds"])
+        self.assertIn("the request field 'inputs' must be an object, not a list", r["diagnostics"][0]["message"])
+        # Control: the good column file with its pair merges.
+        with open(os.path.join(self.root, "pair.json"), "w") as fh:
+            json.dump(columns_doc([2]), fh)
+        r = self.run_main("merge", {"columns": ["good.json", "pair.json"]})
+        self.assertEqual(r["status"], "completed", r["diagnostics"])
+
+
 class Deembed(unittest.TestCase):
     def line(self, f, length_um, eps):
         b = 2 * math.pi * f * math.sqrt(eps) / oa.C0 * length_um * 1e-6
