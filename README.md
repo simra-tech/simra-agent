@@ -1289,9 +1289,14 @@ its description in `adapter.json`. The inputs, the measurements and the limits o
 `SIMRA_ADAPTER_CATALOG=full` puts the full description of every operation in the description of `run_experiment`
 (the earlier form). The tool `adapter_help` is then not registered.
 
-Size with the adapters of this repository: the tool definitions of the extension have 74 183 characters in the full
-form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
-8 472).
+With the bundled adapters at `180b63e`, register the extension once per catalog mode and collect
+`{name, description, parameters}` in registration order. The sizes below are `JSON.stringify(value).length`
+for the array of definitions and for the individual `run_experiment` definition.
+
+| Catalog | Tools | All definitions (UTF-16 code units) | `run_experiment` (UTF-16 code units) |
+| --- | ---: | ---: | ---: |
+| full | 18 | 108389 | 76661 |
+| short | 19 | 41458 | 9094 |
 
 Measured (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
 and a layout DRC task, 3 runs for each form; 3 runs are not a rate): the points are the same in both forms (152 of
