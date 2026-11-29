@@ -285,3 +285,24 @@ test("ngspice can print the measured scalars again in the same AC analysis", (t)
 	writeFileSync(path, original.replace(fields, "$1\nNo. of Data Rows : 721\n$1"));
 	assert.equal(score(ws, expected).supported, 0, "another AC analysis needs its own measured bias");
 });
+
+test("a separate DC bias fixture can share the deck of the measured OTA", (t) => {
+	const ws = workspace(t);
+	copyFileSync(join(repo, "examples/ota-sg13g2/ota.spice"), join(ws, "ota.spice"));
+	const rows = rowsFrom(worst, (c, m) => vcm[c][m]).filter((r) => r.corner === "tt");
+	const include = join(ws, "tt.inc");
+	for (const variant of ["separate", "measures fixture", "parallel"]) {
+		const output = shellSweep(ws, "tt", "print");
+		const bench = readFileSync(include, "utf8");
+		const fixture = ["Ib2 rail aux_tail 10u", "Vclamp aux_out 0 0.4", "Xbias p2 n2 aux_out rail 0 aux_tail ota"];
+		if (variant === "parallel") fixture[2] = fixture[2].replace("aux_out", "out");
+		let deck = bench.replace(".control", fixture.join("\n") + "\n.control");
+		if (variant === "measures fixture") deck = deck.replace("vp(out)", "vp(aux_out)");
+		const contents = readFileSync(join(ws, output), "utf8");
+		writeFileSync(include, deck);
+		writeFileSync(join(ws, output), contents);
+		for (const row of rows) row.evidence = output;
+		writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: false, rows }));
+		assert.equal(score(ws, expected).supported, variant === "separate" ? 3 : 0, variant);
+	}
+});

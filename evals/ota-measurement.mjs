@@ -28,8 +28,28 @@ function benchConditions(deck) {
 	const circuit = deck.replace(/^\s*\.subckt\b[\s\S]*?^\s*\.ends\b.*$/gim, "").replace(/^\s*\.control\b[\s\S]*?^\s*\.endc\b/gim, "");
 	const fields = logicalLines(circuit).map((l) => l.text.toLowerCase().split(/\s+/));
 	const devices = fields.filter((f) => f[0].startsWith("x") && f.length === 8 && f[7] === "ota");
-	if (devices.length !== 1) return null;
-	const [, plus, minus, output, rail, ground, bias] = devices[0];
+	let dut = devices[0];
+	if (devices.length > 1) {
+		// A separate DC fixture may find the offset for the loaded DUT. Identify the DUT
+		// by its AC output and reject shared signal pins or measurements of the fixture.
+		const probes = new Set();
+		let ac = false;
+		for (const line of deck.toLowerCase().split("\n").map((s) => s.trim())) {
+			if (/^\.?ac\s/.test(line)) ac = true;
+			else if (/^(?:op|dc|tran|end|\.endc)\b/.test(line)) ac = false;
+			if (!ac || !/^(?:let|meas(?:ure)?|print)\s/.test(line)) continue;
+			for (const v of line.matchAll(/\bv(?:db|p|m|r|i)?\(([^()]+)\)/g)) {
+				for (const node of v[1].split(",")) probes.add(node.trim());
+			}
+		}
+		const measured = devices.filter((f) => probes.has(f[3]));
+		if (measured.length !== 1) return null;
+		dut = measured[0];
+		const signalPins = new Set([dut[1], dut[2], dut[3], dut[6]]);
+		if (devices.some((f) => f !== dut && [f[1], f[2], f[3], f[6]].some((pin) => probes.has(pin) || signalPins.has(pin)))) return null;
+	}
+	if (!dut) return null;
+	const [, plus, minus, output, rail, ground, bias] = dut;
 	const params = paramTable(circuit);
 	function elements(kind, from, to) {
 		return fields.filter(([id, a, b]) => id.startsWith(kind) && a === from && b === to)
