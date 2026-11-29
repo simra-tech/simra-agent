@@ -117,6 +117,7 @@ import {
 import pkg from "./package.json" with { type: "json" };
 import { telemetry } from "@simra-tech/kernel/telemetry";
 import { registerAnalytics } from "./src/analytics.ts";
+import { registerRedTeam } from "./src/redteam.ts";
 
 /** The versions that /simra-version and the header show. */
 const versions = { simra: pkg.version, pi: PI_VERSION };
@@ -553,6 +554,7 @@ export const INBOX_TYPE = "simra-inbox";
 
 export default function (pi: ExtensionAPI) {
 	registerAnalytics(pi);
+	registerRedTeam(pi);
 
 	// The known gaps of a simulator (workaround registry), shown with the first result of each adapter and PDK in a session.
 	const shownGaps = new Set<string>();

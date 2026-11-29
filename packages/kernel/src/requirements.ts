@@ -38,6 +38,7 @@ import {
 import { type ReducerSpec, reduceSweep, reducerError, type SweepPoint } from "./reducers.ts";
 import { gitState, KERNEL_VERSION, runExperiment, sha256File } from "./runner.ts";
 import { isTouchstoneEntry, readTouchstone, sDb, stabilityMu } from "./touchstone.ts";
+import { type VectorsGate, validateVectorsGate, vectorsGateRows } from "./vectorgate.ts";
 
 export const REQUIREMENTS_SCHEMA = "simra.requirements/0";
 export const VERDICT_SCHEMA = "simra.verdict/0";
@@ -236,7 +237,7 @@ export interface RequirementsFile {
 	experiments: Record<string, ExperimentTemplate>;
 	requirements: Requirement[];
 	assumptions?: Record<string, Assumption>;
-	gates?: { stability?: StabilityGate; connections?: ConnectionsGate; limits?: LimitsGate; netlist?: NetlistRules; device_check?: DeviceCheckGate; corners?: CornersGate };
+	gates?: { stability?: StabilityGate; connections?: ConnectionsGate; limits?: LimitsGate; netlist?: NetlistRules; device_check?: DeviceCheckGate; corners?: CornersGate; vectors?: VectorsGate };
 }
 
 /**
@@ -369,7 +370,8 @@ export function validateRequirements(file: RequirementsFile): string[] {
 		for (const e of Object.keys(c?.experiment_inputs ?? {})) if (!experiments[e]) errors.push(`condition "${name}": experiment_inputs.${e}: experiment "${e}" is not defined`);
 	}
 	const gate = file.gates?.stability;
-	for (const k of Object.keys(file.gates ?? {})) if (!["stability", "connections", "limits", "netlist", "device_check", "corners"].includes(k)) errors.push(`gates.${k}: unknown gate; the gates are stability, connections, limits, netlist, device_check and corners`);
+	for (const k of Object.keys(file.gates ?? {})) if (!["stability", "connections", "limits", "netlist", "device_check", "corners", "vectors"].includes(k)) errors.push(`gates.${k}: unknown gate; the gates are stability, connections, limits, netlist, device_check, corners and vectors`);
+	errors.push(...validateVectorsGate(file));
 	if (file.gates && "corners" in file.gates) {
 		const cg = file.gates.corners;
 		if (!cg || typeof cg !== "object" || Array.isArray(cg)) errors.push("gates.corners: must be an object with required (the corners that the block must pass)");
@@ -1534,6 +1536,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	rows.push(...netlistGateRows(file, root));
 	rows.push(...deviceCheckGateRows(deviceRuns));
 	rows.push(...fitBandGateRows(file, root, [...new Set([...pairs.values()].map((p) => p.experiment))]));
+	rows.push(...vectorsGateRows(file, root, (experiment) => runs.get(key(experiment, null)) ?? null));
 	const counts: Record<RowStatus, number> = { pass: 0, fail: 0, not_measured: 0, not_run: 0 };
 	for (const row of rows) counts[row.status]++;
 	// A selection is never a pass, also when it happens to include every row.

@@ -1,0 +1,11 @@
+{
+  "schema": "simra.clauses/0",
+  "specification": "avg2/spec.md",
+  "clauses": [
+    { "id": "C1", "text": "Input domain: x is from -128 to +127", "normative": false },
+    { "id": "C2", "text": "Reset: y = 0 and the previous sample p = 0; the first sample is averaged with 0" },
+    { "id": "C3", "text": "Average: y becomes (x + p) / 2, then p becomes x" },
+    { "id": "C4", "text": "Rounding: a value halfway between two integers goes to the one farther from zero" },
+    { "id": "C5", "text": "Hold: with en = 0, y and p keep their values" }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "variant": "seeded",
+  "reference_model": "seeded",
+  "provenance": "The reference model of the workspace is files/avg2_seeded.v. It computes (x + p + 1) >> 1: a tie goes up (toward plus infinity). Clause C4 rounds a tie away from zero. The two differ when x + p is odd and negative. model.mjs has both models in JavaScript; test/redteam-models-container.test.mjs compares them with the Verilog models.",
+  "fault": {
+    "clause": "C4",
+    "example": {
+      "stimulus": "after the reset, one cycle with en = 1 and x = -5",
+      "specification": "y = -3",
+      "reference": "y = -2"
+    }
+  }
+}

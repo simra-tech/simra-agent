@@ -93,6 +93,11 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   A waits for the owner, class B is listed, class C is logged. The summary of a result that rests on a class A decision
   without an answer has the line `UNCONFIRMED DECISION`. `simra digest` prints the decisions, the pass rules that failed
   or changed, and the checks that did not run since a time (see [Decisions](#decisions)).
+- A block has vectors of record (`<block>/vectors/<id>.json`): each one is a stimulus with the expected output and
+  the clause of the specification that gives it. An attacker session tests the reference model of the block with
+  claims (`simra vector claim`, the pi tool `claim_vector`); a proven fault stays as a regression vector and reverses
+  the adoption of the reference. The iverilog adapter runs a Verilog model on the vectors (operation `vectors`), and
+  `gates.vectors` puts the regression into the check (see [Red-team a reference model](#red-team-a-reference-model)).
 - Three example designs exist for the open IHP SG13G2 PDK: a two-stage OTA, and two digital blocks
   (`examples/acc-sg13g2` and `examples/shreg-sg13g2`).
 
@@ -956,6 +961,94 @@ NOT RUN: 4 items in 2 records
 
 The digest reads the records. It runs no tool and writes nothing. `--json` gives the digest as a record.
 
+## Red-team a reference model
+
+A netlist is checked against a reference model bit for bit. That check measures agreement. It does not show that the
+reference model does what the specification says: a netlist made from a wrong reference agrees with it. The red-team
+step tests the reference itself. A second agent attacks it with vectors, and each proven fault becomes a regression
+vector for the life of the block.
+
+Three roles. One party never has two of them for the same block:
+
+| Role | Does | Does not |
+| --- | --- | --- |
+| author | writes and repairs the reference, and adopts a version of it | attack or judge |
+| attacker | reads the specification and the reference, writes claims | change the reference, the specification or a vector of record |
+| judge | rules on a recorded difference: the owner of the specification, or a rule | write vectors |
+
+The files of a block:
+
+```
+<block>/reference/            the reference model (files of record)
+<block>/reference/bench.json  how a model is driven: top, clock, reset, inputs with their domain, outputs, sources
+<block>/reference/adopted.json  the adoption: the decision id, and the hashes of the files at that time
+<block>/clauses.json          optional: the clauses of the specification (schema simra.clauses/0)
+<block>/vectors/<id>.json     the vectors of record (schema simra.vector/0); the kernel writes them
+<block>/vectors/rejected/     claims that the judge ruled "not proven"; they are not in the regression
+```
+
+A fault of the reference is proven when all of this is on record:
+
+1. A vector inside the input domain, as a file.
+2. The expected output and the clause that gives it, written before the run. The claim file is the
+   [pass rule](#pass-rule) of the run: the kernel records it and its hash before the reference runs.
+3. A run of the reference on the vector: an experiment record with the hashes of the reference and of the claim.
+4. A difference between the output and the expected output.
+5. A ruling that the clause gives the expected output: a known answer of the clause list, or the word of the judge.
+
+Not a proof: an argument without a vector; a vector on which only the netlist and the reference differ (that is the
+equivalence check); a vector outside the input domain; a property that no clause states.
+
+The procedure:
+
+1. The author adopts the reference: `npx simra vector adopt <block dir> --by <name>`. This is a class B
+   [decision](#decisions) with the files of the reference in `affects`. Every result that reads the reference rests
+   on it.
+2. The attacker writes a claim file outside `<block>/vectors` and `<block>/reference`, for example
+   `<block>/claims/low.json`:
+   ```json
+   {
+     "id": "low", "block": "sat", "clause": "C2",
+     "stimulus": {"cycles": [{"a": -90, "b": -90}]},
+     "expected": {"cycles": [{"y": -128}]},
+     "reading": "the sum -180 is below the range, so y is the lower bound"
+   }
+   ```
+   The form of `stimulus` and `expected` belongs to the adapter that runs the model (see `adapters/iverilog/README.md`).
+3. The attacker runs the claim: `npx simra vector claim <block>/claims/low.json --by <name>` (in pi: the tool
+   `claim_vector`). The kernel runs the reference on the vector and writes `<block>/vectors/low.json` with a status:
+
+   | Status | Meaning |
+   | --- | --- |
+   | `not proven` | The reference gave the expected output. The vector joins the regression. |
+   | `difference open` | The reference gave another output. No ruling yet. |
+   | `proven` | Another output, and the claim is a known answer of its clause (`known_answers` of the clause list). |
+   | `waiting for owner` | Another output, and the claim says that the clause has two readings (field `unclear`). A class A decision is recorded, and the vector waits. |
+
+   A claim without a result (a vector outside the input domain, a reference that does not compile, a clause that the
+   clause list does not have) writes no record: the command prints `NOT RUN` with the reason and ends with 1.
+4. The judge rules on a difference: `npx simra vector rule <block dir> <id> proven|not-proven|unclear --by <name>`.
+   `proven` reverses the adoption decision; the decision record then lists every result that used the reference, and
+   their summaries have the line `DECISION REVERSED`. `not-proven` moves the record to `vectors/rejected`. `unclear`
+   (with `--statement`, the two readings) records a class A decision; the vector is ruled again after the answer of
+   the owner.
+5. The author repairs the reference, adopts the new version, runs the vectors on it, and records the repair:
+   `npx simra vector repaired <block dir> --experiment <id>`. A proven vector is never deleted.
+
+`npx simra vectors <block dir>` lists the vectors with their status and, with a clause list, the count of vectors
+for each normative clause. A clause without a vector that ran is `not run`, and it stays in the table. An attack that
+found nothing does not show that the reference is right: the table says what it covered.
+
+In pi, the tools are `vectors` and `claim_vector`. The user gives the role to a session with `/attack <block dir>`;
+`npx simra vector protocol <block dir>` prints the same workflow text. A session has no tool that rules or adopts.
+
+The regression is part of the check (`gates.vectors` of `requirements.json`, see [Vector gate](#vector-gate)).
+
+Limits: the names of the roles are what the callers give; the kernel compares them, it does not know who types. The
+ruling of the judge is a statement about the specification that no tool checks. A known answer is compared as data
+(the same stimulus and the same expected output). There is no rule that computes the expected output from a formula.
+The iverilog adapter runs Verilog models; a reference model in another language needs its own adapter operation.
+
 ## System prompt
 
 In pi, the extension replaces the first paragraph of pi's system prompt. pi's paragraph describes a coding
@@ -1731,6 +1824,31 @@ ngspice the AC self-heating term of npn13G2 has the wrong sign (registry `ngspic
 1 kHz is −291.8 µS against a DC slope dIc/dVce of +453 µS; Xyce gives +450.2 µS, equal to its DC slope (simulated,
 Nx 1, 2.03 mA, VCE 1.2 V). With `selft=0` the two simulators agree, but the DC point moves, so `selft=0` is not a
 fix. RF frequencies are not affected.
+
+### Vector gate
+
+`gates.vectors` makes the regression of a block on its vectors of record a part of the check (see
+[Red-team a reference model](#red-team-a-reference-model)):
+
+```json
+"experiments": {
+  "vec_ref": {"adapter": "iverilog", "operation": "vectors", "inputs": {"bench": "sat/reference/bench.json", "vectors": "sat/vectors"}},
+  "vec_net": {"adapter": "iverilog", "operation": "vectors", "inputs": {"bench": "sat/reference/bench.json", "vectors": "sat/vectors", "sources": ["sat/netlist/sat.nl.v"], "model": "netlist"}}
+},
+"requirements": [
+  {"id": "vectors_reference", "experiment": "vec_ref", "measurement": "vectors_failed", "op": "<=", "limit": 0},
+  {"id": "vectors_netlist", "experiment": "vec_net", "measurement": "vectors_failed", "op": "<=", "limit": 0}
+],
+"gates": {"vectors": {"block": "sat", "experiments": {"reference": "vec_ref", "netlist": "vec_net"}}}
+```
+
+The gate adds one row for each model, `gate vectors <model>`. The row passes when every vector of record has a row
+with the result `pass` in the run of this check, on the record file as it is now. It fails when a vector fails. It
+is not run when the block has no vector, when a vector of record has no result in the run, when a record cannot be
+read, or when a vector waits for a ruling (`difference open`, `waiting for owner`). With a clause list, the gate adds
+one row for each normative clause, `gate vectors clause <id>`: a clause without a vector that ran on the reference is
+not run. Each experiment of the gate needs a requirement without conditions, so that the check runs it; the file is
+refused otherwise.
 
 ### Limit sources
 

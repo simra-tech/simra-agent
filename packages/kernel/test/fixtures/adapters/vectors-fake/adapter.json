@@ -1,0 +1,9 @@
+{
+  "contract": "simra.adapter/0",
+  "name": "vectors-fake",
+  "version": "0.0.1",
+  "command": ["node", "{adapter_dir}/vectors_fake.mjs"],
+  "operations": {
+    "vectors": { "description": "Test adapter with the rows and measurements of the iverilog operation vectors. The model is a saturating adder that this adapter computes from the text of the source file." }
+  }
+}
