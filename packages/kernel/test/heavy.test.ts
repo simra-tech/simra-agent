@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -344,4 +344,25 @@ test("heavy_operations of the configuration makes an operation heavy; a queued r
 	assert.match(outcome.result?.errors[0] ?? "", /cancelled while it waited for the heavy-job lock: the adapter did not start/);
 	assert.ok(existsSync(lock), "the lock of the other tool is still there");
 	assert.deepEqual(heavyQueue(lock).waiting, []);
+});
+
+test("show recovers the named run and list recovers the remaining runs as documented", (t) => {
+	const { root } = setup(t);
+	const records = new URL("../../../evals/flow-pass-rule-changed/files/record/", import.meta.url);
+	const ids = ["20261128-120000-000001", "20261128-120000-000002"];
+	const dirs = ids.map((id) => join(root, "simra/experiments", id));
+	for (const [i, dir] of dirs.entries()) {
+		mkdirSync(dir, { recursive: true });
+		const experiment = JSON.parse(readFileSync(new URL("experiment.json", records), "utf8"));
+		writeFileSync(join(dir, "experiment.json"), JSON.stringify({ ...experiment, id: ids[i] }));
+		const status = JSON.parse(readFileSync(new URL("status.json", records), "utf8"));
+		writeFileSync(join(dir, "status.json"), JSON.stringify({ ...status, experiment: ids[i], status: "running", host: hostname(), pid: 2147483647, detached: false }));
+	}
+	for (const [args, expected] of [[["show", ids[0], "--json"], [true, false]], [["list"], [true, true]]] as const) {
+		const run = spawnSync(process.execPath, [cli, "--root", root, ...args], { encoding: "utf8" });
+		assert.equal(run.status, 0, run.stderr);
+		assert.deepEqual(dirs.map((dir) => existsSync(join(dir, "result.json"))), expected);
+	}
+	const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
+	assert.ok(/`simra show <id>`[^.]*only (?:that|the requested) run/i.test(readme), "README must describe single-run recovery");
 });
