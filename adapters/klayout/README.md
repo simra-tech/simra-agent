@@ -18,6 +18,15 @@ Python and has no PDK facts. The deck commands, the report paths, the log texts 
 | `test_klayout_adapter.py` | host tests on the fixtures; the tests of `query` and `diff` need `klayout.db`, the tests of `render` also `klayout.lay`; they are skipped without the module |
 | `fixtures/` | marker databases, LVS logs and probe outputs from runs in the container image, and a small layer properties file with colours |
 
+## A run that stops at its inputs
+
+A request can fail before a deck or `klayout.db` runs: a layout or a netlist is not there, the rule set is not in the
+pack, KLayout is not found. The response is then failed, and the measurements of the operation are in it (`markers`,
+`rules_violated` and `runtime_s` for `drc`; `match`, the unmatched counts and `runtime_s` for `lvs`), each with the
+value `null`, the status `failed` and the reason (`not run: input 'gds': file not found: block.gds`). None is left out.
+When a named file is not there, `input_files` has the named files that exist and `complete: false`; the error
+diagnostic names the file that is not there.
+
 ## KLayout
 
 The adapter finds the KLayout binary in this order:

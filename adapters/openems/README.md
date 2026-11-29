@@ -19,6 +19,12 @@ nearest directory of the path that exists.
 `simulate` needs Python 3 with numpy, gdstk, CSXCAD and openEMS (tested with openEMS 0.37 and gdstk 1.0.1). `merge`
 needs only the standard library.
 
+A `simulate` request that fails before the solver gives a value (a file that is not there, a bad port, a mesh over
+`max_cells`) has the measurements of its excited ports, `mesh_cells` and `runtime_s` in the response, each with the
+value `null`, the status `failed` and the reason (`not run: file not found: ...`). None is left out. A request without
+a list of ports names no port, and `merge` takes its ports from the column files: these give no measurement before the
+files are read. When a named file is not there, `input_files` has the named files that exist and `complete: false`.
+
 ## Model
 
 | Item | Model |

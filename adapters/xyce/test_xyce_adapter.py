@@ -253,6 +253,48 @@ class SimulateTest(unittest.TestCase):
             rows = strict_json(f.read())["rows"]
         self.assertEqual([row["p_out_h1_dbm"] for row in rows], [None, None])
 
+    def test_a_run_that_stops_at_its_inputs_keeps_the_requested_measurements(self):
+        # The request names "gain" in dB on a deck that is not there. The measurement is failed with the reason, and
+        # the list of input files is not complete.
+        r, _ = self.run_op("simulate", {"deck": "absent.cir", "measurements": {"gain": "dB"}})
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["measurements"], {"gain": {"value": None, "unit": "dB", "status": "failed",
+                                                      "reason": "not run: deck not found: absent.cir"}})
+        self.assertEqual(r["input_files"], {"files": [], "complete": False})
+        # A library that is not there: the deck is in the list with its hash.
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "libs": [{"path": "absent.lib", "section": "tt"}],
+                                        "measurements": {"gain": "dB"}}, deck="* a deck\nr1 a 0 1\n")
+        self.assertEqual((r["status"], r["measurements"]["gain"]["status"]), ("failed", "failed"))
+        self.assertIn("library not found: absent.lib", r["measurements"]["gain"]["reason"])
+        self.assertEqual(([f["path"] for f in r["input_files"]["files"]], r["input_files"]["complete"]), (["tb.cir"], False))
+        # A deck that the adapter refuses (.temp): the same rule.
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"gain": "dB"}}, deck="* a deck\nr1 a 0 1\n.temp 50\n")
+        self.assertEqual((r["status"], r["measurements"]["gain"]["status"], r["measurements"]["gain"]["unit"]), ("failed", "failed", "dB"))
+        # hb: the names follow from the ports, the products and the sweep.
+        hb = {"deck": "absent.cir", "tones": [1e9], "ports": {"out": {"node": "out", "r_ohm": 50}}, "dc_currents": ["vcc"]}
+        r, _ = self.run_op("hb", hb)
+        self.assertEqual(sorted(r["measurements"]), ["i_vcc_a", "p_out_h1_dbm", "p_out_h2_dbm", "p_out_h3_dbm",
+                                                     "points_converged", "points_total"])
+        self.assertEqual(r["measurements"]["p_out_h1_dbm"], {"value": None, "unit": "dBm", "status": "failed",
+                                                             "reason": "not run: deck not found: absent.cir"})
+        r, _ = self.run_op("hb", dict(hb, sweep={"param": "pin_dbm", "values": [-10, 0], "available_power_dbm": True}))
+        for name in ("p_out_h1_dbm.min", "p_out_h1_dbm.max", "i_vcc_a.max", "gain_out_db.min", "gain_ss_out_db",
+                     "p1db_in_out_dbm", "p1db_out_out_dbm"):
+            self.assertEqual((r["measurements"][name]["value"], r["measurements"][name]["status"]), (None, "failed"), name)
+        # parse: its counts.
+        r, _ = self.run_op("parse", {"deck": "absent.cir"})
+        self.assertEqual(sorted(r["measurements"]), sorted(adapter.PARSE_NAMES))
+        # Without a map of measurements no name is known: nothing is invented.
+        r, _ = self.run_op("simulate", {"deck": "absent.cir"})
+        self.assertEqual((r["status"], r["measurements"]), ("failed", {}))
+        # Control: the deck is there. The measurement has its value and the list of input files is complete.
+        r, _ = self.run_op("simulate", {"deck": "tb.cir", "measurements": {"vend": "V"}}, deck="* a deck\nr1 a 0 1\n",
+                           files=[os.path.join(FIXTURES, "measure.mt0")])
+        self.assertEqual((r["status"], r["measurements"]["vend"]["value"], r["measurements"]["vend"]["status"]),
+                         ("completed", 9.817401e-01, "measured"))
+        self.assertNotIn("reason", r["measurements"]["vend"])
+        self.assertEqual(r["input_files"]["complete"], True)
+
     def test_a_response_is_strict_json_whatever_the_operation_returns(self):
         # No number of a response may be NaN or infinity. If one is, the response says so and gives no value.
         def infinite(request):

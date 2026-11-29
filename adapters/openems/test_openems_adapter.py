@@ -361,6 +361,60 @@ class Simulate(unittest.TestCase):
             self.assertFalse(any("file not found" in d["message"] for d in r["diagnostics"]), r["diagnostics"])
 
 
+class Main(unittest.TestCase):
+    """Requests through main(): the response file of the contract."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        shutil.copy(os.path.join(FIX, "line.gds"), os.path.join(self.root, "line.gds"))
+        self.count = 0
+
+    def run_main(self, operation, inputs, code=0):
+        """The response of one request, or None when the adapter wrote none. code: the expected exit code."""
+        self.count += 1
+        exp = os.path.join(self.root, "simra", "experiments", "e%d" % self.count)
+        os.makedirs(os.path.join(exp, "work"))
+        request = {"contract": oa.CONTRACT, "experiment": "e", "adapter": "openems", "operation": operation, "inputs": inputs,
+                   "root": self.root, "work_dir": os.path.join(exp, "work"), "response_path": os.path.join(exp, "response.json")}
+        with open(os.path.join(exp, "request.json"), "w") as fh:
+            json.dump(request, fh)
+        self.assertEqual(oa.main(["openems_adapter.py", os.path.join(exp, "request.json")]), code)
+        if not os.path.isfile(request["response_path"]):
+            return None
+        with open(request["response_path"]) as fh:
+            return json.load(fh)
+
+    def test_a_run_that_stops_at_its_inputs_keeps_the_requested_measurements(self):
+        # The stackup is not there: no solver runs. The measurements of the excited port are failed with the reason,
+        # none is left out, and the list of input files has the layout only and is not complete.
+        inputs = {"gds": "line.gds", "stackup": "absent.xml", "band_hz": [1e9, 2e9], "points": 2, "ports": PORTS}
+        r = self.run_main("simulate", dict(inputs, excite=[2]))
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(sorted(r["measurements"]), ["cells_p2", "end_criteria_reached_p2", "energy_end_db_p2", "mesh_cells",
+                                                     "runtime_s", "solve_s_p2", "timesteps_p2"])
+        self.assertEqual({(m["value"], m["status"]) for m in r["measurements"].values()}, {(None, "failed")})
+        self.assertEqual((r["measurements"]["energy_end_db_p2"]["unit"], r["measurements"]["solve_s_p2"]["unit"]), ("dB", "s"))
+        self.assertTrue(r["measurements"]["energy_end_db_p2"]["reason"].startswith("not run: file not found: "))
+        self.assertEqual(([f["path"] for f in r["input_files"]["files"]], r["input_files"]["complete"]), (["line.gds"], False))
+        # Without "excite" every port is excited.
+        r = self.run_main("simulate", inputs)
+        self.assertIn("end_criteria_reached_p1", r["measurements"])
+        self.assertIn("end_criteria_reached_p2", r["measurements"])
+        # A request without ports fixes no name, and merge takes its ports from the column files: nothing is invented.
+        r = self.run_main("simulate", {"gds": "line.gds", "stackup": "absent.xml"})
+        self.assertEqual((r["status"], r["measurements"]), ("failed", {}))
+        r = self.run_main("merge", {"columns": ["absent.json"]})
+        self.assertEqual((r["status"], r["measurements"], r["input_files"]), ("failed", {}, {"files": [], "complete": False}))
+        # Control: a merge of two good column files has its values, and the list of input files is complete.
+        for name, doc in (("a.json", columns_doc([1])), ("b.json", columns_doc([2]))):
+            with open(os.path.join(self.root, name), "w") as fh:
+                json.dump(doc, fh)
+        r = self.run_main("merge", {"columns": ["a.json", "b.json"]})
+        self.assertEqual((r["status"], r["measurements"]["energy_end_db_p1"]["value"], r["input_files"]["complete"]),
+                         ("completed", -41.0, True))
+
+
 class Deembed(unittest.TestCase):
     def line(self, f, length_um, eps):
         b = 2 * math.pi * f * math.sqrt(eps) / oa.C0 * length_um * 1e-6

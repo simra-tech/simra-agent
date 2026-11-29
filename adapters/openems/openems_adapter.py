@@ -544,7 +544,9 @@ def simulate(request):
     gds, xml = resolve(inputs["gds"], root), resolve(inputs["stackup"], root)
     for p in (gds, xml):
         if not os.path.isfile(p):
-            return failure("file not found: %s%s" % (p, same_name_elsewhere(p)))
+            # the list of input files is not complete: it has the file that exists, and the diagnostic names the other
+            found = [file_entry(q, root, role) for q, role in ((gds, "gds"), (xml, "stackup")) if os.path.isfile(q)]
+            return failure("file not found: %s%s" % (p, same_name_elsewhere(p)), input_files={"files": found, "complete": False})
     files = {"files": [file_entry(gds, root, "gds"), file_entry(xml, root, "stackup")], "complete": True}
     try:
         import numpy  # noqa: F401
@@ -755,7 +757,7 @@ def merge(request):
     for p in paths:
         full = resolve(p, root)
         if not os.path.isfile(full):
-            return failure("file not found: %s" % p)
+            return failure("file not found: %s" % p, input_files={"files": files, "complete": False})
         files.append(file_entry(full, root, "sparameter_columns"))
         with open(full) as fh:
             d = json.load(fh)
@@ -807,6 +809,35 @@ def merge(request):
     return {"contract": CONTRACT, "status": "completed", "tool": tool, "input_files": files,
             "outputs": [file_entry(ts, root, "touchstone")], "measurements": measurements, "diagnostics": diagnostics,
             "report": ["merged %d columns of cell %s into %s" % (n, first["cell"], os.path.basename(ts))]}
+
+
+def requested_measurements(operation, inputs):
+    """[(name, unit)]: the measurements of simulate that the request fixes by name, from its ports and "excite". A run
+    that fails before the solver gives them reports each one as failed with the reason. [] when the request does not
+    fix the names: no list of ports, or merge (its ports are in the column files)."""
+    ports = inputs.get("ports")
+    if operation != "simulate" or not (isinstance(ports, list) and ports):
+        return []
+    if inputs.get("dry_run"):
+        return [("mesh_cells", None)] + [("mesh_lines_%s" % a, None) for a in "xyz"] + [("min_cell_%s_um" % a, "um") for a in "xyz"]
+    excite = inputs.get("excite", list(range(1, len(ports) + 1)))
+    if not (isinstance(excite, list) and all(isinstance(k, int) and not isinstance(k, bool) for k in excite)):
+        return []
+    names = []
+    for k in excite:
+        names += [("end_criteria_reached_p%d" % k, None), ("energy_end_db_p%d" % k, "dB"), ("timesteps_p%d" % k, None),
+                  ("cells_p%d" % k, None), ("solve_s_p%d" % k, "s")]
+    return names + [("mesh_cells", None), ("runtime_s", "s")]
+
+
+def add_requested(response, operation, inputs):
+    """A failed response without measurements gets the requested ones: value null, the unit, failed, the reason."""
+    if response.get("status") != "failed" or response.get("measurements"):
+        return response
+    errors = [d["message"] for d in response.get("diagnostics") or [] if d.get("severity") == "error"]
+    reason = "not run: " + (errors[0] if errors else "the run failed before the solver gave a value")
+    response["measurements"] = {name: failed_m(unit, reason) for name, unit in requested_measurements(operation, inputs)}
+    return response
 
 
 # ---------------------------------------------------------------------------------------------------------- solver
@@ -883,6 +914,7 @@ def main(argv):
         response = operation(request) if operation else failure("unknown operation: {}".format(request.get("operation")))
     except ValueError as e:
         response = failure(str(e))
+    response = add_requested(response, request.get("operation"), request.get("inputs") or {})
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         json.dump(response, f, indent=2)

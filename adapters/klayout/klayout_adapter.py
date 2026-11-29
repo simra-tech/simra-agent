@@ -81,6 +81,8 @@ POINT = re.compile(r"(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?),(-?\d+(?:\.\d+)?(?:[eE][
 LOG_TAIL = 5
 MAX_ITEMS = 10
 LVS_ORDER = ("match", "unmatched_devices", "unmatched_nets", "unmatched_pins", "runtime_s")
+DRC_UNITS = (("markers", None), ("rules_violated", None), ("runtime_s", "s"))
+LVS_UNITS = tuple((name, "s" if name == "runtime_s" else None) for name in LVS_ORDER)
 
 
 # ---------------------------------------------------------------- helpers
@@ -186,9 +188,17 @@ def expand(template, values, allowed):
     return PLACEHOLDER.sub(one, template)
 
 
-def failure(tool, message, measurements=None):
-    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": None, "outputs": [],
+def failure(tool, message, measurements=None, input_files=None):
+    """A failed response before or without a tool run. main() adds the measurements of the operation, each failed
+    (see add_not_run)."""
+    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": input_files, "outputs": [],
             "measurements": measurements or {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
+
+
+def not_found(found, root):
+    """The input_files of a run that stops because a named file is not there: the files that exist (path: role), with
+    their hashes, and complete false. The file that is not there has no hash; the error diagnostic names it."""
+    return {"complete": False, "files": [file_entry(path, root, role) for path, role in found]}
 
 
 def log_tail(path, n=LOG_TAIL):
@@ -227,10 +237,11 @@ def setup(request, operation):
         if not isinstance(inputs.get(key), str) or not inputs.get(key):
             return None, failure(tool, "input '{}' is required (a string)".format(key))
     files = {}
-    for key in ("gds",) + (("netlist",) if operation == "lvs" else ()):
-        path = os.path.join(root, inputs[key])
+    named = [(key, os.path.join(root, inputs[key])) for key in ("gds",) + (("netlist",) if operation == "lvs" else ())]
+    for key, path in named:
         if not os.path.isfile(path):
-            return None, failure(tool, "input '{}': file not found: {}".format(key, inputs[key]))
+            return None, failure(tool, "input '{}': file not found: {}".format(key, inputs[key]), input_files=not_found(
+                [(p, "layout" if k == "gds" else k) for k, p in named if os.path.isfile(p)], root))
         files[key] = os.path.realpath(path)
     pack_path, facts, error = find_facts(inputs.get("technology"), os.environ.get("PDK"))
     if error:
@@ -777,7 +788,8 @@ def query(request):
             ", ".join(layout_read.KINDS)))
     gds = os.path.join(ctx["root"], inputs["gds"])
     if not os.path.isfile(gds):
-        return fail("input 'gds': file not found: {}".format(inputs["gds"]))
+        return dict(fail("input 'gds': file not found: {}".format(inputs["gds"])),
+                    input_files={"complete": False, "files": ctx["files"]})
     start = time.monotonic()
     try:
         report, full, diagnostics, answered, rows = layout_read.run_queries(ctx["db"], gds, inputs["cell"], queries, ctx["names"])
@@ -872,7 +884,8 @@ def diff(request):
 
     gds = os.path.join(ctx["root"], inputs["gds"])
     if not os.path.isfile(gds):
-        return fail("input 'gds': file not found: {}".format(inputs["gds"]))
+        return dict(fail("input 'gds': file not found: {}".format(inputs["gds"])),
+                    input_files={"complete": False, "files": ctx["files"]})
     spec = inputs["against"]
     if spec.startswith("git:"):
         against, record, message = materialise_git(ctx, spec, inputs["gds"])
@@ -883,7 +896,8 @@ def diff(request):
     else:
         against = os.path.join(ctx["root"], spec)
         if not os.path.isfile(against):
-            return fail("input 'against': file not found: {}".format(spec))
+            return dict(fail("input 'against': file not found: {}".format(spec)), input_files={
+                "complete": False, "files": [file_entry(gds, ctx["root"], "layout")] + ctx["files"]})
     unknown = sorted(set(inputs) - {"gds", "against", "cell", "technology", "layers", "box", "max", "drc", "drc_against"})
     if unknown:
         return fail("unknown input{} {} (the inputs of diff: gds, against, cell, technology, layers, box, max, drc, "
@@ -953,7 +967,8 @@ def render(request):
     tool["module"] = "klayout.lay"
     gds = os.path.join(ctx["root"], inputs["gds"])
     if not os.path.isfile(gds):
-        return fail("input 'gds': file not found: {}".format(inputs["gds"]))
+        return dict(fail("input 'gds': file not found: {}".format(inputs["gds"])),
+                    input_files={"complete": False, "files": ctx["files"]})
     table = None
     try:
         kind = layout_render.view_kind(inputs)
@@ -980,6 +995,22 @@ def render(request):
 
 # ---------------------------------------------------------------- main
 
+OPERATION_UNITS = {"drc": DRC_UNITS, "lvs": LVS_UNITS, "query": QUERY_UNITS, "diff": DIFF_UNITS, "render": RENDER_UNITS}
+
+
+def add_not_run(response, operation):
+    """A failed response without measurements gets the measurements of the operation: value null, the unit, failed,
+    and the reason. A check that did not run is recorded as not run, never left out."""
+    if response.get("status") != "failed" or response.get("measurements"):
+        return response
+    errors = [d["message"] for d in response.get("diagnostics") or [] if d.get("severity") == "error"]
+    reason = errors[0] if errors else "the run failed before the tool gave a value"
+    response["measurements"] = none_measured(OPERATION_UNITS[operation])
+    for m in response["measurements"].values():
+        m["reason"] = reason if reason.startswith("not run") else "not run: " + reason
+    return response
+
+
 def main(argv):
     if len(argv) != 2:
         sys.stderr.write("usage: klayout_adapter.py <request.json>\n")
@@ -993,7 +1024,7 @@ def main(argv):
     if operation is None:
         response = failure(None, "unknown operation: {}".format(request.get("operation")))
     else:
-        response = operation(request)
+        response = add_not_run(operation(request), request.get("operation"))
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         json.dump(response, f, indent=2)

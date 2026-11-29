@@ -148,8 +148,10 @@ def design_lines(closure):
     return out
 
 
-def failure(tool, message, measurements=None):
-    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": None, "outputs": [],
+def failure(tool, message, measurements=None, input_files=None):
+    """A failed response before or without a tool run. main() adds the measurements that the request names, each
+    failed (see requested_measurements)."""
+    return {"contract": CONTRACT, "status": "failed", "tool": tool, "input_files": input_files, "outputs": [],
             "measurements": measurements or {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
 
 
@@ -183,6 +185,20 @@ def deck_and_libs(root, inputs):
             return None, None, "library not found: {} (expanded: {})".format(lib.get("path"), path)
         libs.append((path, lib.get("section")))
     return deck_path, libs, None
+
+
+def found_inputs(root, inputs):
+    """The input_files of a run that stops because the deck or a library is not there: the named files that exist,
+    with their hashes, and complete false. The file that is not there has no hash; the error diagnostic names it."""
+    closure = Closure(root)
+    named = [(inputs.get("deck"), "deck")]
+    named += [(os.path.expandvars(lib.get("path", "")), "model") for lib in inputs.get("libs") or [] if isinstance(lib, dict)]
+    for path, role in named:
+        if isinstance(path, str) and path:
+            path = path if os.path.isabs(path) else os.path.join(root, path)
+            if os.path.isfile(path):
+                closure.add(path, role)
+    return {"files": closure.files, "complete": False}
 
 
 def setting_lines(inputs, extra_params=None):
@@ -345,7 +361,7 @@ def prepare(request, operation, extra_params=None):
     tool = {"name": "Xyce", "version": xyce_version()}
     deck_path, libs, error = deck_and_libs(root, inputs)
     if error:
-        return None, failure(tool, error)
+        return None, failure(tool, error, input_files=found_inputs(root, inputs) if "not found" in error else None)
     settings, error = setting_lines(inputs, extra_params)
     if error:
         return None, failure(tool, error)
@@ -386,7 +402,8 @@ def parse(request):
     with open(log_path, errors="replace") as fh:
         lines = fh.read().splitlines()
     if state == "not started":
-        return failure(ctx["tool"], "could not start Xyce (is it on the PATH?)")
+        return respond(ctx, "failed", [], {}, ctx["diagnostics"] + [
+            {"severity": "error", "source": "adapter", "message": "could not start Xyce (is it on the PATH?)"}], commands)
     found = findings(log_blocks(lines), root, work_dir)
     devices = device_counts(lines)
     gaps = [f for f in found if f["class"] in GAPS]
@@ -489,8 +506,7 @@ def simulate(request):
     diagnostics = list(ctx["diagnostics"])
     wanted = inputs.get("measurements") or {}
     if any(d["severity"] == "error" for d in diagnostics):
-        measurements = {n: {"value": None, "unit": u, "status": "failed"} for n, u in wanted.items()}
-        return respond(ctx, "failed", [], measurements, diagnostics, [])
+        return respond(ctx, "failed", [], {}, diagnostics, [])
     top = os.path.join(work_dir, "top.cir")
     write_top(top, "simra xyce adapter: top level for experiment {}".format(request.get("experiment")), ctx["settings"],
               ctx["libs"], os.path.realpath(ctx["deck"]))
@@ -500,7 +516,8 @@ def simulate(request):
     argv = ["Xyce", "-redefined_params", "usefirst", "top.cir"]
     code, state, commands = run_xyce(argv, work_dir, log_path, timeout_s=inputs.get("timeout_s"))
     if state == "not started":
-        return failure(ctx["tool"], "could not start Xyce (is it on the PATH?)")
+        return respond(ctx, "failed", [], {}, diagnostics + [
+            {"severity": "error", "source": "adapter", "message": "could not start Xyce (is it on the PATH?)"}], commands)
     with open(log_path, errors="replace") as fh:
         lines = fh.read().splitlines()
     found = findings(log_blocks(lines), root, work_dir)
@@ -834,6 +851,54 @@ def hb_inputs(inputs):
             "sweep": sweep, "wall": float(wall), "startup": startup, "parallel": parallel}, None
 
 
+def hb_names(spec):
+    """[(name, unit)]: the measurements of an hb run with the checked inputs spec, in the order of the response."""
+    sweep = spec["sweep"]
+    gain = bool(sweep and sweep.get("available_power_dbm"))
+    both = (lambda name, unit: [(name + ".min", unit), (name + ".max", unit)]) if sweep else (lambda name, unit: [(name, unit)])
+    names = []
+    for port, _ in spec["ports"]:
+        for prod in spec["products"]:
+            names += both("p_{}_{}_dbm".format(port, prod), "dBm")
+    for src in spec["dc"]:
+        names += both("i_{}_a".format(src), "A")
+    if gain:
+        for port, _ in spec["ports"]:
+            names += both("gain_{}_db".format(port), "dB")
+            names += [("gain_ss_{}_db".format(port), "dB"), ("p1db_in_{}_dbm".format(port), "dBm"), ("p1db_out_{}_dbm".format(port), "dBm")]
+    return names + [("points_converged", None), ("points_total", None)]
+
+
+PARSE_NAMES = ("model_gaps", "fidelity_warnings", "ignored_lines", "netlist_errors", "devices")
+
+
+def requested_measurements(operation, inputs):
+    """[(name, unit)]: the measurements that the request fixes by name. A run that fails before the tool gives them
+    reports each one as failed with the reason; none is left out. simulate: the input 'measurements'. hb and
+    hb_limits: the powers, currents, gain and compression of the ports, products and sweep. parse: its counts.
+    [] when the inputs do not fix the names (no map of measurements, or hb inputs that are not valid)."""
+    if operation == "simulate":
+        wanted = inputs.get("measurements")
+        return [(n, u if isinstance(u, str) else None) for n, u in wanted.items()] if isinstance(wanted, dict) else []
+    if operation == "parse":
+        return [(n, None) for n in PARSE_NAMES]
+    if operation in ("hb", "hb_limits"):
+        spec, error = hb_inputs({k: v for k, v in inputs.items() if k not in ("technology", "extra_limits")})
+        return [] if error else hb_names(spec)
+    return []
+
+
+def add_requested(response, operation, inputs):
+    """A failed response without measurements gets the requested ones: value null, the unit, failed, the reason."""
+    if response.get("status") != "failed" or response.get("measurements"):
+        return response
+    errors = [d["message"] for d in response.get("diagnostics") or [] if d.get("severity") == "error"]
+    reason = "not run: " + (errors[0] if errors else "the run failed before the tool gave a value")
+    response["measurements"] = {n: {"value": None, "unit": u, "status": "failed", "reason": reason}
+                                for n, u in requested_measurements(operation, inputs)}
+    return response
+
+
 def hb(request, extra_prints=None):
     """Harmonic balance. extra_prints (for hb_limits): more quantities in the hb_fd output, after the ports and the DC
     currents (the CSV columns of hb_point stay in place); each converged point gets "fd_csv", the path of its file."""
@@ -847,17 +912,11 @@ def hb(request, extra_prints=None):
         return response
     work_dir, root = request["work_dir"], ctx["root"]
     diagnostics = list(ctx["diagnostics"])
-    names = []
-    for port, _ in spec["ports"]:
-        names += [("p_{}_{}_dbm".format(port, prod), "dBm") for prod in spec["products"]]
-    names += [("i_{}_a".format(src), "A") for src in spec["dc"]]
     sweep = spec["sweep"]
     gain = bool(sweep and sweep.get("available_power_dbm"))
     first = list(spec["products"])[0]
-    if gain:
-        names += [("gain_{}_db".format(port), "dB") for port, _ in spec["ports"]]
     if any(d["severity"] == "error" for d in diagnostics):
-        return respond(ctx, "failed", [], {n: {"value": None, "unit": u, "status": "failed"} for n, u in names}, diagnostics, [])
+        return respond(ctx, "failed", [], {}, diagnostics, [])
 
     circuit, removed = circuit_lines(ctx["deck"])
     if removed:
@@ -1043,6 +1102,7 @@ def main(argv):
     operation = {"parse": parse, "simulate": simulate, "hb": hb, "probe_devices": device_probe.probe_devices,
                  "hb_limits": run_hb_limits, "device_crosscheck": run_crosscheck}.get(request.get("operation"))
     response = operation(request) if operation else failure(None, "unknown operation: {}".format(request.get("operation")))
+    response = add_requested(response, request.get("operation"), request.get("inputs") or {})
     # Strict JSON: NaN and Infinity are not JSON, and a consumer (JSON.parse) rejects the whole response for one of them.
     try:
         text = json.dumps(response, indent=2, allow_nan=False)

@@ -554,6 +554,33 @@ class EndToEnd(unittest.TestCase):
         r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
         self.assertEqual((r["status"], r["measurements"]["markers"]["value"]), ("completed", 0))
 
+    def test_a_run_that_stops_at_its_inputs_keeps_its_measurements(self):
+        # A layout that is not there: no deck runs. The measurements of the operation are failed with the reason,
+        # none is left out, and the list of input files is not complete.
+        r, _ = self.run_op("drc", {"gds": "absent.gds", "cell": "idac"})
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(sorted(r["measurements"]), ["markers", "rules_violated", "runtime_s"])
+        self.assertEqual(r["measurements"]["markers"], {"value": None, "unit": None, "status": "failed", "source": "adapter",
+                                                        "reason": "not run: input 'gds': file not found: absent.gds"})
+        self.assertEqual(r["measurements"]["runtime_s"]["unit"], "s")
+        self.assertEqual(r["input_files"], {"complete": False, "files": []})
+        # lvs with a netlist that is not there: the layout is in the list with its hash.
+        r, _ = self.run_op("lvs", {"gds": "block.gds", "cell": "idac", "netlist": "absent.spice"})
+        self.assertEqual(sorted(r["measurements"]), sorted(ka.LVS_ORDER))
+        self.assertEqual({(m["value"], m["status"]) for m in r["measurements"].values()}, {(None, "failed")})
+        self.assertIn("input 'netlist': file not found: absent.spice", r["measurements"]["match"]["reason"])
+        self.assertEqual(([f["path"] for f in r["input_files"]["files"]], r["input_files"]["complete"]), (["block.gds"], False))
+        # An input error that is not a missing file: the measurements are there, and no file list is claimed.
+        r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac", "rule_set": "nope"})
+        self.assertEqual((r["measurements"]["markers"]["status"], r["input_files"]), ("failed", None))
+        self.assertIn("rule set 'nope'", r["measurements"]["markers"]["reason"])
+        # Control: the layout is there. The counts are measured and have no reason.
+        r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
+        self.assertEqual((r["status"], r["measurements"]["markers"]["value"], r["measurements"]["markers"]["status"]),
+                         ("completed", 0, "measured"))
+        self.assertNotIn("reason", r["measurements"]["markers"])
+        self.assertTrue(r["input_files"]["files"])
+
     def test_bad_inputs(self):
         for inputs, text_ in (({"cell": "idac"}, "input 'gds' is required"),
                               ({"gds": "absent.gds", "cell": "idac"}, "file not found"),

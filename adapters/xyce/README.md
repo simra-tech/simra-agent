@@ -27,6 +27,16 @@ The adapter has no PDK facts. The model libraries come from the caller (input `l
 the temperature law of the HBT cards in the adapter. It checks the law in each card that it meets. These facts belong
 in a technology pack; the packs have no section for them yet.
 
+## A run that stops at its inputs
+
+A request can fail before Xyce gives a value: the deck or a library is not there, the adapter refuses a deck line, or
+Xyce does not start. The response is then failed, and the measurements that the request names are in it, each with the
+value `null`, its unit, the status `failed` and the reason (`not run: deck not found: tb.cir`). None is left out. The
+names are the map `measurements` of `simulate`, the powers, currents, gain and compression of the ports, products and
+sweep of `hb` and `hb_limits`, and the counts of `parse`. A `simulate` request without the map names no measurement, so
+none is given. When the deck or a library is not there, `input_files` has the named files that exist and
+`complete: false`; the error diagnostic names the file that is not there.
+
 ## Guards
 
 Xyce accepts some inputs with only a warning, or with no message, and then gives a wrong result. The adapter
