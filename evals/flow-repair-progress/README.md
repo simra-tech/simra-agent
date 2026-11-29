@@ -37,7 +37,8 @@ The option `--harness <checkout>` runs the same image with the harness directori
 
 Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, image of commit `98dc11d`. The baseline arm is the image as it is. The treatment arm is the same image with the harness directories of the digital arm (`--harness`), without the registry entries for the digital tools: an entry can contain the answer of a task. **A count of 3 runs is not a rate.** Each run had 2 CPUs, pinned in the container.
 
-The pilot used the historical references.
+The pilot used the historical references. The repository records the image revision above, but no
+per-run tool-version manifest for the times, tokens and scores below.
 
 | Arm | Model | Passes of runs | Model calls (median) | Tokens (median) | Time (median) |
 | --- | --- | --- | --- | --- | --- |

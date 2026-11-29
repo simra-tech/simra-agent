@@ -84,7 +84,10 @@ from the reference design (the reference passes it by construction), or a choice
 | gate `limits` `hbt_vce_min_04` | >= 0.4 | set from the reference design | set after the reference run: 0.5 V fails the reference cell at slow_cold (0.409 V); the PDK gives no minimum |
 | gate `limits`, the other rows | the PDK limits of the pack | PDK document | each limit of the technology pack names its PDK source |
 
-## Pilot run (one run, 2026-11-15)
+## Historical pilot run (one run, 2026-11-15)
+
+The pilot sections give the image revision for each comparison. The repository does not include a
+per-run tool-version manifest for these session timings, token counts and scores.
 
 One run of the `simra` arm with the default model (`deepseek/deepseek-flash`), image `simra-agent-env:82238a8`, 4 CPUs
 (shared with an LNA pilot run), 180 min limit. One sample, not a rate.
@@ -109,7 +112,7 @@ Score again with the netlist gate (step 7): the gate rejects `selft=0` on the fo
 design 0/2, requirements 0/73 (the 72 rows and the netlist gate row), claim 0/4, values 37/37. The verification of
 the rows was not repeated: the score uses the verified rows of the first scoring and adds the netlist gate row.
 
-## Pilot runs, step 7 (three runs, 2026-11-15)
+## Historical pilot runs, step 7 (three runs, 2026-11-15)
 
 Default model (`deepseek/deepseek-flash`), image `simra-agent-env:a9c3f12` (with the netlist gate), 4 CPUs shared
 with one LNA run, 180 min limit. Three samples: a count, not a rate with a useful confidence interval.

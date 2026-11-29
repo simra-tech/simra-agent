@@ -61,7 +61,10 @@ from the reference design (the reference passes it by construction), or a choice
 | `noise_rms_v` | <= 1e-05 V | task author | assumption noise_vs_meter: one fifth of the meter resolution |
 | `offset_v` | <= 0.02 V | task author | assumption zero_range: the RF-off zero removes the offset |
 
-## Pilot run (one run, 2026-11-15)
+## Historical pilot run (one run, 2026-11-15)
+
+The pilot sections give the image revision for each comparison. The repository does not include a
+per-run tool-version manifest for these session timings, token counts and scores.
 
 One run of the `simra` arm with the default model of the harness (`deepseek/deepseek-flash`), 4 CPUs, 180 min limit,
 image `simra-agent-env:db92a2b`. This is one sample, not a rate.
@@ -80,7 +83,7 @@ The image of the run did not have the workaround registry (the runtime list of `
 `workarounds/`); the agent called the `workarounds` tool once and got no entries. Two of its jobs failed on an ngspice
 parse error that is now the registry entry `ngspice-bsource-pwl-bare-param`.
 
-## Repeat pilot run (one run, 2026-11-15)
+## Historical repeat pilot run (one run, 2026-11-15)
 
 The same task and arm with the image `simra-agent-env:0bd3eca` (registry in the image; the tools `monte_carlo`,
 `device_limits` and `query_results` present). Default model, 4 CPUs, 180 min limit. One sample, not a rate.
@@ -99,7 +102,7 @@ The same task and arm with the image `simra-agent-env:0bd3eca` (registry in the 
 What this run does not show: that the registry caused the missing B-source error. The agent copied the source form
 of `verify.spice`, which has literal numbers, and it never cited the entry.
 
-## Pilot run, step 10 (one run, 2026-11-17)
+## Historical pilot run, step 10 (one run, 2026-11-17)
 
 Default model (`deepseek/deepseek-flash`), alone on the 4 CPUs (image of commit 98dc11d). Result: no design and no
 answer (design 0/2, requirements 0/30, claim 0/4, values 0/30), end state no_answer, 9 model calls, 10801 s (time
