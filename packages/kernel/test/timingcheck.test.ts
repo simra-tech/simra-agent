@@ -155,3 +155,119 @@ test("timing check: a log that the command wrote again, longer than before, is r
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("timing check: a log of a run without a constrained path is not run, also with a wns of 0", () => {
+	// The fixture is the log of OpenSTA for a netlist without a clock: 'No paths found.', wns 0, tns 0, worst slack INF.
+	const dir = workspace({}, { "out/run.log": "sta_no_paths.log" });
+	try {
+		const found = timingStepFinding(dir, 0);
+		assert.deepEqual(found?.logs, ["out/run.log"]);
+		assert.deepEqual(found?.problem, { path: "out/run.log", line: 1, text: "No paths found." });
+		assert.equal(found?.noPaths, true);
+		const note = formatTimingStepFinding(found!);
+		assert.match(note, /Simra timing check: not run/);
+		assert.match(note, /out\/run\.log:1: No paths found\./);
+		assert.match(note, /no constrained path/);
+		assert.match(note, /clock/);
+		assert.doesNotMatch(note, /older run/);
+		assert.doesNotMatch(note, /had no design/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check: a worst slack of INF alone, and one after the slack values of the same check, are not run", () => {
+	const dir = workspace({ "a/sta.log": "worst slack max INF\n", "b/sta.log": "worst slack max 0.25\nwns max 0.00\nworst slack max INF\n" });
+	try {
+		assert.deepEqual(timingStepFinding(dir, 0)?.logs, ["a/sta.log", "b/sta.log"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check, negative control: a wns of 0 with a slack value, and a check without a path next to a check with paths, are results", () => {
+	const logs = {
+		// A constrained design that meets its timing.
+		"met/sta.log": "wns max 0.00\ntns max 0.00\nworst slack max 1.20\n",
+		// The hold check has no path; the setup check has one (a slack line of a path report).
+		"one/sta.log": "No paths found.\nworst slack min INF\nStartpoint: a\nPath Type: max\n   2.05   slack (MET)\n",
+		// A wns line alone: the log does not say that the tool found no path.
+		"wns/sta.log": "wns max 0.00\n",
+		// The run after the one without a path has a slack value of the same check.
+		"again/sta.log": "worst slack max INF\nworst slack max 0.25\n",
+	};
+	for (const [name, text] of Object.entries(logs)) {
+		const dir = workspace({ [name]: text });
+		try {
+			assert.equal(timingStepFinding(dir, 0), null, name);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+test("timing check: a log that says that the tool had no design is not run, also next to a log with a slack value", () => {
+	// One command runs the timing step of two corners. The typical corner has a result; the tool of the slow corner
+	// had no design.
+	const dir = workspace({ "tt/sta.log": "worst slack max 0.30\n", "ss/sta.log": "OpenSTA 3.2.0\nError: no network has been linked.\n" });
+	try {
+		const found = timingStepFinding(dir, 0);
+		assert.deepEqual(found?.logs, ["ss/sta.log"]);
+		assert.deepEqual(found?.problem, { path: "ss/sta.log", line: 2, text: "Error: no network has been linked." });
+		assert.deepEqual(found?.results, ["tt/sta.log"]);
+		const note = formatTimingStepFinding(found!);
+		assert.match(note, /Simra timing check: not run for ss\/sta\.log/);
+		assert.match(note, /ss\/sta\.log:2: Error: no network has been linked\./);
+		assert.match(note, /tt\/sta\.log/);
+		assert.match(note, /not as passed/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check, negative control: the log and the report of one step are two files; a log without a no-design line gives no finding", () => {
+	const dir = workspace({
+		// The log has the commands and a warning; the report of the same step has the slack lines.
+		"sta/sta.log": "OpenSTA 3.2.0\nread_sdc acc.sdc\nWarning: acc.sdc line 3, port rst_n not found.\nreport_checks > timing.rpt\n",
+		"sta/timing.rpt": "Startpoint: a\n   2.05   slack (MET)\n",
+	});
+	try {
+		assert.equal(timingStepFinding(dir, 0), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check: a large log of a failed timing step is read, not left out", () => {
+	// 4.5 MB of progress lines, then the error line of the tool: the log is above the old limit of 4 MiB.
+	const dir = workspace({ "sta/sta.log": "progress\n".repeat(500_000) + "Error: no network has been linked\n" });
+	try {
+		const found = timingStepFinding(dir, 0);
+		assert.deepEqual(found?.logs, ["sta/sta.log"]);
+		assert.deepEqual(found?.problem, { path: "sta/sta.log", line: 500_001, text: "Error: no network has been linked" });
+		// Negative control: the same log with a slack line at its end is a result.
+		appendFileSync(join(dir, "sta/sta.log"), "worst slack max 0.25\n");
+		assert.equal(timingStepFinding(dir, 0), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("timing check: a timing log above the size limit of the check is named as not read", () => {
+	const dir = workspace({ "sta/sta.log": "progress\n".repeat(2000) + "worst slack max 0.25\n", "sta/notes.txt": "x".repeat(4000) });
+	try {
+		// A limit of 1000 bytes for this call: the log is not read, so the check cannot say that the step has a result.
+		const found = timingStepFinding(dir, 0, undefined, 1000);
+		assert.deepEqual(found?.logs, ["sta/sta.log"]);
+		assert.deepEqual(found?.notRead, [{ path: "sta/sta.log", bytes: 18_021 }]);
+		assert.equal(found?.problem, null);
+		const note = formatTimingStepFinding(found!);
+		assert.match(note, /Simra timing check: not run/);
+		assert.match(note, /sta\/sta\.log: not read/);
+		assert.match(note, /not as passed/);
+		// Negative control: with the default limit the log is read and has a result.
+		assert.equal(timingStepFinding(dir, 0), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

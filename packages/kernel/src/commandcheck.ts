@@ -128,6 +128,15 @@ export function appendedFrom(data: Buffer, mark: LogMark | undefined, ino?: numb
 	return tailHash(data.subarray(Math.max(0, mark.size - TAIL_BYTES), mark.size)) === mark.tail ? mark.size : null;
 }
 
+/** appendedFrom for an open file of the given size: only the last bytes from before the command are read. */
+export function appendedFromFile(fd: number, size: number, mark: LogMark | undefined, ino?: number): number | null {
+	if (mark === undefined || size <= mark.size) return null;
+	if (ino !== undefined && mark.ino !== undefined && ino !== mark.ino) return null;
+	const tail = Buffer.alloc(Math.min(TAIL_BYTES, mark.size));
+	const got = readSync(fd, tail, 0, tail.length, mark.size - tail.length);
+	return tailHash(tail.subarray(0, got)) === mark.tail ? mark.size : null;
+}
+
 /** The error lines of a log text: lines that state an error, without the lines that only state a count of zero. */
 export function errorLines(text: string): { line: number; text: string }[] {
 	const out: { line: number; text: string }[] = [];
