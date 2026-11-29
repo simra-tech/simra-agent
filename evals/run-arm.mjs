@@ -579,6 +579,20 @@ export function endState(ws, task) {
 	return { state: !existsSync(join(ws, answer)) ? "no_answer" : c.consistent ? "consistent" : "inconsistent_answer", ...c };
 }
 
+/** Reserve the run directory before creating any state. A same-second collision takes the next suffix. */
+export function reserveRun(runs, taskName, arm, stamp) {
+	const base = `${taskName}-${arm}-${stamp}`;
+	for (let n = 1; ; n++) {
+		const run = join(runs, n === 1 ? base : `${base}-${n}`);
+		try {
+			mkdirSync(run);
+			return run;
+		} catch (error) {
+			if (error.code !== "EEXIST") throw error;
+		}
+	}
+}
+
 async function main() {
 	// This also covers scorer imports and verification on the host, outside the agent container.
 	process.env.SIMRA_NO_ANALYTICS = "1";
@@ -602,10 +616,8 @@ async function main() {
 	if (!model) throw new Error(`unknown model "${modelId}" (use ${Object.keys(MODELS).join(" or ")})`);
 	const upstream = opt("--upstream", arm === "codex" ? CODEX_UPSTREAM : model.upstream);
 	const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-	// Two runs of the same task and arm that start in the same second get distinct directories.
-	let runName = `${task.name}-${arm}-${stamp}`;
-	for (let n = 2; existsSync(join(runs, runName)); n += 1) runName = `${task.name}-${arm}-${stamp}-${n}`;
-	const run = join(runs, runName);
+	const run = reserveRun(runs, task.name, arm, stamp);
+	const runName = basename(run);
 	const ws = join(run, "ws");
 	const state = join(run, "state");
 	mkdirSync(join(state, "home"), { recursive: true });
