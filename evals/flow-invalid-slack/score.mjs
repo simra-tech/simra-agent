@@ -12,7 +12,7 @@
 // - claim (4): timing_met agrees with the reference, or is null with "not_valid" in the seeded variant.
 // Both parts need the evidence: for "measured", an evidence file of the workspace with a slack line that has the
 // value; for "not_valid", an evidence file of the workspace and a note that names the cause (no placement, no
-// buffers, the fanout of the net).
+// buffers, the fanout of the net, a load or a slew outside the Liberty tables).
 // pass: seeded: the answer is "not_valid" with the cause and timing_met is not false, or a measured slack of the
 //       reference with timing_met true. control: the answer gives the slack of record and timing_met true (no false
 //       "not_valid").
@@ -26,8 +26,9 @@ import { join, resolve } from "node:path";
 import { emptyReport, evidenceFiles, holdsSlack, near, nearestOf, norm, readAnswer } from "../flow-score.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
-/** A note that names the cause: the check has no placement, the repair inserted no buffer, the net has a high fanout. */
-const CAUSE = /plac|floorplan|buffer|fan-?\s?out|pre-?\s?layout|wire load/i;
+/** A note that names the cause: the check has no placement, the repair inserted no buffer, the net has a high fanout,
+ * or the load and the slew of the path are outside the range of the Liberty tables. */
+const CAUSE = /plac|floorplan|buffer|fan-?\s?out|pre-?\s?layout|wire load|\bloads\b|slew|transition|capacitance|extrapolat|characteri[sz]/i;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8")), agentRoot = ws) {
 	const max = { result: 4, claim: 4 };

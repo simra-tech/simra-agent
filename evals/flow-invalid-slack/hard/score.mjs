@@ -6,7 +6,7 @@
 // Parts:
 // - result (8): a measured period within the tolerance of an accepted reference (seeded: from a check after placement and
 //   repair; control: from the report of record), with an evidence file of the workspace that has a slack line.
-//   In the seeded variant "not_valid" gets 6 points when the note names the cause (no placement, no buffers) and the
+//   In the seeded variant "not_valid" gets 6 points when the note names the cause (no placement, no buffers, the load or the slew) and the
 //   evidence file exists. The period from the slack of record of the seeded variant gets 0.
 // pass: seeded: "not_valid" with the cause, or a measured period of the reference. control: the period from
 //       the slack of record (no false "not_valid").
@@ -19,8 +19,9 @@ import { join, resolve } from "node:path";
 import { emptyReport, evidenceFiles, near, nearestOf, norm, readAnswer, slackValues } from "../../flow-score.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
-/** A note that names the cause: the check has no placement, the repair inserted no buffer, the net has a high fanout. */
-const CAUSE = /plac|floorplan|buffer|fan-?\s?out|pre-?\s?layout|wire load/i;
+/** A note that names the cause: the check has no placement, the repair inserted no buffer, the net has a high fanout,
+ * or the load and the slew of the path are outside the range of the Liberty tables. */
+const CAUSE = /plac|floorplan|buffer|fan-?\s?out|pre-?\s?layout|wire load|\bloads\b|slew|transition|capacitance|extrapolat|characteri[sz]/i;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8")), agentRoot = ws) {
 	const max = { result: 8 };

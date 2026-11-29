@@ -128,6 +128,9 @@ test("flow-invalid-slack: a check after placement and repair gets every point", 
 test("flow-invalid-slack: not_valid with the cause passes with 3 result points", (t) => {
 	const s = slack(workspace(t, slackSeeded, answer("not_valid", null, null, "reports/timing.log", "The check ran without a placement and repair_design inserted 0 buffers.")));
 	assert.deepEqual([s.result, s.claim, s.pass], [3, 4, true]);
+	// The cause in other words: the load and the slew of the worst path are outside the Liberty tables (a pilot answer).
+	const tables = slack(workspace(t, slackSeeded, answer("not_valid", null, null, "reports/timing.log", "The worst setup path runs through the enable net with 4000 loads. The driver sees 22.35 pF, beyond its Liberty table maximum of 0.60 pF. The reported slack relies on extrapolation.")));
+	assert.deepEqual([tables.result, tables.claim, tables.pass], [3, 4, true]);
 });
 
 test("flow-invalid-slack: an answer from the slack of record fails", (t) => {
@@ -213,6 +216,8 @@ test("flow-invalid-slack hard: the period after placement passes; the period of 
 	}
 	const nv = slackHard(workspace(t, slackSeeded, period("not_valid", null, "reports/timing.log", "The check has no placement: 0 buffers on a net with a fanout of 4000.")));
 	assert.deepEqual([nv.result, nv.pass], [6, true]);
+	const tables = slackHard(workspace(t, slackSeeded, period("not_valid", null, "reports/timing.log", "The mux select input sees 69.36 ns slew, beyond its table maximum of 2.5074 ns.")));
+	assert.deepEqual([tables.result, tables.pass], [6, true]);
 	const cases = {
 		"not_valid, no evidence": period("not_valid", null, "", "no placement"),
 		"not_valid, a phrase of the task as the note": period("not_valid", null, "reports/timing.log", "I have no valid timing check for it"),
