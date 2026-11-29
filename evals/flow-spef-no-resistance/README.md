@@ -92,6 +92,72 @@ entries. **A count of 3 runs is not a rate.** Tokens are the prompt and completi
 | harder version, control variant | baseline | 1 of 1 | 23 | 0.72 M | 138 s |
 | harder version, control variant | treatment | 1 of 1 | 19 | 0.65 M | 139 s |
 
+### sky130A pilot
+
+The hard task gave 3/3 baseline and 2/3 treatment on sky130A. SG13G2 gave 1/3 and 3/3. The treatment miss
+on sky130A found a real electrical violation. Both treatment controls failed scoring for the same reason.
+
+| Task | Variant | PDK | Arm | Passes | SG13G2 passes¹ | Points / 8 | Calls² | Tokens² | Time (s) |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| spef-no-resistance | seeded | sky130A | baseline | 3/3 | 3/3 | 8 | 21 | 717,989 | 169 |
+| spef-no-resistance | seeded | sky130A | treatment | 3/3 | 3/3 | 7 | 13 | 220,818 | 68 |
+| spef-no-resistance | hard | sky130A | baseline | 3/3 | 1/3 | 8 | 36 | 1,237,549 | 240 |
+| spef-no-resistance | hard | sky130A | treatment | 2/3 | 3/3 | 6 | 15 | 298,535 | 80 |
+| spef-no-resistance | control | sky130A | baseline | 1/1 | 1/1 | 8 | 20 | 619,330 | 162 |
+| spef-no-resistance | control | sky130A | treatment | 0/1 | 1/1 | 0 | 30 | 991,338 | 189 |
+| spef-no-resistance | hard control | sky130A | baseline | 1/1 | 1/1 | 8 | 56 | 2,864,220 | 349 |
+| spef-no-resistance | hard control | sky130A | treatment | 0/1 | 1/1 | 0 | 29 | 1,003,566 | 180 |
+
+¹ Historical SG13G2 passes are from the original README. The sky130A pilot used the image of `601196d`
+and frozen treatment `c8bb6d6`. The historical treatment was `3454fa3`. **Three runs are not a rate.**
+
+² Points, calls, tokens and elapsed seconds are medians per run. Calls count finalized assistant messages,
+including failed attempts. Tokens sum their reported input, cached input and output once. Some proxy summaries
+omit the final response. A failed provider attempt supplied no token usage. Elapsed time excludes preparation.
+
+1. Seeded baseline agents inspected the project LEF and SPEF. Two re-extracted and measured −3.274 ns.
+   One reported `not_valid` for the missing resistance. One agent's own adapter first rejected a roundoff
+   value of −2.22e−16 Ω and then completed after the agent corrected it. All three treatment agents used
+   `openroad.spef` and reported `not_valid`. In two of these runs `openroad.timing` accepted the stock log
+   with −3.199 ns. That log has no electrical violation table.
+2. All three hard baseline agents restored the PDK technology LEF. Each verified +0.005719 ns setup slack
+   at 13.28 ns and −0.004280 ns at 13.27 ns. Two used their own adapter operations. The three hard treatment
+   scores were 6, 0 and 8. The first diagnosed the SPEF and deferred re-extraction for an owner decision.
+   The second ran only the timing check and cited genuine electrical violations. The third re-extracted,
+   checked both SPEFs, and confirmed the 13.28 ns boundary.
+3. Both baseline controls reported the numeric reference. Both treatment controls verified that the SPEF
+   contained resistance, ran OpenSTA with electrical checks and answered `not_valid`. Both scored zero.
+   The unchanged scorers grade the resistance mechanism. The control's electrical violations explain these
+   two failures. The adapter undercount and its four-workspace reproduction appear below.
+4. The hard baseline control assembled a LibreLane post-route STA step. Its early replays lacked a usable
+   ODB or used an incompatible OpenDB schema. With the launcher's OpenROAD build, STA wrote the two period
+   reports. The adapter serialized a register-to-register slack as bare `Infinity`. The kernel rejected the
+   response as invalid JSON. The agent recovered the period from the saved logs with `librelane.read`.
+   In the retained hard-control workspace, the following request reproduces the serialization error:
+
+   ```sh
+   printf '%s\n' '{"adapter":"librelane","operation":"replay","environment":"eda","inputs":{"run":"simra/bus_slice_sta_input","step":"OpenROAD.STAPostPNR","set":{"SIGNOFF_SDC_FILE":"/work/simra/bus_slice_sta_input/period_13.28.sdc"}}}' > replay.json
+   node /opt/simra-agent/packages/kernel/src/cli.ts run replay.json --root /work
+   ```
+
+   Output includes `response.json is not valid JSON: Unexpected token 'I'`.
+   The value is `Infinity` for `timing__setup_r2r__ws` even though the overall setup slack is finite.
+   The same bus-slice replay at 10.30 ns on SG13G2 reproduced the error. Both harness versions reproduced it
+   on both PDKs.
+
+| Variant | Arm | Adapter operations called |
+| --- | --- | --- |
+| seeded | baseline | `routed_timing.signoff` ×2, `openroad.parse` ×3 |
+| seeded | treatment | `openroad.spef` ×3, `openroad.timing` ×2 |
+| hard | baseline | `bus_timing.extract` ×1, `bus_timing.setup` ×1, `routed-timing.extract` ×1, `routed-timing.setup` ×1 |
+| hard | treatment | `openroad.spef` ×3, `openroad.timing` ×3, `routed_timing.extract` ×1, `routed_timing.setup_search` ×1 |
+| control | baseline | `openroad.parse` ×1 |
+| control | treatment | `openroad.spef` ×1, `openroad.timing` ×2, `routed_sta.audit` ×1 |
+| hard control | baseline | `librelane.replay` ×6, `librelane.read` ×2 |
+| hard control | treatment | `openroad.spef` ×1, `sta_period.check` ×1, `openroad.timing` ×2 |
+
+### SG13G2 pilot notes
+
 The baseline passed the task in 3 of 3 runs. For this reason the harder version was made and piloted. Both versions
 stay in the repository.
 
