@@ -289,9 +289,40 @@ The prompt rules tell the agent to use these tools for long or independent runs,
 
 The runner writes `status.json` in the experiment directory: the status (`running`, then the result status), the
 start time, and the pid and host of the process that runs the experiment. When the process is gone and there is
-no `result.json`, the next wait writes `result.json` with the status `error`. The supervisor stops the adapter
+no `result.json`, the next wait writes `result.json` with the status `error`. `simra inbox`, `simra list`,
+`simra show <id>` and the inbox of the pi extension do the same for each such run of the design root, so a session
+that does not know the id finds the run: a detached run is then in the inbox, with the status `error`. The error
+line names the process and says that the run has no result. For a run that waited for the heavy-job lock, it also
+says that the adapter did not start. Start the run again as a new experiment. The supervisor stops the adapter
 at the timeout of the run (`timeout_s`, default 3600 s). On `SIGTERM`, it stops the adapter and records the run
 as `cancelled`.
+
+How a run is stopped (the timeout, an abort, `SIGTERM` to the supervisor):
+
+- A local job. The adapter is the leader of a process group of its own. `status.json` has its pid in `adapter_pid`
+  while it runs. The runner sends `SIGTERM` to the group, and `SIGKILL` after 10 s. So the tool that the adapter
+  started stops with the adapter. The runner writes `result.json` when no process of the group is left. When a
+  process is still there 5 s after `SIGKILL`, `result.json` has an error line that says so. A process that leaves the
+  group (its own `setsid`) is not seen. A process that ended and that nobody reaped counts as there: run the kernel
+  under an init process that reaps (in a container, `--init`).
+- A container job. The process group has only the client of the engine (`podman run` or `docker run`). The tool runs
+  in the container, under the engine. After the client ends, the runner asks the engine for the containers with the
+  label `simra.experiment=<id>` and removes them (`rm -f`). When the engine does not answer, `result.json` has an
+  error line that says that this check did not run.
+- A wait that finds the process of a run gone sends `SIGTERM` to the process group of the adapter. It does not
+  remove a container.
+- The adapter is not in the process group of the terminal. While an adapter runs, the runner passes `SIGINT`,
+  `SIGTERM` and `SIGHUP` that it gets on to the group of the adapter. So Ctrl-C on `simra run` still stops the tool.
+
+An experiment runs one time. `simra run --detached-worker <dir>` is the internal command of the supervisor. A second
+call for a run that ended starts no adapter and writes no record: it exits with 0 when the stored result is
+`completed`, else with 1. A second call for a run that did not end fails with `experiment <id> has a supervisor
+already`, and changes nothing. To run again, start a new experiment.
+
+A blocking run is `cancelled` when its caller aborts it (the abort signal of `runExperiment`, a stopped tool call in
+pi). When the caller aborted before the adapter started, the adapter does not start. The run still gets its records:
+`result.json` has the status `cancelled` and the line `the run was cancelled before the adapter started: the adapter
+did not start`.
 
 ### Heavy jobs: one at a time
 
@@ -318,18 +349,25 @@ directory `<lock>.queue`, with one file for each waiting run. The lock needs sym
 - A lock that is not a link of this code (a directory without `owner.json`) is the lock of another tool. The queue
   waits for it and never removes it.
 - A lock whose owner is a process of this host that is gone is removed by the first run of the queue, when no
-  process of the job runs: not the adapter, not a process of the process group of the owner, not a container with
+  process of the job runs: not the adapter, not a process of the process group of the adapter, not a container with
   the label of the experiment. A supervisor that is killed leaves its adapter running; the lock stays until the
-  adapter ends.
+  adapter and the processes that it started end.
 - A container engine that does not answer leaves the state of the container not known: the lock stays, and the next
   try asks again. When the lock stays for this reason and no container can run, remove the lock by hand.
 - A process that is killed while it takes or gives back the lock leaves no lock without an owner record.
-- A run that is stopped or that times out keeps the lock until its container is removed. When the removal fails, the
-  lock stays (marked in `owner.json`) until the engine reports no container of the experiment, and `result.json` has
-  an error line that says so.
+- A run that is stopped or that times out keeps the lock until no process of the process group of its adapter is
+  left, and until its container is removed. The tool of a stopped local job does not run at the same time as the
+  next heavy job. When a process of the group is still there after `SIGKILL`, or the removal of the container fails,
+  the lock stays (marked in `owner.json`) until the group is empty and the engine reports no container of the
+  experiment, and `result.json` has an error line that says so.
 - A lock directory of the earlier format of this code (a directory with an `owner.json` of this code) of a process
   that is gone is taken over in the same way.
 - The watchdog of a run (`timeout_s`) starts when the adapter starts. The time in the queue has no limit.
+- `experiment.json` has the hash of each file of the adapter, from the time of the submit. When the adapter is about
+  to start, the runner hashes the files again. An adapter that changed while the run waited does not start: the run
+  ends with the status `error` and the line `the adapter did not start: an adapter file changed after the experiment
+  was recorded (<file>: recorded sha256:..., now sha256:...)`. Start the run again. This check runs for every run,
+  also without a queue.
 - `SIGTERM` to the supervisor of a queued run records the run as `cancelled`. The adapter does not start.
 - The summary of the run gives the time in the queue (`heavy job: waited 412.0 s for the heavy-job lock`), and
   `result.json` has it in `queued_s`.
@@ -341,7 +379,9 @@ directory `<lock>.queue`, with one file for each waiting run. The lock needs sym
 A detached run that ends writes a marker file, `simra/inbox/<id>.json`, in the design root. (A decision that waits
 for the owner has a marker there too; see [Decisions](#decisions).) The marker stays until
 the result is read: by a wait (`simra wait`, `wait_experiments`, `simra jobs`, `run_jobs`) or by `simra show <id>`.
-So a session that did other work, or a new session, finds the runs that ended.
+So a session that did other work, or a new session, finds the runs that ended. A detached run whose supervisor is
+gone (killed, or lost in a restart of the machine) has no marker from its supervisor: the read of the inbox writes
+its `error` result and its marker.
 
 From a plain command line, run `npx simra inbox`. The command prints one line for each ended run whose result was
 not read, and the state of the heavy-job lock:
@@ -663,7 +703,16 @@ starts.
 The runner writes the rule and its sha256 to `pass_rule` in `experiment.json`, before the adapter starts: the text,
 or the path, the size and (for a text file of at most 64 kB) the content of the file. It copies the sha256 to
 `pass_rule_sha256` in `result.json`. A rule file that is not there or cannot be read stops the run before it starts.
-The hash is the hash of the bytes that the runner read.
+The hash is the hash of the bytes that the runner read. A run without a pass rule gets `"pass_rule_sha256": null` in
+`result.json`: the result says that the run started without a rule.
+
+The words in brackets at the end of the summary line say what the records show:
+
+- `(before the run)`: `result.json` has the hash of this rule, or the run has no result yet.
+- `(the record changed after the run started)`: a `PASS RULE CHANGED:` line follows and gives the reason.
+- `(not verified: result.json has no copy of the hash)`: `result.json` has no field `pass_rule_sha256`. A kernel
+  before this field was written for every run wrote none for a run without a rule, and a result that a wait writes
+  for a run whose process is gone has none. Then nothing shows that the run started with this rule.
 
 The summary gives a line `PASS RULE CHANGED:` in these cases:
 
@@ -673,6 +722,10 @@ The summary gives a line `PASS RULE CHANGED:` in these cases:
   says so).
 - The rule in `experiment.json` does not agree with its recorded hash, or with the hash in `result.json`.
 - `experiment.json` has no pass rule, and `result.json` has the hash of one: the rule was removed from the record.
+- `experiment.json` has a pass rule, and `result.json` says that the run started without one (`null`): the rule was
+  added to the record after the run started.
+- The pass rule has a time (`recorded_at`) after the time of `experiment.json` (`created_at`): the rule was added to
+  the record later. The runner records the rule first.
 
 The flag is a statement, not a stop: a rule can change for a good reason. Then the report must say so, and the
 earlier results must be judged again with the new rule or run again. The kernel does not apply the rule. For limits
@@ -1658,7 +1711,11 @@ The pi extension has three checks on a shell command of the agent:
   result gets the note `Simra timing check: not run`. For a log that the command appended to, only the new part
   counts. Such a step is not passed. `SIMRA_FLOW_CHECK=off` stops it too.
 - Command check: after a command with exit code 0, the result gets the logs with error lines and the empty result
-  files that the command wrote. It is off by default. `SIMRA_COMMAND_CHECK=on` starts it.
+  files that the command wrote. It is off by default. `SIMRA_COMMAND_CHECK=on` starts it. For a log that the command
+  appended to, only the new part counts: an error line of an earlier command is not a finding of this command. A log
+  that the command wrote again is read from the start, also when it has the same lines as before. A line that only states a
+  count of zero (`0 errors, 2 warnings`, `Error: 0`) is not an error line. A line that states an error is one, also
+  when it has a count of zero (`ERROR: cannot open extracted.spef (0 errors before extraction)`).
 
 Yosys and Verilator have no adapter. Each has entries in the [workaround registry](#workaround-registry).
 `preflight` reads their versions.

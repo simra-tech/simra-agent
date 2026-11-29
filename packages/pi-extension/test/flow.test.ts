@@ -2,7 +2,7 @@
 // tool_result hook adds to a bash result (the flow check of the librelane adapter and the command check).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -83,6 +83,43 @@ test("tool_result: the flow check adds its finding once, and the command check (
 		await emit("tool_call", again, ctx);
 		const second = await emit("tool_result", { ...again, content: [{ type: "text", text: "{}" }], isError: false }, ctx);
 		assert.equal(second, undefined, "a finding is shown once; a file that did not change is not checked again");
+	} finally {
+		delete process.env.SIMRA_COMMAND_CHECK;
+		rmSync(design, { recursive: true, force: true });
+	}
+});
+
+test("tool_result: the command check does not blame a command for an error line that an earlier command wrote into the log", async () => {
+	const design = mkdtempSync(join(tmpdir(), "simra-flow-"));
+	process.env.SIMRA_COMMAND_CHECK = "on";
+	try {
+		const emit = hooks();
+		const ctx = { cwd: design };
+		const log = join(design, "extract.log");
+		const result = { content: [{ type: "text", text: "done" }], isError: false };
+		// The first command fails inside and ends with exit code 0: the note names its error line.
+		const first = { toolName: "bash", toolCallId: "c1", input: { command: "sh extract.sh" } };
+		await emit("tool_call", first, ctx);
+		put(log, "ERROR: missing layer map\n");
+		const noted = await emit("tool_result", { ...first, ...result }, ctx);
+		assert.match(noted.content.map((c: any) => c.text).join("\n"), /Simra command check[^]*extract\.log has 1 error line: 1: ERROR: missing layer map/);
+		// The second command appends a good run to the same log: no note for it.
+		const retry = { ...first, toolCallId: "c2" };
+		await emit("tool_call", retry, ctx);
+		appendFileSync(log, "Extraction completed successfully\n");
+		assert.equal(await emit("tool_result", { ...retry, ...result }, ctx), undefined, "the retry is blamed for the error of the command before");
+		// Negative control: a command that writes the same log again made the error line itself: the note names it.
+		const again = { ...first, toolCallId: "c2b" };
+		await emit("tool_call", again, ctx);
+		put(log, "ERROR: missing layer map\nExtraction completed successfully\n");
+		assert.match((await emit("tool_result", { ...again, ...result }, ctx)).content.map((c: any) => c.text).join("\n"), /extract\.log has 1 error line: 1: ERROR: missing layer map/);
+		// Negative control: a third command appends a new error line: the note names that line, not the old one.
+		const third = { ...first, toolCallId: "c3" };
+		await emit("tool_call", third, ctx);
+		appendFileSync(log, "ERROR: cannot open extracted.spef (0 errors before extraction)\n");
+		const text = (await emit("tool_result", { ...third, ...result }, ctx)).content.map((c: any) => c.text).join("\n");
+		assert.match(text, /extract\.log has 1 error line: 3: ERROR: cannot open extracted\.spef/);
+		assert.doesNotMatch(text, /missing layer map/);
 	} finally {
 		delete process.env.SIMRA_COMMAND_CHECK;
 		rmSync(design, { recursive: true, force: true });

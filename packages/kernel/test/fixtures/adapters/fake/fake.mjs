@@ -9,6 +9,9 @@
 // "affinity": the response of "ok" after inputs.seconds (default 0); the report line is the CPU list of the process.
 // "sweep": inputs.table {sweep, columns, rows} becomes work/sweep.json, an output of role "sweep".
 // "touchstone": inputs.files {name: text} become files of the work directory and outputs of role "touchstone".
+// "tool": the adapter starts a tool process and waits for it; then the response of "ok". The tool writes its pid to
+// inputs.pid_file and stays for inputs.seconds (default 60). At SIGTERM the tool writes inputs.stopped_file, with
+// "watch_exists": whether the path inputs.watch was there at that time, and ends.
 // Operation pack_propose: an invented pack for inputs.pdk (no file read); inputs.mode "nopack" proposes nothing.
 // Operation pack_check: one item per corner of the section "fake" of the pack file inputs.pack; a corner named
 // "bad" fails with class simulator; the item reference_build is not run.
@@ -103,5 +106,18 @@ else if (mode === "wrong-contract") respond({ ...ok, contract: "other/1" });
 else if (mode === "bad-exit") {
 	respond(ok);
 	process.exit(1);
+} else if (mode === "tool") {
+	const { spawn } = await import("node:child_process");
+	const body = `const fs = require("node:fs");
+const i = ${JSON.stringify(request.inputs)};
+const there = (p) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+process.on("SIGTERM", () => {
+	if (i.stopped_file) fs.writeFileSync(i.stopped_file, JSON.stringify({ watch_exists: i.watch ? there(i.watch) : null }));
+	process.exit(0);
+});
+fs.writeFileSync(i.pid_file, String(process.pid));
+setTimeout(() => {}, 1000 * (i.seconds ?? 60));`;
+	// The tool does not use the pipes of the adapter: the end of the adapter does not wait for it.
+	spawn(process.execPath, ["-e", body], { stdio: "ignore" }).on("exit", () => respond(ok));
 } else if (mode === "sleep") setTimeout(() => {}, 60_000);
 else if (mode === "slow") setTimeout(() => respond(ok), (request.inputs.seconds ?? 1) * 1000);

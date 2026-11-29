@@ -177,6 +177,33 @@ test("a release that leaves the container: the lock stays with a live owner unti
 	assert.equal(heavyQueue(lock).holder, null);
 });
 
+test("a lock that was given up while the job may run stays while a process of the adapter group runs", { timeout: 60_000 }, async (t) => {
+	const { root, lock } = setup(t);
+	// A group leader (the adapter) that ends at once and leaves one process (its tool) in its process group.
+	const pidFile = join(root, "left.pid");
+	const leader = spawn("sh", ["-c", `sleep 60 & echo $! > "${pidFile}"`], { detached: true, stdio: "ignore" });
+	workers.push(leader);
+	await ended(leader);
+	const left = Number(readFileSync(pidFile, "utf8"));
+	t.after(() => {
+		try {
+			process.kill(left, "SIGKILL");
+		} catch {}
+	});
+	const held = await acquireHeavyLock({ lock, experiment: "exp3", pollMs: 20 });
+	assert.ok(held);
+	held.track({ pid: leader.pid as number });
+	held.release({ jobMayRun: true });
+	assert.equal(await tryLock(lock, 600), null, "the adapter is gone, a process of its group runs: the lock stays");
+	assert.match(JSON.stringify(heavyQueue(lock).holder), /exp3/);
+	// Negative control: when the process is gone, the next job takes the lock.
+	process.kill(left, "SIGKILL");
+	const next = await tryLock(lock, 5000);
+	assert.ok(next, "no process of the group is left: the lock is taken over");
+	next.release();
+	assert.equal(heavyQueue(lock).holder, null);
+});
+
 test("a lock directory of the earlier format (a directory with owner.json) of a dead process is taken over", { timeout: 60_000 }, async (t) => {
 	const { lock } = setup(t);
 	mkdirSync(lock, { recursive: true });

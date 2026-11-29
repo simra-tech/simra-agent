@@ -8,8 +8,8 @@
 import { telemetry } from "./telemetry.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, createWriteStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import kernelPackage from "../package.json" with { type: "json" };
@@ -72,7 +72,10 @@ export interface RunOptions {
 	timeoutS?: number;
 	/** A CPU list ("4-7,9") that replaces the cpus of the environment for this run. */
 	cpus?: string;
-	/** Blocking run only: abort stops the adapter, and the run is recorded as cancelled. */
+	/**
+	 * Blocking run only: abort stops the adapter, and the run is recorded as cancelled. A signal that is aborted before
+	 * the adapter starts gives the same record, and the adapter does not start.
+	 */
 	signal?: AbortSignal;
 	/** Run the experiment in a supervisor process and return at once (status "running"). */
 	detached?: boolean;
@@ -122,7 +125,7 @@ export function sha256File(path: string): string {
 	return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** Hash every file of the adapter, so the record shows exactly which adapter code ran. */
+/** Hash every file of the adapter, so the record shows exactly which adapter code ran (see adapterChanges). */
 function hashTree(dir: string): FileHash[] {
 	const out: FileHash[] = [];
 	const walk = (d: string) => {
@@ -136,6 +139,46 @@ function hashTree(dir: string): FileHash[] {
 	};
 	walk(dir);
 	return out;
+}
+
+/** The differences between the recorded files of a directory and its files now, one text per file. */
+function treeChanges(dir: string, recorded: FileHash[]): string[] {
+	const short = (hash: string) => `sha256:${hash.slice(0, 12)}`;
+	let now: FileHash[];
+	try {
+		now = hashTree(dir);
+	} catch (e) {
+		return [`${dir}: cannot be read now (${(e as NodeJS.ErrnoException).code ?? "error"})`];
+	}
+	const before = new Map(recorded.map((f) => [f.path, f.sha256]));
+	const after = new Map(now.map((f) => [f.path, f.sha256]));
+	const out: string[] = [];
+	for (const [path, hash] of before) {
+		const current = after.get(path);
+		if (current === undefined) out.push(`${path}: recorded ${short(hash)}, now missing`);
+		else if (current !== hash) out.push(`${path}: recorded ${short(hash)}, now ${short(current)}`);
+	}
+	for (const [path, hash] of after) if (!before.has(path)) out.push(`${path}: not in the record, now ${short(hash)}`);
+	return out;
+}
+
+/**
+ * Compare the adapter files (and the files of the adapters that it uses) with the hashes of experiment.json. changed:
+ * one text per file that differs. notRun: why the comparison did not run (the record cannot be read), else null.
+ */
+function adapterChanges(root: string, id: string): { changed: string[]; notRun: string | null } {
+	let adapter: ExperimentRecord["adapter"];
+	try {
+		adapter = loadExperiment(root, id).experiment.adapter;
+		if (!adapter || typeof adapter.dir !== "string" || !Array.isArray(adapter.files)) throw new Error("no adapter files in the record");
+	} catch (e) {
+		return { changed: [], notRun: `experiment.json cannot be read (${(e as Error).message})` };
+	}
+	const changed = treeChanges(adapter.dir, adapter.files);
+	for (const [name, used] of Object.entries(adapter.uses ?? {})) {
+		if (used && typeof used.dir === "string" && Array.isArray(used.files)) changed.push(...treeChanges(used.dir, used.files).map((c) => `${name}/${c}`));
+	}
+	return { changed, notRun: null };
 }
 
 export function gitState(root: string): ExperimentRecord["design"] {
@@ -171,6 +214,8 @@ interface Job {
 }
 
 const JOB_FILE = "job.json";
+/** The claim of the supervisor of a detached experiment: who runs it (pid, host) and since when. One experiment has one claim. */
+const CLAIM_FILE = "supervisor.claim";
 /** The arguments before a CLI command: none for the simra binary, the path of cli.ts for Node. */
 const CLI_ARGS = IN_BINARY ? [] : [fileURLToPath(new URL("./cli.ts", import.meta.url))];
 
@@ -271,7 +316,9 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 	// (timeout_s) starts when the adapter starts.
 	let lock: HeavyLock | null = null;
 	let cancelledInQueue = false;
-	if (job.heavy) {
+	// A caller that cancelled before this point gets no adapter, no ticket and no lock.
+	let cancelledBeforeStart = signal?.aborted === true;
+	if (job.heavy && !cancelledBeforeStart) {
 		const queuedAt = new Date().toISOString();
 		const queued = (holder: string) => {
 			const old = readStatus(root, id);
@@ -283,31 +330,59 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 			writeStatus(root, id, { status: "running", detached: old?.detached ?? job.detached === true, pid: process.pid, started_at: old?.started_at ?? queuedAt });
 		} else cancelledInQueue = true;
 	}
+	// The abort can come with the lock. From here to the listener of spawnAndWait no other code runs, so no abort is missed.
+	if (!cancelledInQueue && signal?.aborted) cancelledBeforeStart = true;
 	// The cited decisions are checked again when the adapter is about to start: the owner can answer while the run
 	// waits in the queue. A decision that the owner reversed stops the run here.
 	let refused: string | null = null;
-	if (!cancelledInQueue && job.decisions?.length) {
+	if (!cancelledInQueue && !cancelledBeforeStart && job.decisions?.length) {
 		try {
 			citeDecisions(root, job.decisions);
 		} catch (e) {
 			refused = `the adapter did not start: ${(e as Error).message.replace(/^the run did not start: /, "")}`;
 		}
 	}
+	// The adapter files are hashed again when the adapter is about to start: the run can have waited in the queue, or
+	// for its supervisor. An adapter that changed since experiment.json was written does not start: a result names the
+	// files that produced it.
+	let adapterNotChecked: string | null = null;
+	if (!cancelledInQueue && !cancelledBeforeStart && refused === null) {
+		const { changed, notRun } = adapterChanges(root, id);
+		adapterNotChecked = notRun;
+		if (changed.length) {
+			refused = `the adapter did not start: ${changed.length === 1 ? "an adapter file" : `${changed.length} adapter files`} changed after the experiment was recorded (${changed.slice(0, 5).join("; ")}${changed.length > 5 ? "; ..." : ""}). Start the run again: the new experiment records the files that run.`;
+		}
+	}
 	const started = new Date();
 	let exit: SpawnResult;
 	let containerLeft = false;
+	let groupLeft = false;
+	// The adapter is the leader of a process group of its own. Its pid goes to the owner record of the lock and to
+	// status.json: when this process is killed, the lock stays while the group runs, and a wait can stop the group.
+	const onSpawn = (pid: number) => {
+		lock?.track({ pid, engine: job.engine ?? undefined });
+		try {
+			const old = readStatus(root, id);
+			if (old) writeStatus(root, id, { ...old, adapter_pid: pid });
+		} catch {
+			// the pid is a help for a later wait; the job goes on
+		}
+	};
 	try {
-		exit = cancelledInQueue
+		exit = cancelledInQueue || cancelledBeforeStart
 			? { code: null, signal: null, timedOut: false, cancelled: true, spawnError: null }
 			: refused !== null
 				? { code: null, signal: null, timedOut: false, cancelled: false, spawnError: null }
-				: await spawnAndWait(job.command, job.args, { cwd: root, env, stdoutPath, stderrPath, timeoutS: job.timeout_s, signal, onSpawn: (pid) => lock?.track({ pid, engine: job.engine ?? undefined }) });
+				: await spawnAndWait(job.command, job.args, { cwd: root, env, stdoutPath, stderrPath, timeoutS: job.timeout_s, signal, onSpawn });
+		// A stopped run returns from spawnAndWait when no process of the adapter group is left. A heavy job keeps the
+		// lock until then. A group that is still there after SIGKILL keeps the lock (see heavy.ts).
+		groupLeft = exit.groupLeft === true;
 		// A stopped engine client can leave its container running: remove the container of this experiment by its label.
 		// A heavy job keeps the lock until this is done.
 		// When the removal fails, the state of the container is not known: the lock is not given back (see heavy.ts).
 		if ((exit.timedOut || exit.cancelled) && job.engine) containerLeft = !removeContainers(job.engine, id);
 	} finally {
-		lock?.release({ jobMayRun: containerLeft });
+		lock?.release({ jobMayRun: containerLeft || groupLeft });
 	}
 	const finished = new Date();
 
@@ -328,7 +403,8 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 		diagnostics: [],
 		logs: { adapter_stdout: relative(root, stdoutPath), adapter_stderr: relative(root, stderrPath) },
 	};
-	if (job.pass_rule_sha256) result.pass_rule_sha256 = job.pass_rule_sha256;
+	// null states that the run started without a pass rule: a rule that is added to experiment.json later is seen.
+	result.pass_rule_sha256 = job.pass_rule_sha256 ?? null;
 	if (lock) result.queued_s = lock.waited_s;
 
 	if (exit.spawnError) result.errors.push(`could not start the adapter: ${exit.spawnError}`);
@@ -337,7 +413,17 @@ async function executeJob(job: Job, env: NodeJS.ProcessEnv, signal?: AbortSignal
 		result.errors.push(`the adapter did not finish in ${job.timeout_s} s and was stopped`);
 	} else if (exit.cancelled) {
 		result.status = "cancelled";
-		result.errors.push(cancelledInQueue ? "the run was cancelled while it waited for the heavy-job lock: the adapter did not start" : "the run was cancelled");
+		result.errors.push(
+			cancelledInQueue
+				? "the run was cancelled while it waited for the heavy-job lock: the adapter did not start"
+				: cancelledBeforeStart
+					? "the run was cancelled before the adapter started: the adapter did not start"
+					: "the run was cancelled",
+		);
+	}
+	if (adapterNotChecked !== null) result.errors.push(`the check that the adapter files are the recorded files did not run: ${adapterNotChecked}`);
+	if (groupLeft) {
+		result.errors.push(`a process that the adapter started did not end after SIGKILL (process group ${exit.group}): the stop of the job is not confirmed${lock ? "; the heavy-job lock stays until no process of the group is left" : ""}`);
 	}
 	if (containerLeft) {
 		result.errors.push(`the container engine ${job.engine} did not answer: the check that the container of this run is gone did not run${lock ? "; the heavy-job lock stays until the engine reports no container with the label of this experiment" : ""}`);
@@ -428,9 +514,31 @@ async function runExperimentImpl(opts: RunOptions): Promise<RunOutcome | Detache
 /**
  * The supervisor of a detached experiment (simra run --detached-worker <dir>). It runs the job of the directory to
  * the end. SIGTERM or SIGINT stops the adapter, and the run is recorded as cancelled.
+ *
+ * An experiment runs one time. A second call for a run that ended returns the stored result: it starts no adapter and
+ * writes no record and no inbox marker. A second call for a run that did not end throws, and changes nothing.
  */
 export async function runDetachedWorker(dir: string): Promise<ResultRecord> {
 	const job = readJson<Job>(join(resolve(dir), JOB_FILE));
+	const records = experimentDir(job.root, job.id);
+	const resultPath = join(records, "result.json");
+	if (existsSync(resultPath)) return readJson<ResultRecord>(resultPath);
+	// The claim is made in one step (the flag "wx" fails when the file exists), before this process writes its pid to
+	// status.json: of two supervisors, one runs the adapter.
+	const claimPath = join(records, CLAIM_FILE);
+	try {
+		writeFileSync(claimPath, `${JSON.stringify({ pid: process.pid, host: hostname(), claimed_at: new Date().toISOString() })}\n`, { flag: "wx" });
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+		// The other supervisor wrote the result in between.
+		if (existsSync(resultPath)) return readJson<ResultRecord>(resultPath);
+		let who = "";
+		try {
+			const claim = readJson<{ pid?: number; host?: string; claimed_at?: string }>(claimPath);
+			who = ` (pid ${claim.pid} on ${claim.host}, since ${claim.claimed_at})`;
+		} catch {}
+		throw new Error(`experiment ${job.id} has a supervisor already${who}: this call did not start the adapter. Wait for the run (simra wait ${job.id}); to run it again, start a new experiment.`);
+	}
 	const status = readStatus(job.root, job.id);
 	writeStatus(job.root, job.id, { status: job.heavy ? "queued" : "running", detached: true, pid: process.pid, started_at: status?.started_at ?? new Date().toISOString(), ...(job.heavy && status?.waiting_for ? { waiting_for: status.waiting_for } : {}) });
 	const controller = new AbortController();
@@ -596,25 +704,114 @@ interface SpawnResult {
 	timedOut: boolean;
 	cancelled: boolean;
 	spawnError: string | null;
+	/** The process group of the command (the pid of the command), when it started. */
+	group?: number;
+	/** true: the command was stopped, and a process of its group was still there after SIGKILL. */
+	groupLeft?: boolean;
 }
 
+/** The time between SIGTERM and SIGKILL for a command that is stopped. */
+const STOP_GRACE_MS = 10_000;
+/** The time after SIGKILL in which the process group of a stopped command must be empty. */
+const STOP_KILL_WAIT_MS = 5_000;
+const STOP_POLL_MS = 25;
+
+/**
+ * Send a signal to each process of a process group (signal 0: send nothing, only look). false: the group has no
+ * process. A process of another user counts as there.
+ */
+export function signalGroup(group: number, signal: NodeJS.Signals | 0): boolean {
+	try {
+		process.kill(-group, signal);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/**
+ * Wait until the process group has no process, at most until the time `until` (ms). It looks every 25 ms and sends
+ * nothing. true: the group is empty.
+ */
+export async function groupGone(group: number, until: number, look: (group: number) => boolean = (g) => signalGroup(g, 0)): Promise<boolean> {
+	for (;;) {
+		if (!look(group)) return true;
+		if (Date.now() >= until) return false;
+		await new Promise((r) => setTimeout(r, STOP_POLL_MS));
+	}
+}
+
+/** The process groups of the commands that this process runs now. */
+const liveGroups = new Set<number>();
+const RELAYED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const relays = new Map<NodeJS.Signals, () => void>();
+
+/**
+ * A command runs in a process group of its own, so a signal for the group of this process (Ctrl-C in a terminal, a
+ * closed terminal) does not reach it. While a command runs, this process passes SIGINT, SIGTERM and SIGHUP on to the
+ * groups of its commands. When no other code of the process listens for the signal, the process then ends by the
+ * signal, as it does without a listener. The listener is the first of the signal, so it counts the other listeners
+ * before one of them removes itself. Call this after each change of liveGroups.
+ */
+function relaySignals(): void {
+	if (liveGroups.size === 0) {
+		for (const [sig, relay] of relays) process.off(sig, relay);
+		relays.clear();
+		return;
+	}
+	for (const sig of RELAYED_SIGNALS) {
+		if (relays.has(sig)) continue;
+		const relay = () => {
+			for (const group of liveGroups) signalGroup(group, sig);
+			if (process.listenerCount(sig) > 1) return;
+			process.off(sig, relay);
+			relays.delete(sig);
+			process.kill(process.pid, sig);
+		};
+		relays.set(sig, relay);
+		process.prependListener(sig, relay);
+	}
+}
+
+/**
+ * Start a command and wait for its end. The command is the leader of a new process group: a stop (the timeout, the
+ * abort) sends SIGTERM to the group, and SIGKILL after 10 s, so the processes that the command started stop with it.
+ * A stopped command ends for the caller when its group has no process (or 5 s after SIGKILL, with groupLeft).
+ * A process that leaves the group (its own setsid) is not seen.
+ */
 function spawnAndWait(
 	command: string,
 	args: string[],
 	o: { cwd: string; env: NodeJS.ProcessEnv; stdoutPath: string; stderrPath: string; timeoutS: number; signal?: AbortSignal; onSpawn?: (pid: number) => void },
 ): Promise<SpawnResult> {
 	return new Promise((resolvePromise) => {
+		// An abort that came before this call is not seen by a listener: the command does not start.
+		if (o.signal?.aborted) {
+			resolvePromise({ code: null, signal: null, timedOut: false, cancelled: true, spawnError: null });
+			return;
+		}
 		const out = createWriteStream(o.stdoutPath);
 		const err = createWriteStream(o.stderrPath);
 		const state: SpawnResult = { code: null, signal: null, timedOut: false, cancelled: false, spawnError: null };
-		const child = spawn(command, args, { cwd: o.cwd, env: o.env, stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(command, args, { cwd: o.cwd, env: o.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
 		child.stdout.pipe(out);
 		child.stderr.pipe(err);
-		if (child.pid !== undefined) o.onSpawn?.(child.pid);
+		const group = child.pid;
+		if (group !== undefined) {
+			state.group = group;
+			liveGroups.add(group);
+			relaySignals();
+			o.onSpawn?.(group);
+		}
 
+		let stoppedAt: number | null = null;
+		let killTimer: NodeJS.Timeout | undefined;
 		const stop = () => {
-			child.kill("SIGTERM");
-			setTimeout(() => child.kill("SIGKILL"), 10_000).unref();
+			if (stoppedAt !== null || group === undefined) return;
+			stoppedAt = Date.now();
+			signalGroup(group, "SIGTERM");
+			killTimer = setTimeout(() => signalGroup(group, "SIGKILL"), STOP_GRACE_MS);
+			killTimer.unref();
 		};
 		const timer = setTimeout(() => {
 			state.timedOut = true;
@@ -629,11 +826,18 @@ function spawnAndWait(
 		child.on("error", (e) => {
 			state.spawnError = e.message;
 		});
-		child.on("close", (code, signal) => {
+		child.on("close", async (code, signal) => {
 			clearTimeout(timer);
 			o.signal?.removeEventListener("abort", onAbort);
 			state.code = code;
 			state.signal = signal;
+			if (group !== undefined) {
+				// The command ended. A stop also waits for the processes that the command started: SIGKILL comes at the end of the grace time.
+				if (stoppedAt !== null) state.groupLeft = !(await groupGone(group, stoppedAt + STOP_GRACE_MS + STOP_KILL_WAIT_MS));
+				clearTimeout(killTimer);
+				liveGroups.delete(group);
+				relaySignals();
+			}
 			let pending = 2;
 			const done = () => --pending === 0 && resolvePromise(state);
 			out.end(done);
