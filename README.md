@@ -1199,6 +1199,18 @@ command that is not there.
 
 A system prompt that you give to pi (`--system-prompt` or `.pi/SYSTEM.md`) stays as it is.
 
+### Tools at session start
+
+Simra declares all 19 tools before the first model call. A model can read an output, record evidence or
+check the ledger directly, even in a new design. The extension keeps its declarations fixed throughout the
+session so a tool lookup never adds a round trip or changes the provider's cache prefix.
+
+The default declarations take 30,418 characters with the shipped adapters. The test budget is under 31,000
+characters, counting the compact JSON of each tool's name, description and parameters. This excludes pi's
+tools, prompt rules and provider formatting. Call `adapter_help` for operation details and
+`check_requirements` with `help: true` for the requirements format and example.
+`SIMRA_TOOL_GROUPS=all` also declares every tool and includes the earlier inline help (41,611 characters).
+
 ## Netlist check
 
 Some simulator options add elements to the circuit. For example, `.option rshunt=5e5` connects 500 kΩ from
@@ -1274,9 +1286,9 @@ sets the variable in the sandbox and writes the mode to `score.json`.
 
 ## Adapter list
 
-A model call carries the description of every tool. The description of `run_experiment` lists the adapters. By
-default (`SIMRA_ADAPTER_CATALOG` not set) the list is short: one line per operation, with the first sentence of
-its description in `adapter.json`. The inputs, the measurements and the limits of an operation are not in the list.
+The description of `run_experiment` groups operation names by adapter. Call `adapter_help` without arguments
+for one line per operation, with the first sentence of its description in `adapter.json`. In
+`SIMRA_TOOL_GROUPS=all` the description includes those lines.
 
 1. The tool `adapter_help` (pi extension) and the command `npx simra adapters <adapter> [<operation>]` (plain CLI)
    give the full description of one operation, or of every operation of an adapter. `npx simra adapters` prints
@@ -1290,7 +1302,7 @@ its description in `adapter.json`. The inputs, the measurements and the limits o
 `SIMRA_ADAPTER_CATALOG=full` puts the full description of every operation in the description of `run_experiment`
 (the earlier form). The tool `adapter_help` is then not registered.
 
-Size with the adapters of this repository: the tool definitions of the extension have 74 183 characters in the full
+In the earlier adapter-list evaluation, the tool definitions of the extension had 74 183 characters in the full
 form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
 8 472).
 
@@ -1543,6 +1555,9 @@ The study stores L at 1 MHz only, per source; the 100 kHz value above is derived
 decade) and its flicker term (+30 dB per decade).
 
 ## Check requirements
+
+In pi, call `check_requirements` with `{"help":true}` to read the file format and an example before writing
+the file. Help runs no check. A check that rejects the file format includes the same help with the error.
 
 `requirements.json` in the design root (schema `simra.requirements/0`) has three parts:
 

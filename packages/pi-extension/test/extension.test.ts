@@ -20,7 +20,7 @@ test("run_experiment runs the adapter and names the records", async (t) => {
 	extension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {}, on: () => {} } as any);
 	const tool = tools.get("run_experiment");
 	assert.ok(tool, "run_experiment is not registered");
-	assert.match(tool.description, /adapter "ngspice", operation "simulate"/);
+	assert.match(tool.description, /ngspice: [^\n]*simulate/);
 
 	const root = mkdtempSync(join(tmpdir(), "simra-ext-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -121,20 +121,29 @@ test("check_requirements runs the check and gives the verdict", async (t) => {
 	extension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {}, on: () => {} } as any);
 	const tool = tools.get("check_requirements");
 	assert.ok(tool, "check_requirements is not registered");
-	// The description gives the file format with a valid example.
-	assert.ok(tool.description.includes(REQUIREMENTS_EXAMPLE));
+	// Format help works in a root without a file or any experiment.
+	const format = (await tool.execute("help", { help: true })).content[0].text;
+	assert.ok(!tool.description.includes(REQUIREMENTS_EXAMPLE));
+	assert.match(tool.description, /help true/);
+	assert.ok(format.includes(REQUIREMENTS_EXAMPLE));
 	assert.deepEqual(validateRequirements(JSON.parse(REQUIREMENTS_EXAMPLE)), []);
 	// It names the condition inputs of ngspice and the sweep convention.
-	assert.match(tool.description, /params .* and temp_c/);
-	assert.match(tool.description, /'ROW <sweep>=<v> <name>=<value> \.\.\.'/);
+	assert.match(format, /params .* and temp_c/);
+	assert.match(format, /'ROW <sweep>=<v> <name>=<value> \.\.\.'/);
 	// It names the requirements without conditions; the adapter catalog names the design check.
-	assert.match(tool.description, /A requirement without conditions runs its\n {2}experiment once/);
+	assert.match(format, /A requirement without conditions runs its\n {2}experiment once/);
 	assert.doesNotMatch(tool.description, /check_design|ngspice operation/);
-	assert.match(tools.get("run_experiment").description, /adapter "ngspice", operation "check_design"/);
+	assert.match(tools.get("run_experiment").description, /ngspice: [^\n]*check_design/);
 
 	const root = mkdtempSync(join(tmpdir(), "simra-ext-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ adapter_dirs: [fakeAdapters] }));
+	for (const invalid of ["{", "null", JSON.stringify({ schema: "wrong" })]) {
+		writeFileSync(join(root, "bad.json"), invalid);
+		await assert.rejects(tool.execute("bad", { file: "bad.json" }, undefined, undefined, { cwd: root }),
+			(error: Error) => error.message.endsWith(format) && error.message.length > format.length);
+	}
+	assert.ok(!existsSync(join(root, "simra", "checks")));
 	writeFileSync(
 		join(root, "requirements.json"),
 		JSON.stringify({
