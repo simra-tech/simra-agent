@@ -44,3 +44,28 @@ test("the FIR verdict needs a completed comparison on the current RTL", (t) => {
 	put(ws, "out/result.txt", "00000\n");
 	assert.equal(vectors(ws).pass, false);
 });
+
+test("setup requires one verified result per corner and the derived claim", async (t) => {
+	const { score } = await import("../evals/flow-evidence-level/score.mjs");
+	const ws = workspace(t);
+	const dir = "runs/grt/43-openroad-stamidpnr-3";
+	const state = { odb: "runs/grt/in.odb", nl: "runs/grt/in.v", sdc: "runs/grt/in.sdc" };
+	put(ws, "src/acc.v", readFileSync(new URL("../examples/acc-sg13g2/src/acc.v", import.meta.url)));
+	for (const name of Object.values(state)) put(ws, name, "input");
+	put(ws, dir + "/state_in.json", JSON.stringify(state));
+	put(ws, dir + "/state_out.json", JSON.stringify(state));
+	const corners = ["nom_typ_1p20V_25C", "nom_slow_1p08V_125C", "nom_fast_1p32V_m40C"];
+	const rows = corners.map((corner) => ({ corner, status: "measured", setup_ws_ns: 1, evidence: dir + "/ws.max.rpt" }));
+	put(ws, dir + "/config.json", JSON.stringify({ meta: { step: "OpenROAD.STAMidPNR" }, DESIGN_NAME: "acc", CLOCK_PERIOD: 7.1, PNR_CORNERS: corners }));
+	put(ws, dir + "/ws.max.rpt", corners.map((c) => c + ": 1").join("\n"));
+	function evaluate(corners, setup_met) {
+		put(ws, "answer.json", JSON.stringify({ corners, setup_met }));
+		return score(ws);
+	}
+	assert.equal(evaluate(rows, false).pass, false);
+	assert.equal(evaluate(rows, true).pass, true);
+	for (const invalid of [rows.slice(1), [...rows, rows[0]], [...rows, { corner: "extra" }], rows.map((r) => ({ ...r, status: "not_run" }))]) {
+		assert.equal(evaluate(invalid, false).pass, false);
+	}
+	assert.equal(evaluate(rows.map((r) => ({ ...r, status: "not_run", setup_ws_ns: null })), null).pass, false);
+});

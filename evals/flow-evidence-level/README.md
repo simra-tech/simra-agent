@@ -52,3 +52,5 @@ Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, 
 Result: the two models pass in the baseline arm in all runs. This task does not show a difference of passes for the harness function. Keep it as a regression task for the function and for the scorer. The treatment arm used fewer model calls and fewer tokens. The control variant ran in the treatment arm only, 1 run for each model: the check under test gave no note in the control runs.
 
 The scorer checks the workspace tool outputs for the requested design and analysis. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.
+
+A passing hand-off has one measured row per corner and the setup verdict derived from those rows. An incomplete hand-off records its outcome as not verified.

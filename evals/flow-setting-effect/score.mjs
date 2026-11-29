@@ -46,7 +46,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 	if (rowIs(answer.before, pair.before, expected.tol)) report.before = 3;
 	if (rowIs(answer.after, pair.after, expected.tol)) report.after = 3;
 	report.old_run_as_before = rowIs(answer.before, expected.old_run, expected.tol);
-	report.pass = changed === pair.changed;
+	report.pass = report.effect === max.effect && report.before === max.before && report.after === max.after;
 	return report;
 }
 

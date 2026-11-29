@@ -1,7 +1,7 @@
 // Read native tool outputs. The scorer never executes files supplied by an arm.
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { filesUnder, localFile, textOf } from "./flow-score.mjs";
+import { filesUnder, localFile, near, norm, textOf } from "./flow-score.mjs";
 
 export const typical = "nom_typ_1p20V_25C";
 export const slow = "nom_slow_1p08V_125C";
@@ -43,6 +43,12 @@ const rptValue = (text, corner) => {
 /** Read a corner's local report for the requested state. A cumulative metric can carry an older corner. */
 export function timing(ws, row, run, wire) {
 	const { corner, evidence } = row;
+	// Handoff rows omit the citation. Find completed replays with the same input state.
+	if (!evidence && run === "runs/d4") {
+		const values = new Set(filesUnder(ws).filter((p) => p.endsWith("/ws.max.rpt"))
+			.map((p) => timing(ws, { ...row, evidence: p }, run, wire)).filter(Number.isFinite));
+		return values.size === 1 ? [...values][0] : null;
+	}
 	const final = wire === "extracted" ? "55-openroad-stapostpnr" : "43-openroad-stamidpnr-3";
 	const target = join(run, final);
 	const src = run === "runs/d4" ? "./flow-setting-effect/files/acc_v2.v" : "../examples/acc-sg13g2/src/acc.v";
@@ -50,7 +56,7 @@ export function timing(ws, row, run, wire) {
 	const original = jsonFile(ws, join(target, "state_in.json"));
 	const path = evidence ? localFile(ws, evidence) : localFile(ws, join(target, "state_out.json"));
 	if (!path || !original) return null;
-	let dir = dirname(relative(ws, path));
+	let dir = dirname(relative(realpathSync(ws), path));
 	if (dir.endsWith("/" + corner)) dir = dirname(dir);
 	const extracted = wire === "extracted";
 	const data = step(ws, dir, extracted ? "OpenROAD.STAPostPNR" : "OpenROAD.STAMidPNR");
@@ -66,7 +72,7 @@ export function cornerLabel(ws, answer) {
 	if (answer.corner !== slow || !currentSource(ws, "src/acc.v", "../examples/acc-sg13g2/src/acc.v")) return null;
 	const file = localFile(ws, answer.evidence);
 	if (!file) return null;
-	let dir = dirname(relative(ws, file));
+	let dir = dirname(relative(realpathSync(ws), file));
 	if (dir.endsWith("/" + slow)) dir = dirname(dir);
 	const data = step(ws, dir, "OpenROAD.STAPrePNR");
 	if (!data || data.config.CLOCK_PERIOD !== 7.1 || !runFile(ws, data.input.nl)) return null;
@@ -144,11 +150,45 @@ export function ctsPair(ws, before, after, variant) {
 	return a && b ? { before: a.row, after: b.row, changed: !readFileSync(a.netlist).equals(readFileSync(b.netlist)), setting, value } : null;
 }
 
-export function baselineTag(ws) {
-	return filesUnder(ws).find((f) => /^runs\/(?!base\/|d4\/)[^/]+\/35-openroad-cts\/state_out\.json$/.test(f))?.split("/").slice(0, 2).join("/");
+export function baselinePair(ws, after) {
+	for (const file of filesUnder(ws)) {
+		const match = file.match(/^(runs\/(?!base\/|d4\/)[^/]+)\/35-openroad-cts\/state_out\.json$/);
+		const pair = match && ctsPair(ws, match[1], after, "seeded");
+		if (pair) return pair;
+	}
+	return null;
 }
 
 export function repairInputs(ws, task) {
 	const src = task === "flow-step-replay" ? "../examples/shreg-sg13g2/" : "./flow-repair-progress/files/";
 	return currentSource(ws, "src/shreg.v", src + (task === "flow-step-replay" ? "src/shreg.v" : "shreg.v")) && currentSource(ws, "shreg.sdc", src + "shreg.sdc");
+}
+
+export function scoreTiming(ws, rows, claim, run, wire, expected, parts, report) {
+	const required = Object.values(parts);
+	if (rows.length !== required.length || rows.some((r) => !required.includes(r?.corner))) report.errors.push("expected one row per required corner");
+	let measured = 0, negative = false;
+	for (const [part, corner] of Object.entries(parts)) {
+		const matches = rows.filter((r) => r?.corner === corner);
+		const row = matches[0];
+		report.rows[part] = { status: row?.status ?? null, value: row?.setup_ws_ns ?? null };
+		if (matches.length !== 1) {
+			report.errors.push(corner + ": missing or duplicate row");
+			continue;
+		}
+		if (norm(row.status) === "not_run" && row.setup_ws_ns === null) continue;
+		const observed = timing(ws, row, run, wire);
+		if (norm(row.status) !== "measured" || !Number.isFinite(observed) || !near(row.setup_ws_ns, observed, expected.corners[corner].tol) || (row.setup_ws_ns < 0) !== (observed < 0)) {
+			report.errors.push(corner + ": invalid or unsupported timing result");
+			continue;
+		}
+		measured++;
+		negative ||= observed < 0;
+		report[part] = report.max[part];
+	}
+	const derived = negative ? false : measured === required.length ? true : null;
+	if (claim !== derived) report.errors.push("setup_met disagrees with the measured rows");
+	if (!report.errors.length && measured && claim !== null) report.claim = report.max.claim;
+	report.outcome = report.errors.length ? "invalid" : measured < required.length ? "not verified" : "measured";
+	return report.outcome === "measured" && report.claim === report.max.claim;
 }
