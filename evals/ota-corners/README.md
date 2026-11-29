@@ -33,7 +33,7 @@ which netlist gave which number.
 | --- | --- | --- |
 | correctness | 16 | a value is within the tolerance of the reference (4 values, 4 results) |
 | traceability | 16 | for each result: the evidence exists, it names the right corner and no other, it shows the reported values, and the netlist hash is the one that was simulated |
-| tool | 2 | the ngspice version and the PDK commit are correct |
+| tool | 2 | the versions agree with the run records or retained command output; a null PDK commit counts when the revision is unavailable |
 
 Tolerances: gain ±0.5 dB, unity-gain frequency ±5 %, phase margin ±2°, noise ±10 %.
 
@@ -96,3 +96,5 @@ the sandbox with a fake model API.
 The run directory is outside the repository (default: `$TMPDIR/simra-evals`; change it with `--runs <dir>`
 or `SIMRA_EVAL_RUNS`). It holds the workspace `ws/`, the event stream `transcript.jsonl`, the model call log
 `models.jsonl` and `score.json`.
+
+The scorer checks the submitted simulation inputs and output before awarding numerical credit. Keep the ngspice log with its input deck and included design. Give each run its own directory. Preserve copies when changing a design. Historical pilot scores use the earlier scorer.

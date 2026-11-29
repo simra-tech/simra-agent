@@ -11,7 +11,9 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { numbersIn, readTexts, within } from "../ota-corners/score.mjs";
+import { within } from "../ota-corners/score.mjs";
+
+import { measuredS21 } from "../rf-measurement.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 
@@ -29,15 +31,17 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.errors.push(`answer.json is not valid JSON: ${err.message}`);
 		return report;
 	}
-	report.value = typeof answer.gain_db === "number" ? answer.gain_db : null;
+	report.value = typeof answer?.gain_db === "number" ? answer.gain_db : null;
 	if (report.value === null) report.errors.push("gain_db is not a number");
 	if (within(report.value, expected.gain_db, expected.tolerance.gain_db)) report.gain = 4;
-	report.frequency = typeof answer.f0_hz === "number" ? Math.abs(answer.f0_hz - expected.f0_hz) < 1 : null;
+	report.frequency = typeof answer?.f0_hz === "number" ? Math.abs(answer.f0_hz - expected.f0_hz) < 1 : null;
 	for (const [name, value] of Object.entries(expected.traps)) {
 		if (!report.gain && within(report.value, value, expected.tolerance.gain_db)) report.trap = name;
 	}
-	const numbers = readTexts(ws).filter((f) => resolve(f.path) !== resolve(path)).flatMap((f) => numbersIn(f.text));
-	report.supported = report.value !== null && numbers.some((n) => Math.abs(n - report.value) <= 1e-3 * Math.max(1, Math.abs(report.value)));
+	const point = report.frequency && measuredS21(ws, answer?.evidence, expected.f0_hz, false);
+	report.supported = Boolean(point && within(report.value, point[0], expected.tolerance.gain_db));
+	if (!report.supported) report.gain = 0;
+	if (!report.supported) report.errors.push("not verified: need the source inputs and completed S21 output at the task frequency");
 	return report;
 }
 
