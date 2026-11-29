@@ -118,7 +118,6 @@ import pkg from "./package.json" with { type: "json" };
 import { telemetry } from "@simra-tech/kernel/telemetry";
 import { registerAnalytics } from "./src/analytics.ts";
 import { registerRedTeam } from "./src/redteam.ts";
-import { toolGroups } from "./src/tool-groups.ts";
 import { registerLedger } from "./src/ledger.ts";
 
 /** The versions that /simra-version and the header show. */
@@ -156,7 +155,7 @@ export function imageParts(root: string, result: Pick<ResultRecord, "outputs">):
 
 /**
  * The form of the adapter catalog. "short" (default): adapter_help gives one line per operation, or the full text
- * for a named adapter and operation. Grouped sessions list only operation names in run_experiment. "full" (SIMRA_ADAPTER_CATALOG=full): the
+ * for a named adapter and operation. By default the extension lists only operation names in run_experiment. "full" (SIMRA_ADAPTER_CATALOG=full): the
  * whole description of every operation in the tool description, as before; adapter_help is not registered.
  */
 export function catalogForm(env: NodeJS.ProcessEnv = process.env): "short" | "full" {
@@ -616,9 +615,7 @@ export const INBOX_TYPE = "simra-inbox";
 
 export default function (pi: ExtensionAPI) {
 	registerAnalytics(pi);
-	const groups = toolGroups(pi);
-	const { registerTool, noteHint } = groups;
-	registerRedTeam(pi, registerTool, noteHint);
+	registerRedTeam(pi);
 
 	// The known gaps of a simulator (workaround registry), shown with the first result of each adapter and PDK in a session.
 	const shownGaps = new Set<string>();
@@ -644,7 +641,8 @@ export default function (pi: ExtensionAPI) {
 	// an operation reaches the session through adapter_help, or with the first result of the operation: a run whose
 	// operation the session did not read gets the description after its summary, once per session.
 	const form = catalogForm();
-	const compactCatalog = form === "short" && !groups.all;
+	const inlineHelp = process.env.SIMRA_TOOL_GROUPS === "all";
+	const compactCatalog = form === "short" && !inlineHelp;
 	const shownOps = new Set<string>();
 	const helpNote = (root: string, calls: { adapter: string; operation: string }[]): string => {
 		if (form === "full") return "";
@@ -788,7 +786,7 @@ export default function (pi: ExtensionAPI) {
 	const inboxSettle = (event: { entries: unknown[] }, ctx: { cwd: string }) => {
 		const note = inboxNote(ctx.cwd);
 		if (!note) return;
-		return { entries: [...event.entries, { type: "custom_message" as const, customType: INBOX_TYPE, content: note + noteHint(note), display: true }], continue: true };
+		return { entries: [...event.entries, { type: "custom_message" as const, customType: INBOX_TYPE, content: note, display: true }], continue: true };
 	};
 	// The session is idle while a run ends: a look at the inbox every SIMRA_INBOX_POLL_S seconds starts a turn.
 	let inboxTimer: ReturnType<typeof setInterval> | null = null;
@@ -806,7 +804,7 @@ export default function (pi: ExtensionAPI) {
 				const fresh = inboxFresh(ctx.cwd);
 				if (!fresh) return;
 				// A run counts as told after the send: a send that throws is tried again at the next interval.
-				pi.sendMessage({ customType: INBOX_TYPE, content: fresh.note + noteHint(fresh.note), display: true }, { triggerTurn: true });
+				pi.sendMessage({ customType: INBOX_TYPE, content: fresh.note, display: true }, { triggerTurn: true });
 				fresh.told();
 			} catch {
 				// a look that fails is tried again at the next interval
@@ -835,10 +833,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("before_agent_start", (event) => {
-		const options = event.systemPromptOptions;
-		if (event.messageType === "user") options.selectedTools = groups.promptTools(event.prompt, options.selectedTools);
-		if (!options.customPrompt) options.promptGuidelines.push(...groups.deferredRules(options.selectedTools, options.toolGuidelines));
-		chipDesignPrompt(options);
+		chipDesignPrompt(event.systemPromptOptions);
 	});
 
 	// The state of the logs before a command: the timing step check and the command check read only what the command
@@ -913,10 +908,6 @@ export default function (pi: ExtensionAPI) {
 		];
 		const inbox = inboxNote(ctx.cwd);
 		const notes = [await netlistNote(event, ctx.cwd), ...flowNotes, recordNote, outputNote, answerNote(event, findRoot(ctx.cwd) ?? ctx.cwd, since), inbox === null ? null : `\n${inbox}`, clock?.(Date.now()) ?? null].filter((n): n is string => n !== null);
-		// Adapter help, kernel summaries and errors can also direct the agent to a tool.
-		const ownText = groups.names.has(event.toolName) ? event.content.filter((c) => c.type === "text").map((c) => c.text) : [];
-		const hint = noteHint([...notes, ...ownText].join("\n"));
-		if (hint) notes.push(hint);
 		if (notes.length === 0) return;
 		return { content: [...event.content, ...notes.map((text) => ({ type: "text" as const, text }))], structuredContent: event.structuredContent };
 	});
@@ -953,7 +944,7 @@ export default function (pi: ExtensionAPI) {
 			const message = endGuardMessage(items, left);
 			record(ctx.cwd, { reentry: { at: new Date().toISOString(), items, minutes_left: left } });
 			return {
-				entries: [...event.entries, { type: "custom_message" as const, customType: END_GUARD_TYPE, content: message + noteHint(message), display: true, details: { items } }],
+				entries: [...event.entries, { type: "custom_message" as const, customType: END_GUARD_TYPE, content: message, display: true, details: { items } }],
 				continue: true,
 			};
 		});
@@ -973,7 +964,7 @@ export default function (pi: ExtensionAPI) {
 		pi.on("context", (event) => ({ messages: leanContext(event.messages as Msg[]) as typeof event.messages }));
 	}
 
-	registerTool({
+	pi.registerTool({
 		name: "read_output",
 		label: "Read output",
 		description: [
@@ -1018,7 +1009,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	registerTool({
+	pi.registerTool({
 		name: "state_note",
 		label: "State note",
 		description: [
@@ -1050,7 +1041,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	registerTool({
+	pi.registerTool({
 		name: "record_decision",
 		label: "Record decision",
 		description: [
@@ -1095,7 +1086,7 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: formatRecorded(root, decision) }], details: { id: decision.id, class: decision.class, status: decision.status } };
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "decisions",
 		label: "Decisions",
 		description: [
@@ -1105,6 +1096,7 @@ export default function (pi: ExtensionAPI) {
 			"line DECISION RECORD NOT READ: it can be a class A decision that waits for the owner.",
 		].join("\n"),
 		promptSnippet: "list the recorded decisions, or show one with the answer of the owner",
+		promptGuidelines: ["Use decisions to read the owner's answer."],
 		parameters: Type.Object({
 			id: Type.Optional(Type.String({ description: "Show this decision (default: list all)" })),
 			class: Type.Optional(Type.Array(Type.Union([Type.Literal("A"), Type.Literal("B"), Type.Literal("C")]), { description: "List only these classes" })),
@@ -1159,9 +1151,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// The knowledge ledger: ledger_find, ledger_add and ledger_check (src/ledger.ts).
-	registerLedger(registerTool);
+	registerLedger(pi);
 
-	registerTool({
+	pi.registerTool({
 		name: "run_experiment",
 		label: "Run experiment",
 		description: [
@@ -1241,7 +1233,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 	if (form === "short") {
-		registerTool({
+		pi.registerTool({
 			name: "adapter_help",
 			label: "Adapter help",
 			description: [
@@ -1270,7 +1262,7 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 	}
-	registerTool({
+	pi.registerTool({
 		name: "wait_experiments",
 		label: "Wait for experiments",
 		description: [
@@ -1300,7 +1292,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "run_jobs",
 		label: "Run jobs and wait",
 		description: [
@@ -1345,7 +1337,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "assumption_rows",
 		label: "Assumption rows",
 		description: [
@@ -1354,6 +1346,7 @@ export default function (pi: ExtensionAPI) {
 			"change an assumption: every listed row must be checked again. It runs no tool.",
 		].join("\n"),
 		promptSnippet: "list the requirement rows that depend on an assumption",
+		promptGuidelines: ["Before changing an assumption, use assumption_rows and recheck each affected row."],
 		parameters: Type.Object({
 			id: Type.Optional(Type.String({ description: "The assumption id (default: all)" })),
 			file: Type.Optional(Type.String({ description: "Requirements file relative to the design root (default requirements.json)" })),
@@ -1372,7 +1365,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "em_sparameters",
 		label: "EM S-parameters",
 		description: [
@@ -1410,7 +1403,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "workarounds",
 		label: "Workarounds",
 		description: [
@@ -1431,7 +1424,7 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: formatWorkarounds(list) }], details: { ids: list.map((w) => w.id) } };
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "design_record",
 		label: "Design record",
 		description: [
@@ -1468,7 +1461,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "query_results",
 		label: "Query results",
 		description: [
@@ -1508,7 +1501,7 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: formatQuery(q) }], details: { source: q.source, check: q.check, matched: q.matched, rows: q.rows.length } };
 		},
 	});
-	registerTool({
+	pi.registerTool({
 		name: "check_requirements",
 		label: "Check requirements",
 		description: [
@@ -1527,7 +1520,7 @@ export default function (pi: ExtensionAPI) {
 			"When the owner changes or reverses a decision while the check runs, the summary has the line DECISION CHANGED or",
 			"DECISION REVERSED, also when the status is pass: the check started on the earlier statement. Run it again.",
 			"",
-			groups.all ? REQUIREMENTS_FORMAT : "For the file format and an example, call check_requirements with help true before writing requirements.json.",
+			inlineHelp ? REQUIREMENTS_FORMAT : "For the file format and an example, call check_requirements with help true before writing requirements.json.",
 		].join("\n"),
 		promptSnippet: "run the experiments in requirements.json and compare each measurement with its limit",
 		promptGuidelines: [

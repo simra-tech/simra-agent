@@ -1201,37 +1201,15 @@ A system prompt that you give to pi (`--system-prompt` or `.pi/SYSTEM.md`) stays
 
 ### Tools at session start
 
-pi 1.5.0 loads a deferred tool on demand. Call `tool_search` with its exact name as `query` and `limit: 1`.
-The next model call can use it. Simra uses pi's search and adds tools with `setActiveTools`, so a search keeps
-the other active tools. When the host omits search (for example `pi -ne`), Simra loads pi's public search extension.
+Simra declares all 19 tools before the first model call. A model can read an output, record evidence or
+check the ledger directly, even in a new design. The extension keeps its declarations fixed throughout the
+session so a tool lookup never adds a round trip or changes the provider's cache prefix.
 
-| Design at startup | Simra tools declared |
-| --- | --- |
-| Every root | `run_experiment`, `adapter_help`, `wait_experiments`, `record_decision`, `state_note`, `design_record` |
-| `requirements.json` exists | `check_requirements`, `assumption_rows`, `query_results` |
-| A block has a `vectors/` directory | `vectors`, `claim_vector` |
-| `simra/ledger/` exists | `ledger_find`, `ledger_add`, `ledger_check` |
-| `simra/decisions/` has a JSON record, including a damaged one | `decisions` |
-| The design names an EM adapter | `em_sparameters` |
-| On demand in every root | `read_output`, `run_jobs`, `workarounds` |
-
-The groups add together. The vector search walks block directories and skips hidden directories, dependencies
-and `simra/` records. For EM, a root JSON file (including the site configuration), `README.md`, `task.md` or the
-user prompt can name openEMS or `em_sparameters`. A configured adapter with both `simulate` and `merge` also counts.
-Tool rules stay in the start prompt. A note that refers to a deferred tool gives the search step.
-Set `SIMRA_TOOL_GROUPS=all` to start with all registered Simra tools and the earlier inline help.
-
-| Design root | Mode | Simra tools + search | Definition characters | Guideline characters |
-| --- | --- | ---: | ---: | ---: |
-| Empty or requirements only | Before grouping | 19 + 0 | 41,438 | 5,540 |
-| Empty | Grouped | 6 + 1 | 10,851 | 5,783 |
-| Requirements only | Grouped | 9 + 1 | 15,547 | 5,783 |
-
-These counts use the shipped adapters. Definitions sum the compact JSON of each tool's name, description and
-parameters. Search contributes 615 characters. Guidelines sum the distinct Simra rule strings, including the
-search instructions. Both counts exclude snippets, pi's other tools and provider formatting. The empty-root
-test allows 11,000 definition characters including search. Model tokens, cache use, scores and time with tool groups
-were **not run**.
+The default declarations take 30,418 characters with the shipped adapters. The test budget is under 31,000
+characters, counting the compact JSON of each tool's name, description and parameters. This excludes pi's
+tools, prompt rules and provider formatting. Call `adapter_help` for operation details and
+`check_requirements` with `help: true` for the requirements format and example.
+`SIMRA_TOOL_GROUPS=all` also declares every tool and includes the earlier inline help (41,611 characters).
 
 ## Netlist check
 

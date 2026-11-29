@@ -8,8 +8,8 @@ import { addRecords, checkLedger, findRecords, findRoot, formatAddedList, format
 const TYPES = ["result", "rejection", "assumption", "open-question", "correction"];
 const LEVELS = ["measured", "simulated", "arithmetic", "literature", "not run"];
 
-export function registerLedger(registerTool: ExtensionAPI["registerTool"]): void {
-	registerTool({
+export function registerLedger(pi: ExtensionAPI): void {
+	pi.registerTool({
 		name: "ledger_find",
 		label: "Ledger find",
 		description: [
@@ -38,7 +38,7 @@ export function registerLedger(registerTool: ExtensionAPI["registerTool"]): void
 		},
 	});
 
-	registerTool({
+	pi.registerTool({
 		name: "ledger_add",
 		label: "Ledger add",
 		description: [
@@ -107,7 +107,7 @@ export function registerLedger(registerTool: ExtensionAPI["registerTool"]): void
 		},
 	});
 
-	registerTool({
+	pi.registerTool({
 		name: "ledger_check",
 		label: "Ledger check",
 		description: [

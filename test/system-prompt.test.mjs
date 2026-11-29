@@ -68,8 +68,10 @@ test("pi sends the chip-design preamble, the tools and their rules, and no pi do
 	assert.ok(prompt.startsWith(SIMRA_PREAMBLE), `the prompt does not start with the preamble:\n${prompt}`);
 	assert.doesNotMatch(prompt, /operating inside pi|Pi documentation|<docs>/);
 	assert.match(prompt, /<tools>\n[^]*- run_experiment: run and record one simulation[^]*\n<\/tools>/);
-	assert.doesNotMatch(prompt, /- check_requirements: run the experiments in requirements\.json/);
-	assert.match(prompt, /- tool_search: Search for tools/);
+	assert.match(prompt, /- check_requirements: run the experiments in requirements\.json/);
+	assert.match(prompt, /- Use decisions to read the owner's answer\./);
+	assert.match(prompt, /- Before changing an assumption, use assumption_rows and recheck each affected row\./);
+	assert.doesNotMatch(prompt, /- tool_search:|To load .*call tool_search/);
 	assert.match(prompt, /<tools>\n[^]*- wait_experiments: wait for detached experiments and give their summaries[^]*\n<\/tools>/);
 	assert.match(prompt, /<rules>\n[^]*- For a run that takes minutes, or for independent runs, start them with run_experiment detached and wait_experiments; do not poll with sleep, tail or log reads\.\n[^]*<\/rules>/);
 	assert.doesNotMatch(prompt, /run_experiment: run_experiment|check_requirements: check_requirements/);
