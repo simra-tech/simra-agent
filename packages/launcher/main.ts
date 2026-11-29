@@ -19,6 +19,9 @@ const COMMANDS = `Simra commands:
   simra inbox                       List the detached runs that ended and that nobody read, and the heavy-job lock
   simra show <id> [--json]          Show the summary of an experiment
   simra list                        List the experiments of the design
+  simra decide <decision.json>      Record a decision; class A waits for the owner
+  simra decision list|show|answer   List the decisions, show one, or give the answer of the owner
+  simra digest [--since <time>]     Show the decisions, the failed or changed pass rules and the checks that did not run
   simra record [<path>...]          Show the checks of each file of record
   simra check                       Check the design against requirements.json
   simra assumptions [<id>]          List the assumptions of requirements.json and the rows that depend on them
