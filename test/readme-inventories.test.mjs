@@ -18,3 +18,11 @@ test("adapter operation inventories match their manifests", () => {
 	const names = [...bullets.matchAll(/^- `([^`]+)`:/gm)].map((match) => match[1]).sort();
 	assert.deepEqual(names, operations("xyce"));
 });
+
+test("the digital control row lists the Icarus vector operation among available tools", () => {
+	const row = read("README.md").split("\n").find((line) => line.startsWith("| Digital control |"));
+	const [, , shipped, missing] = row.split("|");
+	assert.match(shipped, /`iverilog`/);
+	for (const op of operations("iverilog")) assert.ok(codeNames(shipped).includes(op));
+	assert.doesNotMatch(missing, /Icarus|iverilog/i);
+});
