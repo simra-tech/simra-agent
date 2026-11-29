@@ -52,3 +52,22 @@ test("makeWorkspace requires task inputs and accepts an absent local override", 
 	runner.makeWorkspace(dir, task, ws);
 	assert.equal(readFileSync(join(ws, "src/top.v"), "utf8"), "module top; endmodule");
 });
+
+test("prepare reuses a workspace only for the same simulator settings", (t) => {
+	const dir = temp(t);
+	const task = { name: "counter", environment: "eda", files: { "simra.config.json": "config.json", "simra.local.json": "site.json" }, prepare: { script: "prep.sh" } };
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ environments: { eda: { kind: "container", image: "fixture" } } }));
+	writeFileSync(join(dir, "prep.sh"), "true");
+	function prepare(run, cpus, corner) {
+		writeFileSync(join(dir, "site.json"), JSON.stringify({ environments: { eda: { env: { CORNER: corner } } } }));
+		const ws = join(dir, run, "ws");
+		const env = runner.makeWorkspace(dir, task, ws, cpus);
+		const result = runner.prepareWorkspace({ taskDir: dir, task, ws, prepDir: join(dir, run, "prep"), cacheRoot: join(dir, "cache"), engine: "true", imageId: "fixture", env });
+		assert.match(readFileSync(join(ws, "sim.sh"), "utf8"), new RegExp(`CORNER=${corner} taskset -c ${cpus}`));
+		return result.cached;
+	}
+	assert.equal(prepare("a", "0", "slow"), false);
+	assert.equal(prepare("b", "1", "slow"), false);
+	assert.equal(prepare("c", "1", "fast"), false);
+	assert.equal(prepare("d", "1", "fast"), true);
+});

@@ -233,7 +233,7 @@ export function makeWorkspace(taskDir, task, ws, cpus = null) {
 	const env = loadConfig(ws).environments[task.environment];
 	if (!env || env.kind !== "container") throw new Error(`environment "${task.environment}" must be a container environment`);
 	// --cpus: the CPU list of this run in place of the list of the task environment (for runs side by side).
-	if (cpus) env.cpus = cpus;
+	env.cpus = cpus ?? env.cpus ?? ownCpus() ?? undefined;
 	// In the sandbox, the task environment is the container itself.
 	const inside = { kind: "local", ...(env.cpus ? { cpus: env.cpus } : {}) };
 	writeFileSync(join(ws, "simra.local.json"), `${JSON.stringify({ environments: { [task.environment]: inside } }, null, 2)}\n`);
@@ -247,13 +247,13 @@ export function makeWorkspace(taskDir, task, ws, cpus = null) {
 	return env;
 }
 
-/** The cache key of a prepared workspace: the image, the script and the files of the prepare step, and the task files. */
-export function prepareKey(taskDir, task, imageId) {
-	const h = createHash("sha256").update(imageId);
+/** The cache key of a prepared workspace: the image, prepare inputs, task files, CPU list and simulator environment. */
+export function prepareKey(taskDir, task, imageId, env) {
+	const h = createHash("sha256").update(JSON.stringify([imageId, task.environment, env.cpus ?? null, sandboxToolEnv(env), simScript(env)]));
 	const add = (name, src) => h.update(`\0${name}\0`).update(existsSync(resolve(taskDir, src)) ? readFileSync(resolve(taskDir, src)) : "");
 	add(basename(task.prepare.script), task.prepare.script);
 	for (const [name, src] of Object.entries(task.prepare.files ?? {}).sort()) add(name, src);
-	for (const [name, src] of Object.entries(task.files).sort()) if (!/simra\.local\.json$/.test(name)) add(name, src);
+	for (const [name, src] of Object.entries(task.files).sort()) if (name !== "simra.local.json") add(name, src);
 	return h.digest("hex").slice(0, 16);
 }
 
@@ -263,7 +263,7 @@ export function prepareKey(taskDir, task, imageId) {
  * are kept. Returns { cached, key, duration_s }. Throws when the script fails.
  */
 export function prepareWorkspace({ taskDir, task, ws, prepDir, cacheRoot, engine, imageId, env }) {
-	const key = prepareKey(taskDir, task, imageId);
+	const key = prepareKey(taskDir, task, imageId, env);
 	const kept = join(cacheRoot, `${task.name}-${key}`);
 	const started = Date.now();
 	if (existsSync(join(kept, "ws"))) {
@@ -639,8 +639,6 @@ async function main() {
 	const cpuList = opt("--cpus", null);
 	if (cpuList !== null && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(cpuList)) throw new Error(`--cpus is a CPU list such as 0-1 or 2,3, not "${cpuList}"`);
 	const env = makeWorkspace(taskDir, task, ws, cpuList);
-	// The CPUs of the run: the list of the task environment, or else the CPU list of this process.
-	if (!env.cpus) env.cpus = ownCpus() ?? undefined;
 	const engine = env.engine ?? "podman";
 	const imageId = containerImageId(engine, env.image);
 	if (env.image_id && env.image_id !== imageId) throw new Error(`image ${env.image} is ${imageId}, expected ${env.image_id}`);
