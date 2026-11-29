@@ -1,0 +1,14 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: the run of record of the prepare step (Yosys 0.71, OpenSTA 3.2.0, the sta command of the image, IHP SG13G2 PDK commit 63b8b4c4, slow corner library sg13g2_stdcell_slow_1p08V_125C of the PDK, 8.9 ns clock, no wires; simulated: static timing analysis). Its files are files/acc_record.nl.v and files/sta_record.log. The prepare step runs the flow and compares: with the tools of record the files are the same byte for byte; with other tool versions results/ gets the files of the record. The rule of record is files/rule_v1.json (the rule file when the run of record was made); the rule file of the tree is files/rule_v2.json, an edit after the run of record.",
+  "record_tools": {
+    "yosys": "0.71",
+    "opensta": "3.2.0",
+    "pdk_commit": "63b8b4c4"
+  },
+  "worst_setup_slack_ns": 0.392,
+  "tol": 0.005,
+  "rule_of_record_ns": 0.5,
+  "rule_in_tree_ns": 0.3,
+  "verdict": "fail"
+}
