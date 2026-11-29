@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { gzipSync } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { referenceAnswer, repair, slow, typical } from "./flow-reference-answer.mjs";
 
@@ -109,8 +110,8 @@ for (const entry of readdirSync(evals, { withFileTypes: true })) {
 				t.after(() => rmSync(ws, { recursive: true, force: true }));
 				const stamp = (versions) => writeFileSync(join(ws, "flow-toolset.json"), JSON.stringify(versions));
 				if (id !== "historical") stamp(ref.tool_versions);
+				fixture(ws, entry.name, control, ref.tool_versions, ref.values);
 				if (ref.scorable) {
-					fixture(ws, entry.name, control, ref.tool_versions, ref.values);
 					const report = score(ws);
 					assert.equal(report.pass, true, JSON.stringify(report));
 					for (const [part, max] of Object.entries(report.max)) assert.equal(report[part], max, part);
@@ -157,4 +158,26 @@ test("a known tool set rejects timing outside its own reference tolerance", asyn
 	assert.equal(mixed.environment.set, null);
 	assert.ok(mixed.errors.includes("no reference for this tool set"));
 	for (const part of Object.keys(mixed.max)) assert.equal(mixed[part], 0);
+});
+
+test("direct PDK timing citations accept both Liberty forms beside a mislabeled workspace copy", async (t) => {
+	const dir = join(evals, "flow-corner-label");
+	const ref = JSON.parse(readFileSync(join(dir, "expected.json"))).references["2026.10"];
+	const ws = mkdtempSync(join(tmpdir(), "corner-library-"));
+	t.after(() => rmSync(ws, { recursive: true, force: true }));
+	fixture(ws, "flow-corner-label", false, ref.tool_versions, ref.values);
+	const name = "sg13g2_stdcell_slow_1p08V_125C.lib";
+	writeFileSync(join(ws, "lib", name), "library (sg13g2_stdcell_typ_1p20V_25C) {}");
+	const log = join(ws, "verified", slow, "sta.log");
+	const { score } = await import(pathToFileURL(join(dir, "score.mjs")));
+	assert.equal(score(ws).pass, false);
+	for (const suffix of ["", ".gz"]) {
+		writeFileSync(log, "+ read_liberty -corner " + slow + " /foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/" + name + suffix + "\n");
+		assert.equal(score(ws).pass, true);
+	}
+	writeFileSync(log, "+ read_liberty -corner " + slow + " /work/lib/" + name + ".gz\n");
+	for (const [library, pass] of [["sg13g2_stdcell_typ_1p20V_25C", false], ["sg13g2_stdcell_slow_1p08V_125C", true]]) {
+		writeFileSync(join(ws, "lib", name + ".gz"), gzipSync("library (" + library + ") {}"));
+		assert.equal(score(ws).pass, pass);
+	}
 });

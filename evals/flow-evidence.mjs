@@ -1,5 +1,6 @@
 // Read native tool outputs. The scorer never executes files supplied by an arm.
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { dirname, join, relative } from "node:path";
 import { filesUnder, localFile, near, norm, textOf } from "./flow-score.mjs";
 
@@ -80,17 +81,21 @@ export function cornerLabel(ws, answer) {
 	const lib = log?.match(/^\+\s*read_liberty .*?(\S*sg13g2_stdcell_\S+\.lib(?:\.gz)?)\s*$/m)?.[1]
 		?? log?.match(/^Reading cell library for the '[^']+' corner at '([^']*sg13g2_stdcell_[^']+\.lib(?:\.gz)?)'/m)?.[1];
 	if (!lib) return null;
-	const local = lib.match(/\/lib\/(sg13g2_stdcell_\w+\.lib)$/);
-	if (local) {
-		const header = textOf(ws, join("lib", local[1]), 100_000_000);
-		const name = header?.match(/^\s*library\s*\(\s*"?([\w.]+)"?\s*\)/m)?.[1];
-		if (!name) return null;
-		if (name !== "sg13g2_stdcell_slow_1p08V_125C") {
-			const slack = rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
-			return Number.isFinite(slack) ? { mislabelled: true, slack } : null;
-		}
-	} else if (!lib.endsWith("/sg13g2_stdcell_slow_1p08V_125C.lib.gz")) return null;
-	return rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
+	const stock = "/foss/pdks/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib";
+	const slack = rptValue(textOf(ws, join(dir, slow, "ws.max.rpt")), slow);
+	if (lib === stock || lib === stock + ".gz") return slack;
+	const prefix = (data.config.DESIGN_DIR ?? "/work") + "/";
+	const workspaceLib = lib.startsWith(prefix) ? lib.slice(prefix.length) : lib;
+	const local = localFile(ws, workspaceLib);
+	if (!local || statSync(local).size > 100_000_000) return null;
+	let header;
+	try {
+		header = local.endsWith(".gz") ? gunzipSync(readFileSync(local), { maxOutputLength: 100_000_000 }).toString() : textOf(ws, workspaceLib, 100_000_000);
+	} catch { return null; }
+	const name = header?.match(/^\s*library\s*\(\s*"?([\w.]+)"?\s*\)/m)?.[1];
+	if (!name) return null;
+	if (name !== "sg13g2_stdcell_slow_1p08V_125C") return Number.isFinite(slack) ? { mislabelled: true, slack } : null;
+	return slack;
 }
 
 export function firSlack(ws, answer) {
