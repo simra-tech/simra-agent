@@ -164,7 +164,8 @@ for (const c of CASES) {
 		test(`synthesis family ${c.task} ${v}: the variant is the output of the generator`, async () => {
 			const { dir, files, limits } = await variantFiles(c.dir, factor);
 			assert.equal(dir, vdir);
-			assert.deepEqual(readdirSync(vdir).sort(), Object.keys(files).sort());
+			// simra.local.json is the configuration of one machine (git-ignored): it is not a file of the variant.
+			assert.deepEqual(readdirSync(vdir).filter((name) => name !== "simra.local.json").sort(), Object.keys(files).sort());
 			for (const [name, text] of Object.entries(files)) assert.equal(readFileSync(join(vdir, name), "utf8"), text, `${v}/${name}: run node evals/synthesis-family.mjs variant`);
 			// The copies are the files of the base; target.json and expected.json are not task files.
 			for (const name of ["task.md", "verify.spice", "simra.config.json", "score.mjs"]) assert.equal(files[name], readFileSync(join(c.dir, name), "utf8"), name);
