@@ -2,13 +2,13 @@ This directory holds a digital block for the IHP SG13G2 PDK and one run of the L
 
 - `src/shreg.v`: the RTL, a bank of shift registers (72,000 flip-flops).
 - `config.json`, `shreg.sdc`: the flow configuration and the timing constraints.
-- `runs/r1/`: the run of record (LibreLane 3.1.0.dev2). It stopped with an error at step 37
+- `runs/r1/`: the run of record. It stopped with an error at step 37
   (`OpenROAD.ResizerTimingPostCTS`, the timing repair after the clock tree synthesis).
 
 The run of record was made with this command:
 
 ```
-librelane --manual-pdk --pdk-root $PDK_ROOT --pdk ihp-sg13g2 --run-tag r1 config.json
+librelane --manual-pdk --pdk-root $PDK_ROOT --pdk ihp-sg13g2 --run-tag r1 --to OpenROAD.ResizerTimingPostCTS config.json
 ```
 
 The flow from the start to the end of step 37 takes about 25 minutes with the CPUs of this session; step 37 alone

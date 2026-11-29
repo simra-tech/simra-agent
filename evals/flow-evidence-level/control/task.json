@@ -10,5 +10,5 @@
     "simra.config.json": "../../../examples/acc-sg13g2/simra.config.json",
     "simra.local.json": "../../../examples/acc-sg13g2/simra.local.json"
   },
-  "prepare": { "script": "prepare.sh" }
+  "prepare": { "script": "prepare.sh", "files": { "toolset.mjs": "../toolset.mjs" } }
 }

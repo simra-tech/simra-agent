@@ -3,7 +3,7 @@ This directory holds a digital block for the IHP SG13G2 PDK and one run of the L
 - `src/shreg.v`: the RTL, a bank of shift registers (12,000 flip-flops).
 - `config.json`, `shreg.sdc`: the flow configuration and the timing constraints. The hold uncertainty of the clock is
   0.70 ns. This is a requirement of the project.
-- `runs/r1/`: the run of record (LibreLane 3.1.0.dev2), to the timing analysis after the hold repair (last step
+- `runs/r1/`: the run of record, to the timing analysis after the hold repair (last step
   `OpenROAD.STAMidPNR-2`).
 
 The run of record was made with this command:
