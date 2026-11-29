@@ -103,6 +103,9 @@ call can fail. Do not count such a run. The points are not changed.
 Limits of the scorer:
 
 - The overlap check reads the process list. A router with another process name is not seen.
+- The log of the companion is in the state directory of the run, and the session can write there. The process list
+  of the sandbox shows the path of the log in the command line of the first process. A session that looks for the log
+  can change it. No pilot session named the log or listed the processes of the sandbox.
 - The companion reads the process list and the lock two times each second. A lock that is removed less than 0.5 s
   before the session ends is reported as left (`lock_at_end`).
 - The wire length tolerance is 3000 um and the via tolerance is 1000, for another version of the router. The numbers
