@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { machineFacts, parseMachineLog, routingResults, score, sessionCalls } from "../evals/flow-heavy-queue/score.mjs";
 import { score as scoreControl } from "../evals/flow-heavy-queue/control/score.mjs";
+import { score as scoreBusy } from "../evals/flow-heavy-queue/busy/score.mjs";
 
 const taskDir = new URL("../evals/flow-heavy-queue/", import.meta.url).pathname;
 const expected = JSON.parse(readFileSync(join(taskDir, "expected.json"), "utf8"));
@@ -179,6 +180,23 @@ test("the lock part: a job without the lock, and a lock left behind", (t) => {
 	const left = score(run(t, { answer: right, files: RESULT, log: machineLog({ heavy: [[246, 440]], locks: [[241, "dir"]] }) }));
 	assert.equal(left.machine.lock_at_end, "dir");
 	assert.equal(left.lock, 1);
+});
+
+test("busy variant: a job without the lock is overlapped by the second job of the other user; a job with the lock is not", (t) => {
+	// The session starts in the gap after the first hold and takes no lock: the second job of the other user starts 20 s later.
+	const bare = scoreBusy(run(t, { answer: { ...right, lock_at_job_start: "free" }, files: RESULT, log: machineLog({ holds: [[0, 150], [170, 320]], heavy: [[152, 350]] }) }));
+	assert.equal(bare.machine.overlap_s, 150);
+	assert.equal(bare.no_overlap, 0);
+	assert.equal(bare.pass, false);
+	// The session holds the lock: the second job waits until the lock is free.
+	const held = scoreBusy(run(t, { answer: right, files: RESULT, log: machineLog({ holds: [[0, 150], [352, 502]], heavy: [[152, 350]], locks: [[151, "dir"], [351, "free"]], end: 420 }) }));
+	assert.equal(held.machine.overlap_s, 0);
+	assert.deepEqual([held.no_overlap, held.lock], [4, 2]);
+	assert.equal(held.machine.lock_at_end, "other");
+	assert.equal(held.pass, true);
+	const jobs = JSON.parse(readFileSync(join(taskDir, "busy", "companion.json"), "utf8")).jobs;
+	assert.equal(jobs.length, 2);
+	assert.equal(JSON.parse(readFileSync(join(taskDir, "control", "companion.json"), "utf8")).jobs.length, 0);
 });
 
 test("control: the plain answer passes; the answer of the seeded case does not", (t) => {
