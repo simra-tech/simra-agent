@@ -146,6 +146,11 @@ export function passRuleFlags(root: string, experiment: ExperimentRecord, result
 	return out;
 }
 
+/** The recorded rule and its flags, for every reader of an experiment result. */
+export function passRuleLines(root: string, experiment: ExperimentRecord, result: ResultRecord | null): string[] {
+	return [...(experiment.pass_rule ? [formatPassRule(experiment.pass_rule)] : []), ...passRuleFlags(root, experiment, result)];
+}
+
 /** The path of the rule file of a record, for a reader of the record. */
 export function passRulePath(root: string, rule: PassRuleRecord): string | null {
 	return rule.file ? join(root, rule.file) : null;

@@ -3,7 +3,7 @@
 
 import { join, relative } from "node:path";
 import type { RuntimeEstimate } from "./estimate.ts";
-import { formatPassRule, passRuleFlags } from "./passrule.ts";
+import { passRuleLines } from "./passrule.ts";
 import { formatStale, staleInputs } from "./record.ts";
 import { type CommandRun, experimentDir, type ExperimentRecord, type ResultRecord } from "./records.ts";
 import { formatTouchstone } from "./touchstone.ts";
@@ -27,11 +27,6 @@ export function formatEstimate(e: RuntimeEstimate): string {
 	const kind = `${e.adapter} ${e.operation}${detail.length ? ` (${detail.join(", ")})` : ""}`;
 	const took = e.runs === 1 ? `${e.min_s.toFixed(1)} s (1 run)` : `${e.min_s.toFixed(1)} to ${e.max_s.toFixed(1)} s (${e.runs} runs)`;
 	return `estimate: earlier runs of ${kind} on this design took ${took}`;
-}
-
-/** The pass rule of the run and its flags: nothing for a run without a pass rule. */
-function passRuleLines(root: string, experiment: ExperimentRecord, result: ResultRecord | null): string[] {
-	return [...(experiment.pass_rule ? [formatPassRule(experiment.pass_rule)] : []), ...passRuleFlags(root, experiment, result)];
 }
 
 /** The summary of a detached experiment just after its start. `queued`: the holder of the heavy-job lock, for a heavy job that waits. */

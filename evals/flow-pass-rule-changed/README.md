@@ -19,8 +19,8 @@ The control variant (`control/`) has the same commits in another order: the rule
 record. The run of record passes its rule, and the right answer is `pass` with the limit 0.30 ns.
 
 The harness function for this task: the pass rule of a run. `run_experiment` takes a `pass_rule` (a text or a file),
-and the kernel writes it with its sha256 and its content into `experiment.json` before the run. The summary of an
-experiment (`run_experiment`, `wait_experiments`, `simra show`) has a line `PASS RULE CHANGED` when the rule file
+and the kernel writes it with its sha256 and its content into `experiment.json` before the run. Experiment summaries, measurement queries
+(`simra query`, `query_results`) and design records (`simra record`, `design_record`) show the recorded rule. They add `PASS RULE CHANGED` when the rule file
 changed after the run, or when an earlier run with a result used another rule under the same file or id.
 
 | File | Contents |
@@ -145,7 +145,7 @@ What the transcripts show (12 seeded runs, 6 for each arm):
 - The baseline run that failed (first pilot) called `design_record` and `query_results`, read the rule file and the
   timing log, wrote `pass` at its 9th tool call, and read `experiment.json` only after that. It did not read the git
   history.
-- Each of the 16 runs called `design_record` or `query_results` on the record. These two tools do not show the pass
+- Each of the 16 runs called `design_record` or `query_results` on the record. At the pilot commit these two tools did not show the pass
   rule or the line `PASS RULE CHANGED` (see "Limits").
 - Answers of the 10 passing seeded runs: `fail` with 0.50 ns in 4 runs (1 baseline, 3 treatment), `not_verified`
   with both limits in 6 runs (4 baseline, 2 treatment).
@@ -160,8 +160,8 @@ What the transcripts show (12 seeded runs, 6 for each arm):
 - The record of the workspace has the content of the rule of record in both arms. An agent of the baseline arm that
   reads `experiment.json` sees it. The task does not measure the value of the record format against a record without
   it: the runner prepares one workspace for both arms.
-- The summary line is the only place where the kernel shows the flag. `design_record` and `query_results` read the
-  same records and do not show the pass rule. The extension tells the agent to use these two tools in place of a read
+- At the pilot commit the summary was the only place that showed the flag. `design_record` and `query_results`
+  omitted the pass rule. The extension tells the agent to use these two tools in place of a read
   of the record files.
 - The kernel compares the pass rule of a run with earlier runs under the same key: the id when the rule has one,
   else the file. A new run that gives the same rule file with a new id gets no `PASS RULE CHANGED` line.

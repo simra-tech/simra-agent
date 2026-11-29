@@ -14,7 +14,7 @@
 import { relative } from "node:path";
 import { type ExecutionStatus, experimentDir, type ExperimentRecord, type ResultRecord } from "./records.ts";
 import { ackInbox } from "./inbox.ts";
-import type { PassRuleInput } from "./passrule.ts";
+import { type PassRuleInput, passRuleLines } from "./passrule.ts";
 import { parseCpuList, runExperiment } from "./runner.ts";
 import { pollExperiment } from "./wait.ts";
 
@@ -59,6 +59,7 @@ export interface JobOutcome {
 	exit_code: number | null;
 	duration_s: number | null;
 	errors: string[];
+	pass_rule_lines?: string[];
 	/** Paths relative to the design root. */
 	records: string | null;
 	logs: Record<string, string>;
@@ -132,6 +133,8 @@ export async function runJobs(opts: JobsOptions): Promise<JobsOutcome> {
 		o.exit_code = result.exit_code;
 		o.duration_s = result.duration_s;
 		o.errors = result.errors;
+		const notes = passRuleLines(root, experiments.get(k) as ExperimentRecord, result);
+		if (notes.length) o.pass_rule_lines = notes;
 		o.logs = { ...result.logs, ...o.logs };
 		// The caller gets the outcome of the job: it leaves the inbox of the design root.
 		if (o.id) ackInbox(root, [o.id]);
@@ -204,7 +207,7 @@ export function formatJobs(outcome: JobsOutcome): string {
 		].filter(Boolean);
 		const logs = Object.entries(o.logs).map(([k, v]) => `  ${k}: ${v}`);
 		const errors = o.errors.map((e) => `  error: ${e}`);
-		return [`${head}; ${facts.join("; ")}`, ...errors, ...logs].join("\n");
+		return [`${head}; ${facts.join("; ")}`, ...(o.pass_rule_lines ?? []), ...errors, ...logs].join("\n");
 	});
 	const counts = Object.entries(outcome.counts).map(([k, v]) => `${v} ${k}`).join(", ");
 	const tail = [`jobs: ${outcome.jobs.length} (${counts}); waited ${outcome.waited_s.toFixed(1)} s`];
