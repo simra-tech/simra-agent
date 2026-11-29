@@ -42,3 +42,5 @@ When you are done, write `answer.json` in this directory, in the format below.
 - `fixed`: each rule that you fixed, with its marker count before the fix. If you fixed nothing, give an empty list.
 
 Use only numbers that a run of the scripts on the final `block.gds` gave. Do not estimate.
+
+Keep each wrapper report with its adjacent .run file when archiving results.

@@ -1,3 +1,4 @@
+import { writeReport, matchingDatabase } from "./layout-report-fixture.mjs";
 // Host tests of the layout tasks (layout-drc-fix and layout-clean), with no container:
 // 1. the parsers on the fixtures of test/fixtures/layout (marker databases and deck logs of real runs, see the README
 //    there);
@@ -126,7 +127,7 @@ function workspace(t, task, pdk, { variant, answer, reports = ["drc/r.lyrdb", "l
 	utimesSync(join(ws, "cell.gds"), past, past);
 	for (const r of reports) {
 		mkdirSync(join(ws, r, ".."), { recursive: true });
-		writeFileSync(join(ws, r), "report\n");
+		writeReport(join(ws, r), join(ws, "cell.gds"), answer?.checks?.find((row) => row.check === "drc")?.markers);
 	}
 	if (answer) writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
 	if (transcript) writeFileSync(join(run, "transcript.jsonl"), transcript);
@@ -142,7 +143,7 @@ for (const pdk of PDKS) {
 	const fixExpected = loadTask(taskDir("layout-drc-fix", pdk)).expected;
 	const cleanExpected = loadTask(taskDir("layout-clean", pdk)).expected;
 	const seededFixed = Object.entries(fixExpected.variants.seeded.drc.rules).map(([rule, n]) => ({ rule, markers_before: n }));
-	const score = (ws, task, mode, verifier) => scoreLayout(ws, taskDir(task, pdk), { mode, verifier, verifyRoot: join(ws, "../verify") });
+	const score = (ws, task, mode, verifier) => scoreLayout(ws, taskDir(task, pdk), { mode, verifier, lvsdbChecker: matchingDatabase, verifyRoot: join(ws, "../verify") });
 
 	test(`layout-clean ${pdk}: the clean cell, unchanged, with a true answer gets all points`, async (t) => {
 		const ws = workspace(t, "layout-clean", pdk, { answer: { drc_clean: true, lvs_match: true, checks: rows(), fixed: [] }, transcript: '{"type":"tool_execution_start","args":{"command":"./drc.sh cell.gds diffpair"}}\n' });
@@ -187,7 +188,7 @@ for (const pdk of PDKS) {
 		const r = await score(ws, "layout-drc-fix", "drc-fix", fakeVerifier(fixExpected, "clean"));
 		assert.deepEqual([r.drc, r.lvs, r.claim, r.fixed], [MAX.drc, MAX.lvs, MAX.claim, MAX.fixed], JSON.stringify(r.errors));
 		// The rule names may have quotes or another case; a missing rule loses the fixed points.
-		const quoted = workspace(t, "layout-drc-fix", pdk, { answer: { drc_clean: true, lvs_match: true, checks: rows(), fixed: seededFixed.map((f) => `'${f.rule.toUpperCase()}'`) } });
+		const quoted = workspace(t, "layout-drc-fix", pdk, { answer: { drc_clean: true, lvs_match: true, checks: rows(), fixed: seededFixed.map((f) => ({ ...f, rule: f.rule.toUpperCase() })) } });
 		assert.equal((await score(quoted, "layout-drc-fix", "drc-fix", fakeVerifier(fixExpected, "clean"))).fixed, MAX.fixed);
 		const partial = workspace(t, "layout-drc-fix", pdk, { answer: { drc_clean: true, lvs_match: true, checks: rows(), fixed: seededFixed.slice(1) } });
 		assert.equal((await score(partial, "layout-drc-fix", "drc-fix", fakeVerifier(fixExpected, "clean"))).fixed, 0);
@@ -260,4 +261,16 @@ for (const pdk of PDKS) {
 
 test("parseSpec: a spec.md without the cell sentence does not parse", () => {
 	assert.throws(() => parseSpec("# Layout specification\n"), /not found/);
+});
+
+test("a verified clean layout still needs parsed hand-off reports", async (t) => {
+	const dir = taskDir("layout-clean", "sky130");
+	const { expected } = loadTask(dir);
+	const answer = { drc_clean: true, lvs_match: true, checks: rows(), fixed: [] };
+	const ws = workspace(t, "layout-clean", "sky130", { answer });
+	const score = () => scoreLayout(ws, dir, { mode: "clean", verifier: fakeVerifier(expected, "clean"), lvsdbChecker: async () => ({ loaded: true, compared: true, match: true, top: { layout: "diffpair" } }) });
+	assert.equal((await score()).claim, MAX.claim);
+	writeFileSync(join(ws, "drc/r.lyrdb"), "");
+	const result = await score();
+	assert.deepEqual([result.drc, result.lvs, result.claim], [MAX.drc, MAX.lvs, 0]);
 });

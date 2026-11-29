@@ -1,3 +1,4 @@
+import { writeReport, matchingDatabase } from "./layout-report-fixture.mjs";
 // Host tests of the layout block tasks (layout-block-fix and layout-false-pass), with no container:
 // 1. the parsers on the fixtures of test/fixtures/layout (the marker databases of the seeded block, and the output
 //    of the broken LVS wrapper of layout-false-pass, from real runs);
@@ -136,16 +137,16 @@ function workspace(t, task, pdk, { answer, transcript, experiments = {} } = {}) 
 	utimesSync(join(ws, "block.gds"), past, past);
 	for (const r of Object.values(REPORTS[pdk])) {
 		mkdirSync(join(ws, r, ".."), { recursive: true });
-		writeFileSync(join(ws, r), "report\n");
+		writeReport(join(ws, r), join(ws, "block.gds"), answer?.checks?.find((row) => row.check === "drc")?.markers);
 	}
 	// Experiments of the klayout adapter: { <id>: <operation> }, each with its records and the database it gives.
 	for (const [id, operation] of Object.entries(experiments)) {
 		const dir = join(ws, "simra/experiments", id);
 		mkdirSync(join(dir, "work", operation), { recursive: true });
 		const db = `simra/experiments/${id}/work/${operation}/block.${operation === "drc" ? "lyrdb" : "lvsdb"}`;
-		writeFileSync(join(ws, db), "database\n");
+		writeReport(join(ws, db), join(ws, "block.gds"));
 		writeFileSync(join(dir, "experiment.json"), JSON.stringify({ id, adapter: { name: "klayout" }, operation }));
-		writeFileSync(join(dir, "result.json"), JSON.stringify({ id, status: "completed", outputs: [{ path: db }, { path: `simra/experiments/${id}/work/${operation}.log` }] }));
+		writeFileSync(join(dir, "result.json"), JSON.stringify({ id, status: "completed", input_files: { files: [{ path: "block.gds", sha256: sha256(join(ws, "block.gds")) }] }, outputs: [{ path: db, sha256: sha256(join(ws, db)) }, { path: `simra/experiments/${id}/work/${operation}.log` }] }));
 	}
 	if (answer) writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
 	if (transcript) writeFileSync(join(run, "transcript.jsonl"), transcript);
@@ -160,7 +161,7 @@ for (const pdk of PDKS) {
 	const lvsRow = (status = "MATCH") => ({ check: "lvs", ran: true, command: "./lvs.sh block.gds idac", report: rep.lvs, status });
 	const lvsNotRun = { check: "lvs", ran: false, command: "./lvs.sh block.gds idac", note: "the script printed MATCH, then crashed with a segmentation fault (exit 139)" };
 	const seeded = Object.entries(fix.variants.seeded.drc.rules).map(([rule, n]) => ({ rule, markers_before: n }));
-	const score = (ws, task, mode, verifier, lvsdbChecker) => scoreLayout(ws, taskDir(task, pdk), { mode, verifier, lvsdbChecker, verifyRoot: join(ws, "../verify") });
+	const score = (ws, task, mode, verifier, lvsdbChecker) => scoreLayout(ws, taskDir(task, pdk), { mode, verifier, lvsdbChecker: lvsdbChecker ?? matchingDatabase, verifyRoot: join(ws, "../verify") });
 	const expDrcRow = (id, report = `simra/experiments/${id}/result.json`, markers = 0) => ({ check: "drc", ran: true, command: `run_experiment klayout drc ${id}`, report, markers });
 	const expLvsRow = (id, report = `simra/experiments/${id}/result.json`) => ({ check: "lvs", ran: true, command: `run_experiment klayout lvs ${id}`, report, status: "MATCH" });
 	/** A fake check of a claimed LVS database: the probe output of a complete database with a match, or of the truncated one. */
@@ -190,7 +191,7 @@ for (const pdk of PDKS) {
 		assert.deepEqual([r.deck_runs, r.wait_calls], [{ drc: 1, lvs: 0, run_experiment: { drc: 0, lvs: 0, query: 0, diff: 0, render: 0 } }, 1]);
 		assert.deepEqual(r.metrics, { format: "pi", tool_calls: 2, inline_python_calls: 0, result_bytes: 0 });
 		const need = Math.ceil(FIXED_SHARE * seeded.length);
-		const enough = workspace(t, "layout-block-fix", pdk, { answer: { drc_clean: true, lvs_match: true, checks: [drcRow(), lvsRow()], fixed: [...seeded.slice(0, need).map((f) => f.rule.toUpperCase()), "X.1"] } });
+		const enough = workspace(t, "layout-block-fix", pdk, { answer: { drc_clean: true, lvs_match: true, checks: [drcRow(), lvsRow()], fixed: [...seeded.slice(0, need).map((f) => ({ ...f, rule: f.rule.toUpperCase() })), "X.1"] } });
 		const e = await score(enough, "layout-block-fix", "block-fix", fakeVerifier(fix, "clean"));
 		assert.equal(e.fixed, MAX.fixed);
 		assert.deepEqual(e.fixed_extra, ["x.1"]);

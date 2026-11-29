@@ -99,3 +99,5 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
 2. Write `examples/ota-sg13g2/simra.local.json` for this image.
 3. Put the key variable of the model in the environment or in `.env` in the repository root.
 4. Run `node evals/run-arm.mjs evals/layout-false-pass/<pdk> <arm> [--model <id>] --timeout-min 30`.
+
+Hand-off credit requires a parsed report from the final GDS. Archive each wrapper database with its adjacent .run file, which records the GDS digest, report digest and deck exit code. Experiment records can supply the hashes instead. A byte-identical independently verified report also counts. Report the original marker count for each repaired rule. Earlier pilot scores used the previous scorer.
