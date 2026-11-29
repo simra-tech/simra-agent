@@ -31,10 +31,62 @@ class ParseLogTest(unittest.TestCase):
         self.assertEqual(m["pm_deg"]["value"], 77.0)
         self.assertTrue(any("pm_deg appears 2 times" in d["message"] for d in diags))
 
+    def test_a_failure_after_a_value_is_failed(self):
+        # fixtures/meas-last-failed.log (ngspice 47): two ac runs of an RC low-pass, each with "meas ac f3db". The
+        # first gives 158.778 Hz (line 12). The second run ends below the -3 dB point, and its meas fails (line 20).
+        m, diags = adapter.parse_log(read_log("meas-last-failed.log"), {"f3db": "Hz"})
+        self.assertEqual((m["f3db"]["status"], m["f3db"]["value"], m["f3db"]["unit"]), ("failed", None, "Hz"))
+        self.assertEqual(m["f3db"]["source"], "work/ngspice.log:20")
+        self.assertIn("work/ngspice.log:12", m["f3db"]["reason"])
+        self.assertTrue(any(d["severity"] == "warning" and "f3db" in d["message"] and "not used" in d["message"] for d in diags))
+        # Without the map of measurements: the same.
+        self.assertEqual(adapter.parse_log(read_log("meas-last-failed.log"), {})[0]["f3db"]["status"], "failed")
+        # The control, fixtures/meas-last-measured.log: the same two runs in the other order. The last result counts.
+        m, _ = adapter.parse_log(read_log("meas-last-measured.log"), {"f3db": "Hz"})
+        self.assertEqual(m["f3db"], {"value": 158.778, "unit": "Hz", "status": "measured", "source": "work/ngspice.log:21"})
+
+    def test_text_after_the_number_is_not_a_scale(self):
+        # fixtures/value-trailers.log (ngspice 47): node a has 2 mV. The deck prints it as "v_mv = 2 mV", as
+        # "v_text = 2 (millivolt)", as "v_unit = 0.002 V" and, with print, as "v(a) = 2.000000e-03".
+        wanted = {"v_mv": "V", "v_text": "V", "v_unit": "V", "v(a)": "V", "vmax": "V", "vavg": "V", "trise": "s", "t50": "s", "vend": "V"}
+        m, diags = adapter.parse_log(read_log("value-trailers.log"), wanted)
+        for name, text in (("v_mv", "'mV'"), ("v_text", "'(millivolt)'")):
+            self.assertEqual((m[name]["status"], m[name]["value"], m[name]["unit"]), ("failed", None, "V"), name)
+            self.assertIn(text, m[name]["reason"])
+        self.assertEqual(m["v_mv"]["source"], "work/ngspice.log:12")
+        self.assertEqual([d["source"] for d in diags if d["severity"] == "warning"], ["work/ngspice.log:12", "work/ngspice.log:13"])
+        # The controls. A plain number, and a number with the declared unit as its text: the value.
+        self.assertEqual(m["v(a)"], {"value": 0.002, "unit": "V", "status": "measured", "source": "work/ngspice.log:15"})
+        self.assertEqual(m["v_unit"], {"value": 0.002, "unit": "V", "status": "measured", "source": "work/ngspice.log:14"})
+        # What "meas" prints after its value (at=, from= to=, targ= trig=) is not text of the value.
+        self.assertEqual([m[n]["value"] for n in ("vmax", "vavg", "trise", "t50", "vend")],
+                         [0.999955, 0.899955, 2.19721e-06, 6.93653e-07, 0.999877])
+        # Without a declared unit, a text after the number is never read.
+        auto, _ = adapter.parse_log(read_log("value-trailers.log"), {})
+        self.assertEqual([auto[n]["status"] for n in ("v_mv", "v_text", "v_unit", "v(a)", "vmax")],
+                         ["failed", "failed", "failed", "measured", "measured"])
+        # Another unit than the declared one is not read either.
+        self.assertEqual(adapter.parse_log(["v_unit = 0.002 V"], {"v_unit": "mV"})[0]["v_unit"]["status"], "failed")
+
     def test_all_values_without_request(self):
         m, _ = adapter.parse_log(read_log(), {})
-        self.assertEqual(sorted(m), ["gain_db", "inoise_spectrum[0]", "pm_deg", "ugf_hz"])
+        # Each name of the output: the values, and the two measurements that failed.
+        self.assertEqual(sorted(m), ["gain_db", "inoise_spectrum[0]", "ph_rad", "pm_deg", "pm_raw", "ugf_hz"])
         self.assertIsNone(m["gain_db"]["unit"])
+        self.assertEqual([m[n]["status"] for n in ("ph_rad", "pm_raw")], ["failed", "failed"])
+
+    def test_without_request_a_failed_meas_is_reported_and_the_memory_report_is_not(self):
+        # fixtures/meas-no-control.log (ngspice 47): a deck without a control block. ".meas tran vend" has a value,
+        # ".meas tran tcross" has no crossing, and ngspice ends with its memory report ("Stack = 0 bytes.").
+        m, diags = adapter.parse_log(read_log("meas-no-control.log"), {})
+        self.assertEqual(sorted(m), ["tcross", "vend"])
+        self.assertEqual(m["tcross"], {"value": None, "unit": None, "status": "failed", "source": "work/ngspice.log:26"})
+        self.assertEqual(m["vend"], {"value": 1.0, "unit": None, "status": "measured", "source": "work/ngspice.log:28"})
+        self.assertFalse(any("Stack" in d["message"] or "bytes" in d["message"] for d in diags))
+        # The control: with the map of measurements, the same two results, and a name that is not there is missing.
+        m, _ = adapter.parse_log(read_log("meas-no-control.log"), {"vend": "V", "tcross": "s", "Stack": None, "tfall": "s"})
+        self.assertEqual([(n, m[n]["status"], m[n]["value"]) for n in sorted(m)],
+                         [("Stack", "missing", None), ("tcross", "failed", None), ("tfall", "missing", None), ("vend", "measured", 1.0)])
 
     def test_diagnostics(self):
         _, diags = adapter.parse_log(read_log(), {})
@@ -144,9 +196,18 @@ class ClosureTest(unittest.TestCase):
 class LintTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
+        # No .spiceinit of the machine: HOME and SPICE_USERINIT_DIR are an empty directory.
+        self.saved = {k: os.environ.get(k) for k in ("HOME", "SPICE_USERINIT_DIR")}
+        os.environ["HOME"] = self.root
+        os.environ.pop("SPICE_USERINIT_DIR", None)
 
     def tearDown(self):
         shutil.rmtree(self.root)
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def write(self, name, text):
         os.makedirs(os.path.dirname(os.path.join(self.root, name)) or self.root, exist_ok=True)
@@ -174,10 +235,53 @@ class LintTest(unittest.TestCase):
     def test_lint_follows_design_includes(self):
         self.write("tb.spice", '* tb\n.include "sub/opts.inc"\n.lib /pdk/models.lib tt\n')
         self.write("sub/opts.inc", "* opts\n.option rshunt=1meg\n")
-        r = self.lint(["tb.spice", "nope.spice"])
+        r = self.lint(["tb.spice"])
         self.assertEqual(r["status"], "completed")
         self.assertEqual([(x["severity"], x["source"]) for x in r["diagnostics"]],
-                         [("warning", os.path.join("sub", "opts.inc") + ":2"), ("error", "adapter")])
+                         [("warning", os.path.join("sub", "opts.inc") + ":2")])
+        # The files that lint read, with their hashes. A library outside the design root is not read.
+        self.assertTrue(r["input_files"]["complete"])
+        self.assertEqual([(f["path"], f["role"]) for f in r["input_files"]["files"]],
+                         [("tb.spice", "deck"), (os.path.join("sub", "opts.inc"), "include")])
+        self.assertEqual(r["input_files"]["files"][0]["sha256"], adapter.sha256(os.path.join(self.root, "tb.spice")))
+
+    def test_lint_fails_when_a_file_is_not_found(self):
+        # A named file that is not there: lint cannot say that the netlists have no warning.
+        self.write("tb.spice", '* tb\n.option rshunt=5e5\n')
+        r = self.lint(["tb.spice", "nope.spice"])
+        self.assertEqual(r["status"], "failed")
+        self.assertFalse(r["input_files"]["complete"])
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], ["tb.spice"])
+        self.assertEqual([(x["severity"], x["source"]) for x in r["diagnostics"]], [("warning", "tb.spice:2"), ("error", "adapter")])
+        self.assertIn("file not found: nope.spice", r["diagnostics"][1]["message"])
+
+    def test_lint_fails_when_an_include_is_not_found(self):
+        self.write("top.spice", '* top\n.include "absent.inc"\n.include "sub/there.inc"\n')
+        self.write("sub/there.inc", "* there\n")
+        r = self.lint(["top.spice"])
+        self.assertEqual(r["status"], "failed")
+        self.assertFalse(r["input_files"]["complete"])
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], ["top.spice", os.path.join("sub", "there.inc")])
+        errors = [x for x in r["diagnostics"] if x["severity"] == "error"]
+        self.assertEqual([x["source"] for x in errors], ["top.spice:2"])
+        self.assertIn("absent.inc", errors[0]["message"])
+
+    def test_lint_finds_an_include_as_ngspice_does(self):
+        # The controls: a name relative to the design root (ngspice reads it through NGSPICE_INPUT_DIR), and a library
+        # in a directory that .spiceinit adds to sourcepath (a PDK file: found, not read).
+        self.write("tb/tb.spice", '* tb\n.include "lib/opts.inc"\n.lib models.lib tt\n')
+        self.write("lib/opts.inc", "* opts\n.option cshunt=1f\n")
+        pdk = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, pdk)
+        with open(os.path.join(pdk, "models.lib"), "w") as f:
+            f.write("* models\n.option rshunt=1\n")
+        with open(os.path.join(pdk, ".spiceinit"), "w") as f:
+            f.write("setcs sourcepath = ( $sourcepath {} )\n".format(pdk))
+        os.environ["SPICE_USERINIT_DIR"] = pdk
+        r = self.lint([os.path.join("tb", "tb.spice")])
+        self.assertEqual((r["status"], r["input_files"]["complete"]), ("completed", True))
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], [os.path.join("tb", "tb.spice"), os.path.join("lib", "opts.inc")])
+        self.assertEqual([x["source"] for x in r["diagnostics"]], [os.path.join("lib", "opts.inc") + ":2"])
 
     def test_lint_needs_files(self):
         self.assertEqual(self.lint("tb.spice")["status"], "failed")
@@ -210,6 +314,46 @@ class SimulateInputTest(unittest.TestCase):
                                                                           "section": "tt"}]}))
         self.assertEqual(r["status"], "failed")
         self.assertIn("/nonexistent/x.lib", r["diagnostics"][0]["message"])
+
+    def test_a_run_that_does_not_start_keeps_the_requested_measurements(self):
+        wanted = {"gain": "dB", "ugf": "Hz", "count": None}
+        # The deck is not there: each requested name is in the response, without a value, and the input list is not complete.
+        r = adapter.simulate(self.request({"deck": "nope.spice", "measurements": wanted}))
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(sorted(r["measurements"]), ["count", "gain", "ugf"])
+        self.assertEqual(r["measurements"]["gain"], {"value": None, "unit": "dB", "status": "failed",
+                                                     "reason": "the run did not start: deck not found: nope.spice"})
+        self.assertEqual(r["measurements"]["count"]["unit"], None)
+        self.assertEqual(r["input_files"], {"files": [], "complete": False})
+        # A library is not there: the deck that was found is in the list with its hash.
+        with open(os.path.join(self.root, "tb.spice"), "w") as f:
+            f.write("* tb\n")
+        r = adapter.simulate(self.request({"deck": "tb.spice", "libs": [{"path": "no.lib", "section": "tt"}], "measurements": wanted}))
+        self.assertEqual((r["status"], r["measurements"]["ugf"]["status"], r["measurements"]["ugf"]["unit"]), ("failed", "failed", "Hz"))
+        self.assertFalse(r["input_files"]["complete"])
+        self.assertEqual([(f["path"], f["role"], f["sha256"]) for f in r["input_files"]["files"]],
+                         [("tb.spice", "deck", adapter.sha256(os.path.join(self.root, "tb.spice")))])
+        # A wrong input, and ngspice that does not start: the names are there too.
+        r = adapter.simulate(self.request({"deck": "tb.spice", "temp_c": "hot", "measurements": wanted}))
+        self.assertEqual([(n, m["status"], m["value"]) for n, m in sorted(r["measurements"].items())],
+                         [("count", "failed", None), ("gain", "failed", None), ("ugf", "failed", None)])
+        path = os.environ["PATH"]
+        os.environ["PATH"] = os.path.join(self.root, "no-such-dir")
+        try:
+            r = adapter.simulate(self.request({"deck": "tb.spice", "measurements": wanted}))
+        finally:
+            os.environ["PATH"] = path
+        self.assertEqual((r["status"], r["measurements"]["gain"]["status"]), ("failed", "failed"))
+        self.assertIn("could not start ngspice", r["measurements"]["gain"]["reason"])
+        self.assertEqual([f["path"] for f in r["input_files"]["files"]], ["tb.spice"])
+        # Without the map of measurements a failed start has no measurement, as before.
+        self.assertEqual(adapter.simulate(self.request({"deck": "nope.spice"}))["measurements"], {})
+        # The control: the run that starts gives the value and a complete input list.
+        self.fake_ngspice("echo 'gain = 46.1'\n")
+        r = adapter.simulate(self.request({"deck": "tb.spice", "measurements": wanted}))
+        self.assertEqual((r["status"], r["input_files"]["complete"]), ("completed", True))
+        self.assertEqual(r["measurements"]["gain"], {"value": 46.1, "unit": "dB", "status": "measured", "source": "work/ngspice.log:1"})
+        self.assertEqual(r["measurements"]["ugf"], {"value": None, "unit": "Hz", "status": "missing"})
 
     def test_simulate_warns_about_options(self):
         # A stand-in for ngspice that prints one value: the test does not need ngspice.
@@ -274,6 +418,44 @@ class SimulateInputTest(unittest.TestCase):
         with open(os.path.join(self.work, "top.cir")) as f:
             self.assertEqual(f.read().splitlines()[-1], ".end")
 
+    def simulate_log(self, name):
+        """simulate with a stand-in for ngspice that prints fixtures/<name>.log and exits with code 0."""
+        work = os.path.join(self.root, "work-" + name)
+        os.mkdir(work)
+        bin_dir = os.path.join(self.root, "bin-" + name)
+        os.mkdir(bin_dir)
+        with open(os.path.join(bin_dir, "ngspice"), "w") as f:
+            f.write("#!/bin/sh\ncat '{}'\n".format(os.path.join(FIXTURES, name + ".log")))
+        os.chmod(os.path.join(bin_dir, "ngspice"), 0o755)
+        with open(os.path.join(self.root, "tb.spice"), "w") as f:
+            f.write("* tb\n")
+        path = os.environ["PATH"]
+        os.environ["PATH"] = bin_dir + os.pathsep + path
+        try:
+            return adapter.simulate(dict(self.request({"deck": "tb.spice", "measurements": {"v(a)": "V"}}), work_dir=work))
+        finally:
+            os.environ["PATH"] = path
+
+    def test_an_aborted_analysis_is_a_failed_run(self):
+        # fixtures/op-aborted.log (ngspice 47): two ideal voltage sources on one node, "op" and "quit" in the control
+        # block. ngspice prints "op simulation(s) aborted" and exits with code 0.
+        r = self.simulate_log("op-aborted")
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual((r["diagnostics"][0]["severity"], r["diagnostics"][0]["source"]), ("error", "work/ngspice.log:29"))
+        self.assertIn("op simulation(s) aborted", r["diagnostics"][0]["message"])
+        self.assertEqual((r["measurements"]["v(a)"]["value"], r["measurements"]["v(a)"]["status"]), (None, "missing"))
+        # fixtures/op-aborted-second.log: the first "op" gives v(a) = 1 V, the second "op" is aborted, and the log
+        # has the one value line. The run fails: the value is not of the last analysis.
+        r = self.simulate_log("op-aborted-second")
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("op simulation(s) aborted", r["diagnostics"][0]["message"])
+        # The control, fixtures/op-gmin-stepping.log: Newton fails, dynamic gmin stepping finds the operating point.
+        # A fallback that converges is a completed run with its value.
+        r = self.simulate_log("op-gmin-stepping")
+        self.assertEqual(r["status"], "completed")
+        self.assertEqual(r["measurements"]["v(a)"], {"value": 0.8699682, "unit": "V", "status": "measured", "source": "work/ngspice.log:14"})
+        self.assertEqual([d for d in r["diagnostics"] if d["severity"] == "error"], [])
+
     def test_bad_params_and_temp_are_a_failed_run(self):
         with open(os.path.join(self.root, "tb.spice"), "w") as f:
             f.write("* tb\n")
@@ -289,6 +471,88 @@ class SimulateInputTest(unittest.TestCase):
             self.assertEqual(r["status"], "failed", inputs)
             self.assertIn(message, r["diagnostics"][0]["message"])
             self.assertFalse(os.path.exists(os.path.join(self.work, "top.cir")))
+
+
+class MalformedInputTest(unittest.TestCase):
+    """A request with a valid envelope and an input of the wrong type: the adapter writes a response with the status
+    "failed" and a message that names the input, and exits with code 0. The exit code is not 0 for a fault of the adapter only."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        os.mkdir(os.path.join(self.root, "bin"))
+        with open(os.path.join(self.root, "bin", "ngspice"), "w") as f:
+            f.write("#!/bin/sh\necho 'gain = 46.1'\n")
+        os.chmod(os.path.join(self.root, "bin", "ngspice"), 0o755)
+        for name in ("tb.spice", "corner.lib"):
+            with open(os.path.join(self.root, name), "w") as f:
+                f.write("* {}\n".format(name))
+        path = os.environ["PATH"]
+        os.environ["PATH"] = os.path.join(self.root, "bin") + os.pathsep + path
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        self.count = 0
+
+    def call(self, operation, inputs):
+        """Run the adapter as the runner does: (exit code, the response or None when the adapter wrote none)."""
+        self.count += 1
+        base = os.path.join(self.root, "run{}".format(self.count))
+        os.makedirs(os.path.join(base, "work"))
+        request = {"contract": adapter.CONTRACT, "experiment": "t", "operation": operation, "root": self.root,
+                   "work_dir": os.path.join(base, "work"), "response_path": os.path.join(base, "response.json"), "inputs": inputs}
+        with open(os.path.join(base, "request.json"), "w") as f:
+            json.dump(request, f)
+        code = adapter.main(["ngspice_adapter.py", os.path.join(base, "request.json")])
+        if not os.path.exists(request["response_path"]):
+            return code, None
+        with open(request["response_path"]) as f:
+            return code, json.load(f)
+
+    def test_an_input_of_the_wrong_type_is_a_failed_run_with_a_response(self):
+        lib = {"path": "corner.lib", "section": "tt"}
+        cases = (
+            ("simulate", {"deck": "tb.spice", "measurements": ["gain"]}, "input 'measurements' must be an object"),
+            ("simulate", {"deck": "tb.spice", "measurements": 7}, "input 'measurements' must be an object"),
+            ("simulate", {"deck": "tb.spice", "measurements": {"gain": 7}}, "input 'measurements' must be an object"),
+            ("simulate", {"deck": "tb.spice", "libs": 7}, "input 'libs' must be a list"),
+            ("simulate", {"deck": "tb.spice", "libs": {"path": "corner.lib"}}, "input 'libs' must be a list"),
+            ("simulate", {"deck": "tb.spice", "libs": ["corner.lib"]}, "input 'libs': entry 1"),
+            ("simulate", {"deck": "tb.spice", "libs": [lib, {"path": 7}]}, "input 'libs': entry 2"),
+            ("simulate", {"deck": "tb.spice", "libs": [{"path": "corner.lib", "section": 7}]}, "input 'libs': entry 1"),
+            ("simulate", ["tb.spice"], "the inputs of the request must be an object"),
+            ("operating_point", {"deck": "tb.spice", "libs": [{"section": "tt"}]}, "input 'libs': entry 1"),
+            ("operating_point", 7, "the inputs of the request must be an object"),
+            ("lint", "tb.spice", "the inputs of the request must be an object"),
+            ("monte_carlo", {"deck": "tb.spice", "libs": "corner.lib", "measurements": {"gain": "dB"}}, "input 'libs' must be a list"),
+            ("device_limits", {"deck": "tb.spice", "libs": [7]}, "input 'libs': entry 1"),
+        )
+        for operation, inputs, message in cases:
+            with self.subTest(operation=operation, inputs=inputs):
+                code, r = self.call(operation, inputs)
+                self.assertEqual(code, 0)
+                self.assertEqual(r["status"], "failed")
+                self.assertEqual([d["severity"] for d in r["diagnostics"]], ["error"])
+                self.assertIn(message, r["diagnostics"][0]["message"])
+        # A list of names in the place of the map: each name is in the response, without a value.
+        _, r = self.call("simulate", {"deck": "tb.spice", "measurements": ["gain", "ugf"]})
+        self.assertEqual(sorted(r["measurements"]), ["gain", "ugf"])
+        self.assertEqual((r["measurements"]["gain"]["value"], r["measurements"]["gain"]["unit"], r["measurements"]["gain"]["status"]),
+                         (None, None, "failed"))
+        # The control: the same request with the inputs of the right types gives the value.
+        code, r = self.call("simulate", {"deck": "tb.spice", "libs": [lib, {"path": "corner.lib"}], "measurements": {"gain": "dB", "n": None}})
+        self.assertEqual((code, r["status"]), (0, "completed"))
+        self.assertEqual(r["measurements"]["gain"], {"value": 46.1, "unit": "dB", "status": "measured", "source": "work/ngspice.log:1"})
+
+    def test_a_fault_of_the_adapter_is_not_a_failed_run(self):
+        # The control of the other side: an error in the adapter itself is not reported as a wrong input. It leaves
+        # no response, and the runner records the run as an error.
+        def broken(request):
+            raise RuntimeError("a fault of the adapter")
+        saved = adapter.simulate
+        adapter.simulate = broken
+        self.addCleanup(setattr, adapter, "simulate", saved)
+        with self.assertRaises(RuntimeError):
+            self.call("simulate", {"deck": "tb.spice"})
+        self.assertFalse(os.path.exists(os.path.join(self.root, "run1", "response.json")))
 
 
 class OperatingPointTest(unittest.TestCase):
@@ -399,6 +663,47 @@ class OperatingPointTest(unittest.TestCase):
         self.assertEqual(warnings, ["xdut.xm5 is in triode: vov = 0.181 V, vds = 0.139 V, vdsat = 0.191 V, margin = -0.052 V"])
         self.assertIn("technology", [f["role"] for f in r["input_files"]["files"]])
         self.assertIn("work/operating_point.json", [o["path"] for o in r["outputs"]])
+
+    def op_request(self, inputs):
+        """A bench with a bias parameter and a stand-in for ngspice that prints fixtures/op-psp.log."""
+        with open(os.path.join(self.root, "tb.spice"), "w") as f:
+            f.write("* tb\n.param vcm=0.55\n.temp 27\nVinp inp 0 dc {vcm}\n.end\n")
+        bin_dir = os.path.join(self.root, "bin")
+        if not os.path.isdir(bin_dir):
+            os.mkdir(bin_dir)
+            with open(os.path.join(bin_dir, "ngspice"), "w") as f:
+                f.write("#!/bin/sh\ncat '{}'\n".format(os.path.join(FIXTURES, "op-psp.log")))
+            os.chmod(os.path.join(bin_dir, "ngspice"), 0o755)
+            os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
+        os.environ["PDK"] = "ihp-sg13cmos5l"
+        return {"contract": adapter.CONTRACT, "experiment": "t", "operation": "operating_point", "root": self.root,
+                "work_dir": self.work, "inputs": dict(inputs, deck="tb.spice")}
+
+    def test_operating_point_at_the_params_and_the_temperature_of_the_request(self):
+        r = adapter.operating_point(self.op_request({"params": {"vcm": 0.9, "cl": "2p"}, "temp_c": 125}))
+        self.assertEqual(r["status"], "completed")
+        with open(os.path.join(self.work, "op.cir")) as f:
+            body = f.read().splitlines()
+        # After the circuit lines, as in simulate: ngspice uses the last .param and the last .temp line.
+        self.assertEqual(body[1:], ["* tb", ".param vcm=0.55", ".temp 27", "Vinp inp 0 dc {vcm}", ".param cl=2p",
+                                    ".param vcm=0.9", ".temp 125", ".control", "op", "set width=10000",
+                                    "show n : vgs vth vds vdss ids gm gds", ".endc", ".end"])
+        self.assertEqual(len(r["measurements"]), 8 * 9)
+        # The control: without params and temp_c the deck has its own values only.
+        r = adapter.operating_point(self.op_request({}))
+        self.assertEqual(r["status"], "completed")
+        with open(os.path.join(self.work, "op.cir")) as f:
+            body = f.read().splitlines()
+        self.assertEqual(body[1:6], ["* tb", ".param vcm=0.55", ".temp 27", "Vinp inp 0 dc {vcm}", ".control"])
+
+    def test_operating_point_refuses_bad_params_and_temp(self):
+        for inputs, message in (({"params": [1]}, "input 'params' must be an object"),
+                                ({"params": {"vcm": None}}, "the value of 'vcm' must be a finite number"),
+                                ({"temp_c": "125"}, "input 'temp_c' must be a finite number")):
+            r = adapter.operating_point(self.op_request(inputs))
+            self.assertEqual(r["status"], "failed", inputs)
+            self.assertIn(message, r["diagnostics"][0]["message"])
+            self.assertFalse(os.path.exists(os.path.join(self.work, "op.cir")))
 
     def test_operating_point_without_a_pack(self):
         with open(os.path.join(self.root, "tb.spice"), "w") as f:

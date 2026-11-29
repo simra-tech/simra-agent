@@ -263,6 +263,42 @@ In pi:
 1. Run `npx pi -e ./packages/pi-extension` in the design root.
 2. Ask for a simulation. The agent calls `run_experiment` and cites the experiment id.
 
+### Measurements of an ngspice run
+
+The operation `simulate` of the ngspice adapter reads the `name = value` lines of the ngspice output (from `meas`,
+`print` or `echo`). With the input `measurements` (`{name: unit}`) it reports these names; a name that the output
+does not have is `missing`.
+
+1. The last result of a name counts. A name with several values gives the last value and a warning. When the last
+   result is a failed `meas` (for example in a second analysis), the measurement is `failed` with the value `null`,
+   and the reason names the earlier value, which is not used. Give each analysis its own measurement names to keep
+   each result.
+2. The value is a plain number in the declared unit. A line with a text after the number, for example
+   `vout = 2 mV`, is `failed` with the value `null`: the adapter does not read a unit or a scale from the text (it
+   read this line as 2 V before). Print the plain number, for example `echo vout = $&vout` or `print vout`. The
+   adapter accepts what `meas` prints after its value (`at=`, `targ=`, `trig=`, `from=`, `to=`) and the declared
+   unit itself (`vout = 0.002 V` with the unit `V`).
+3. A run in which ngspice aborts an analysis is `failed`, also when the `.control` block goes on and ngspice exits
+   with code 0 (for example with `quit`). ngspice prints `<analysis> simulation(s) aborted` for it, for example
+   when it finds no DC point. The first diagnostic names the log line. A value of such a run can be of an earlier
+   analysis, so no requirement uses it. A convergence fallback that finds the point (gmin stepping, source
+   stepping) is not a failure: the run is `completed` with its warnings.
+4. Without the input `measurements`, the adapter reports each name of the output: the values, and each `meas`
+   that failed, as `failed` with the value `null`. The memory report at the end of an ngspice batch run
+   (`Stack = 0 bytes.`) is not a result.
+5. When the run does not start (the deck or a library is not found, a wrong `params` or `temp_c`, no ngspice), each
+   name of `measurements` is still in the response: value `null`, its unit, the status `failed` and the reason
+   (`the run did not start: deck not found: ...`). `input_files` has the files that were found, with
+   `complete: false`. The operation `monte_carlo` does the same for its statistics (`<name>.mean`, `.sigma`, ...).
+6. An input of the wrong type is a `failed` run with a response, and the message names the input, for example
+   `input 'measurements' must be an object {name: unit}, each unit a string or null` for a list of names (the names
+   of the list are in the response, `failed` with the value `null`). The adapter checks the inputs object for each
+   operation, `libs` (a list of `{path, section}`) for each operation that reads a deck, and each input of
+   `simulate`, `operating_point`, `lint`, `monte_carlo` and `device_limits`. Before, such a request ended the
+   adapter with a Python error and no response, and the run was `error`. An error in the adapter itself still ends
+   it with a code that is not 0. Not checked yet: the own inputs of `assemble_dc`, `oscillator` and
+   `probe_devices`, and the inputs of `device_budget`; a wrong type there still gives `error`.
+
 ## Run a long job
 
 A run that takes minutes (for example a DRC or LVS deck of a large layout) can run detached. The run continues in
@@ -941,6 +977,16 @@ for `rshunt`, `cshunt` and a `gmin` above 1e-12:
 - in the response of each `simulate` run;
 - from the operation `lint` (input `files`), which runs no simulation.
 
+The operation `lint` reads each named file and the files that it includes from the design root. It looks for an
+include as ngspice does: in the directory of the including file, then in the design root. It does not read a file
+outside the design root, for example a PDK library.
+
+1. `input_files` lists the files that `lint` read, with their hashes.
+2. When a named file or an include is not found, the status is `failed`, `input_files.complete` is `false`, and an
+   error names the file and the line of the include. A `lint` that did not read each file cannot say that the
+   netlists have no warning. Before, such a run was `completed`.
+3. A library that ngspice finds through the `sourcepath` of `.spiceinit` is not a missing include.
+
 In pi, the extension adds these warnings to the result of a `read`, `write`, `edit` or `bash` call that names a
 netlist. It adds each warning one time per session.
 
@@ -1075,9 +1121,11 @@ workspace after the session, so that a session that the time limit stops (no las
 The operation `operating_point` of the ngspice adapter shows the DC operating point of each MOS device of a
 testbench, and whether the device is in saturation. Use it to find why a design fails.
 
-1. Give the inputs `deck` and `libs`, as for `simulate`. Set the DC values of the sources for the condition to
-   check, for example one input common-mode voltage.
-2. The adapter removes the `.control` blocks, the analyses and the `.meas` lines of the deck, and runs `op`.
+1. Give the inputs `deck` and `libs`, as for `simulate`. Give the condition to check with `params` and `temp_c`, as
+   for `simulate`: for example one input common-mode voltage (`"params": {"vcm": 0.4}`) or one temperature
+   (`"temp_c": 125`). A wrong `params` or `temp_c` fails the run before ngspice starts.
+2. The adapter removes the `.control` blocks, the analyses and the `.meas` lines of the deck. It adds the `.param`
+   and `.temp` lines of the request after the circuit, so they replace the deck's values, and runs `op`.
 3. The response has the measurements `<device>.vgs`, `.vth`, `.vds`, `.vdsat`, `.id`, `.gm`, `.gds`, `.vov`
    (|vgs| − |vth|) and `.sat_margin` (|vds| − |vdsat|) for each MOS device. It has a warning for each device
    in triode or in subthreshold.
@@ -1316,7 +1364,8 @@ a number means that the point has no value.
 2. For each column `<name>`, it reports `<name>.min` and `<name>.max`. Each has `at`, the sweep point where the
    value occurs, for example `{"vcm": 0.4}`.
 3. `<name>.min` and `<name>.max` are `measured` only when every sweep point has a value. Otherwise they are
-   `failed`, with a warning. A missing point is never a pass.
+   `failed`, with a warning. A missing point is never a pass. When ngspice aborts the analysis of a point (for
+   example no DC point), the whole run is `failed`.
 4. A requirement on `<name>` uses the worst point: `.min` for `>=`, `.max` for `<=`, and both for `between`.
    The verdict row gives `at`, and the summary shows it, for example `@ vcm=0.4`.
 
@@ -1499,7 +1548,9 @@ The ngspice operation `monte_carlo` runs one ngspice batch run per seed with the
 replaces each lib section by its mismatch section (IHP: `<corner>_mismatch`) and adds the instance parameter of the
 technology pack (IHP: `mm_ok=1`; without it the IHP models give no mismatch) to each PDK device of the deck and of the
 files that it includes from the design root. The default options are `reltol=1e-3` and `itl1=1000` (registry entry
-`ngspice-sg13g2-mc-reltol`). Each seed is `ok`, `no_dc` or `failed`; work/mc.json keeps every seed. A row of kind
+`ngspice-sg13g2-mc-reltol`). Each seed is `ok`, `no_dc` or `failed`; work/mc.json keeps every seed. A seed in which
+ngspice aborts an analysis (`<analysis> simulation(s) aborted` in its log) has no value and is `no_dc`, also when its
+`.control` block goes on and prints numbers: they can be of an earlier analysis. A row of kind
 `monte_carlo` reads that table:
 
 ```json
@@ -1513,6 +1564,13 @@ files that it includes from the design root. The default options are `reltol=1e-
    seed is never dropped.
 3. Fewer seeds than `min_seeds` (default 30), or the same value in every seed (mismatch not active), are also
    `not_measured`. The operation itself fails when no measurement varies.
+
+Files of the seeds. The first seed runs in `work/`. Each other seed runs in its own directory `work/seeds/<seed>/`,
+so a file that the deck writes (for example `wrdata ac.txt v(out)`) is there once per seed: `work/ac.txt` for the
+first seed, `work/seeds/2/ac.txt` for seed 2. The outputs of the experiment list each kept file with its hash. Kept
+are the files that the deck wrote, and `ngspice.log` and `top.cir` of each seed that is not `ok`. The log and the top
+level of an `ok` seed are removed; its values are in `work/mc.json`. A deck that writes large files does so once per
+seed.
 
 On the detector cell of the R2 design (tt, 60 seeds, simulated) the operation gives an offset σ of 3.88 mV; the R2
 record has σ 4.07 mV from 198 seeds.
@@ -1562,6 +1620,12 @@ condition of its rows, with the same deck, libs, params and temperature:
 6. One row per limit and per experiment and condition takes the worst device and names it. A run without its limits
    table gives a row that is `not_run`, so the check cannot pass. The check plans the runs of the gate before it
    starts. A planned run that did not start, because the check was cancelled, gives a `not_run` row too.
+7. A device without a value makes the worst value unknown, for example I<sub>C</sub> per emitter of an HBT whose `Nx`
+   is an expression (`Nx={n}`; the adapter reads `Nx` as a number from the X line and does not evaluate expressions).
+   The row is then `not_measured` without a value, and its reason names the devices. The measurement
+   `limit.<id>.dc` (or `.peak`) of the ngspice experiment is `failed` with the same reason, so a requirement on it
+   cannot pass. When a device that has a value is outside the limit, the row is `fail` with that value. Write `Nx` as
+   a number to get the row checked.
 
 ### Netlist gate
 
