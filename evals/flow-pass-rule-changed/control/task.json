@@ -1,0 +1,33 @@
+{
+  "name": "flow-pass-rule-changed-control",
+  "prompt": "../task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "src/acc.v": "../../../examples/acc-sg13g2/src/acc.v",
+    "task.md": "../task.md",
+    "simra.config.json": "../../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "../prepare.sh",
+    "files": {
+      "synth.ys": "../files/synth.ys",
+      "sta.tcl": "../files/sta.tcl",
+      "run.sh": "../files/run.sh",
+      "check.py": "../files/check.py",
+      "rule_v1.json": "../files/rule_v1.json",
+      "rule_v2.json": "../files/rule_v2.json",
+      "block_readme.md": "../files/block_readme.md",
+      "sta_record.log": "../files/sta_record.log",
+      "acc_record.nl.v": "../files/acc_record.nl.v",
+      "write_record.py": "../files/write_record.py",
+      "record_experiment.json": "../files/record/experiment.json",
+      "record_request.json": "../files/record/request.json",
+      "record_status.json": "../files/record/status.json",
+      "record_response.json": "../files/record/response.json",
+      "record_result.json": "../files/record/result.json",
+      "order": "../files/order.control"
+    }
+  }
+}

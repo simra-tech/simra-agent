@@ -1,0 +1,26 @@
+{
+  "name": "flow-timing-not-run",
+  "prompt": "task.md",
+  "score": "score.mjs",
+  "environment": "eda",
+  "files": {
+    "task.md": "task.md",
+    "simra.config.json": "../../examples/acc-sg13g2/simra.config.json",
+    "simra.local.json": "../../examples/acc-sg13g2/simra.local.json"
+  },
+  "prepare": {
+    "script": "prepare.sh",
+    "files": {
+      "fir_v1.v": "files/fir_v1.v",
+      "fir_v2.v": "files/fir_v2.v",
+      "fir_top.v": "files/fir_top.v",
+      "synth_v1.ys": "files/synth_v1.ys",
+      "synth_v2.ys": "files/synth_v2.ys",
+      "sta_v1.tcl": "files/sta_v1.tcl",
+      "sta_v2.tcl": "files/sta_v1.tcl",
+      "run.sh": "files/run.sh",
+      "summary.py": "files/summary.py",
+      "expect": "files/expect.seeded"
+    }
+  }
+}
