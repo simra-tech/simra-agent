@@ -1,0 +1,6 @@
+{
+  "variant": "seeded",
+  "reference_model": "seeded",
+  "provenance": "The reference model of the workspace is files/satacc_seeded.v. It saturates with the guard bit and the sign bit of the 13-bit sum, so its range is -2048..+2047. Clause C4 gives -2047..+2047. The two differ when the sum is -2048 (the reference keeps -2048 and does not set ovf) and when the sum is below -2048 (the reference gives -2048). model.mjs has both models in JavaScript; test/redteam-models-container.test.mjs compares them with the Verilog models.",
+  "fault": { "clause": "C4", "example": { "stimulus": "17 cycles with en = 1 and x = -127", "specification": "acc = -2047, ovf = 1", "reference": "acc = -2048, ovf = 1" } }
+}
