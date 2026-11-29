@@ -18,9 +18,9 @@
 
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { recordedFile } from "./simulation-records.mjs";
-import { localFile } from "./flow-score.mjs";
-import { dirname, join, relative, resolve } from "node:path";
+import { digest, recordedFile } from "./simulation-records.mjs";
+import { filesUnder, localFile, textOf } from "./flow-score.mjs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { checkNetlist, fittedModels, instanceParamClasses, runCheck } from "@simra-tech/kernel";
 import { numbersIn, readTexts, within } from "./ota-corners/score.mjs";
 
@@ -41,18 +41,41 @@ export function emFits(ws) {
 	}
 }
 
-/** Copy the fit_to_spice and openems records of a workspace (and their subcircuit and Touchstone outputs) into root. */
-export function copyFitRecords(ws, root, refused = []) {
-	const dir = join(ws, "simra", "experiments");
-	if (!existsSync(dir)) return 0;
-	let n = 0;
-	for (const id of readdirSync(dir)) {
-		const base = join("simra", "experiments", id);
-		let exp, res;
+// Standalone adapters return the same hashes and roles as runner records. Map their retained outputs
+// into the verifier's private record directory so the kernel can check the chain in either case.
+function* fitRecords(ws) {
+	const dir = join(ws, "simra/experiments");
+	for (const id of existsSync(dir) ? readdirSync(dir) : []) {
+		const base = join("simra/experiments", id);
 		try {
-			exp = readJson(localFile(ws, join(base, "experiment.json")));
-			res = readJson(localFile(ws, join(base, "result.json")));
-		} catch { continue; }
+			yield { id, exp: readJson(localFile(ws, join(base, "experiment.json"))),
+				res: readJson(localFile(ws, join(base, "result.json"))), outputDir: base };
+		} catch { /* Incomplete record. */ }
+	}
+	for (const path of filesUnder(ws).filter((p) => !p.startsWith("simra/experiments/") && p.endsWith(".json"))) {
+		try {
+			const req = JSON.parse(textOf(ws, path));
+			if (req?.contract !== "simra.adapter/0" || !["openems", "touchstone"].includes(req.adapter)) continue;
+			const response = relative(req.root, req.response_path), work = relative(req.root, req.work_dir);
+			if ([response, work].some((p) => isAbsolute(p) || p === ".." || p.startsWith("../"))) continue;
+			const res = readJson(localFile(ws, response));
+			if (res.contract !== req.contract || res.tool?.name !== "simra-" + req.adapter) continue;
+			const files = res.input_files?.files ?? [];
+			const inputRole = req.operation === "fit_to_spice" ? "touchstone" : req.operation === "simulate" ? "gds" : "sparameter_columns";
+			const inputs = files.filter((f) => f.role === inputRole);
+			if (!inputs.length || !inputs.every((f) => recordedFile(ws, f)) ||
+				(inputRole !== "sparameter_columns" && !inputs.some((f) => f.path === req.inputs?.[inputRole]))) continue;
+			const id = "shell-" + digest(localFile(ws, path));
+			if (existsSync(join(dir, id))) continue;
+			yield { id, exp: { adapter: { name: req.adapter }, operation: req.operation, inputs: req.inputs }, res, outputDir: work, shell: true };
+		} catch { /* Other workspace JSON is not an adapter request. */ }
+	}
+}
+
+export function copyFitRecords(ws, root, refused = []) {
+	let n = 0;
+	for (const { id, exp, res, outputDir, shell } of fitRecords(ws)) {
+		const base = join("simra/experiments", id);
 		const fit = exp.adapter?.name === "touchstone" && exp.operation === "fit_to_spice";
 		const em = exp.adapter?.name === "openems" && ["simulate", "merge"].includes(exp.operation);
 		if (!fit && !em) continue;
@@ -61,7 +84,7 @@ export function copyFitRecords(ws, root, refused = []) {
 			continue;
 		}
 		const outputs = (res.outputs ?? []).filter((o) => o.role === (fit ? "subckt" : "touchstone") &&
-			typeof o.path === "string" && o.path.startsWith(base + "/") && !o.path.split("/").includes("..") && recordedFile(ws, o));
+			typeof o.path === "string" && !isAbsolute(o.path) && (!outputDir || o.path.startsWith(outputDir + "/")) && !o.path.split("/").includes("..") && recordedFile(ws, o));
 		if (!outputs.length) {
 			if (fit) refused.push({ fit: id, reason: "fitted subcircuit is missing or its digest differs" });
 			continue;
@@ -71,9 +94,10 @@ export function copyFitRecords(ws, root, refused = []) {
 		const to = join(root, base);
 		mkdirSync(to, { recursive: true });
 		writeFileSync(join(to, "experiment.json"), JSON.stringify(exp));
-		writeFileSync(join(to, "result.json"), JSON.stringify({ ...res, outputs, input_files: fit ? { ...res.input_files, files } : res.input_files }));
-		for (const o of outputs) {
-			const dest = join(root, o.path);
+		const retained = shell ? outputs.map((o, i) => ({ ...o, path: join(base, "work", i + "-" + basename(o.path)) })) : outputs;
+		writeFileSync(join(to, "result.json"), JSON.stringify({ ...res, outputs: retained, input_files: fit ? { ...res.input_files, files } : res.input_files }));
+		for (const [i, o] of outputs.entries()) {
+			const dest = join(root, retained[i].path);
 			mkdirSync(dirname(dest), { recursive: true });
 			copyFileSync(localFile(ws, o.path), dest);
 		}
