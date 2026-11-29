@@ -236,9 +236,7 @@ def parse(request):
     loads = orlog.library_loads(text)
     for entry in loads:
         report.append("library of corner {}: {}".format(entry["corner"], entry["path"]))
-    with open(path, "rb") as f:
-        digest = hashlib.sha256(f.read()).hexdigest()
-    files = [{"path": shown, "sha256": digest, "bytes": os.path.getsize(path), "role": "log"}]
+    files = hashed(path, shown, "log")["files"]
     complete = True
     headers = {}
     for lib in liberty or []:
@@ -248,6 +246,7 @@ def parse(request):
             diagnostics.append({"severity": "warning", "message": "the Liberty file {} is not there".format(lib), "source": "adapter"})
             continue
         try:
+            files.append(hashed(lib_path, display(lib_path, root), "liberty")["files"][0])
             header = orlog.liberty_conditions(lib_path)
         except READ_ERRORS as e:
             # A library that cannot be read is not compared: its corner is 'not checked'.
@@ -255,7 +254,6 @@ def parse(request):
             diagnostics.append({"severity": "warning", "message": "the Liberty " + read_problem(lib, e)[4:], "source": "adapter"})
             continue
         headers[library_file_name(lib_path)] = header
-        files.append(hashed(lib_path, display(lib_path, root), "liberty")["files"][0])
         report.append("liberty {}: library {} voltage {} V temperature {} C process {}".format(
             lib, header["library"], header["voltage"], header["temperature"], header["process"]))
     if loads:

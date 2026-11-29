@@ -56,7 +56,8 @@ no tool. It has three operations:
      group of its default operating conditions, or in both. When the two places differ and one of them agrees with
      the corner name, the result is `not checked`. When each place differs from the name, it is a `mismatch`.
   4. A library is found in `liberty` by its file name (a log can name `x.lib` for a file `x.lib.gz`). The files of
-     `liberty` are in `input_files` with the role `liberty`.
+     `liberty` are in `input_files` with the role `liberty` and a SHA-256 hash of the file bytes. A damaged
+     gzip file keeps its hash. A missing or unreadable file gives a warning and sets `complete` to false.
 
 - `timing`: the log of a timing step in (OpenSTA, or OpenROAD with `report_checks`, `report_wns`, `report_tns`,
   `report_worst_slack`, `report_check_types`). It gives one of three verdicts:

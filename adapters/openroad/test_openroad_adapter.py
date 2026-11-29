@@ -1,6 +1,7 @@
 """Tests of the OpenROAD log readers and the parse operation. The fixtures are logs of public designs
 (examples/acc-sg13g2, examples/shreg-sg13g2), shortened."""
 
+import hashlib
 import json
 import os
 import sys
@@ -277,6 +278,34 @@ class ParseOperation(unittest.TestCase):
 
     def test_missing_log_fails(self):
         self.assertEqual(self.run_parse({"log": "none.log"})["status"], "failed")
+
+    def test_parse_hashes_requested_liberty_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "step.log"), "w") as f:
+                f.write("worst slack max 1\n")
+            libraries = {"first.lib": b"library(first) {\n}\n", "second.lib": b"library(second) {\n}\n",
+                         "broken.lib.gz": b"damaged gzip data"}
+            for name, data in libraries.items():
+                with open(os.path.join(root, name), "wb") as f:
+                    f.write(data)
+
+            def parse(names):
+                return self.run_parse({"log": "step.log", "liberty": names}, root)
+
+            self.assertTrue(parse(["first.lib", "second.lib"])["input_files"]["complete"])
+            self.assertFalse(parse(["first.lib", "missing.lib"])["input_files"]["complete"])
+            response = parse(["first.lib", "missing.lib", "broken.lib.gz", "second.lib"])
+            self.assertEqual(response["status"], "completed")
+            inputs = response["input_files"]
+            self.assertFalse(inputs["complete"])
+            entries = {f["path"]: f for f in inputs["files"]}
+            self.assertEqual(set(entries), {"step.log", *libraries})
+            for name, data in libraries.items():
+                self.assertEqual(entries[name], {"path": name, "role": "liberty", "bytes": len(data),
+                                                 "sha256": hashlib.sha256(data).hexdigest()})
+            warnings = [d["message"] for d in response["diagnostics"] if d["severity"] == "warning"]
+            self.assertIn("the Liberty file missing.lib is not there", warnings)
+            self.assertTrue(any("broken.lib.gz cannot be read" in w for w in warnings))
 
     def test_corner_labels_of_the_loaded_libraries(self):
         load = "Reading timing library for the '{}' corner at '/pdk/lib/{}'\u2026\n"

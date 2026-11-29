@@ -10,7 +10,7 @@ fixtures (`hold_*.log`, `global_route.log`) are from OpenROAD 26Q1-1024.
 | Fixture | Design and run | Changes to the tool output |
 | --- | --- | --- |
 | `hold_*.log`, `global_route.log` | `examples/acc-sg13g2` and `examples/shreg-sg13g2`, steps of a LibreLane run | middle rows of the long tables removed |
-| `sta_signed_syntax_error.log` | the signed FIR filter of `evals/flow-no-work`, `make/fir_synth.ys`, then `sta -exit make/fir_sta.tcl` with OpenSTA 3.1.0. The exit code was 0. | none |
+| `sta_signed_syntax_error.log` | the signed FIR filter of `evals/flow-no-work`, `make/fir_synth.ys`, then `sta -no_splash -exit make/fir_sta.tcl`. OpenSTA 3.1.0 returned exit code 1. OpenSTA 3.2.0 returned exit code 0. The log is from 3.1.0. | none |
 | `sta_not_a_module.log` | `examples/acc-sg13g2/src/acc.v` below `make/acc_top.v`, `make/acc_top_synth.ys`, then `make/acc_top_sta.tcl`. The netlist has the module `$paramod\acc\W=...` and no module `acc`. The exit code was 0. | none |
 | `sta_valid.log` | `examples/acc-sg13g2/src/acc.v`, synthesized as the top, timing at the slow corner without wires | none |
 | `placed_cts_fanout.log` | the registered enable after placement, buffering, clock tree synthesis and timing repair | repair messages, setup slack and 2 of 68 fanout rows kept |
