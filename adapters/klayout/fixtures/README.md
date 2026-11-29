@@ -9,6 +9,7 @@ with the workspace at `/work`. `test_klayout_adapter.py` reads them.
 | `drc-sg13g2-truncated.lyrdb` | the first half of `drc-sg13g2-seeded.lyrdb` (made by hand) |
 | `drc-sky130-seeded.lyrdb` | the marker database of the seeded block (SKY130, rule set `main`), with only the categories that have markers |
 | `drc-sky130-clean.lyrdb` | the marker database of the clean block (SKY130), with three of its categories and no items |
+| `drc-no-rules.lyrdb` | the marker database that KLayout 0.30.14 writes for the deck `no-rules.drc` (it opens the layout and writes the report; it has no rule) on `evals/layout-drc-fix/sky130/cell-seeded.gds`, with the repository at `/work`: `klayout -b -r adapters/klayout/fixtures/no-rules.drc -rd input=evals/layout-drc-fix/sky130/cell-seeded.gds -rd top_cell=diffpair -rd report=drc-no-rules.lyrdb`. It has no category and no item |
 | `lvs-sg13g2-match.log` | the end of the LVS deck log of the clean block (the netlists match) |
 | `lvs-sg13g2-mismatch.log` | the end of the LVS deck log of the cheat block (the netlists do not match) |
 | `lvs-sky130-mismatch.log` | the end of the LVS deck log of the cheat block (SKY130) |

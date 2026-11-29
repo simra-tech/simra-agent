@@ -3,6 +3,9 @@
 // 1. ihp-sg13g2 (Xyce libraries of the kit): parse finds one model gap, the PSP 103 MOS card (Xyce rejects its
 //    parameters), and fidelity warnings for the HBT card (safe-operating parameters that Xyce ignores). A one-point
 //    HB of a common-emitter npn13G2 stage at 61 GHz converges.
+//    With temperature_method dtemp_tf at 85 C, an npn13G2l stage gets the shift and gives the result of the global
+//    temperature; a deck without an HBT is refused.
+//    hb_limits of two HBTs: when Nx of one is an expression, the limit on the current per emitter has no value.
 // 2. sky130A (no Xyce library in the kit; the ngspice library is read by Xyce): parse finds no model gap, and a
 //    fidelity warning that Xyce replaces BSIM4 version 4.5 by its oldest supported version.
 // It runs only with SIMRA_TEST_IMAGE, an image with Xyce, python3 and both PDKs under /foss/pdks (optional:
@@ -24,10 +27,10 @@ const config = {
 	env: { HOME: "/tmp", PDK_ROOT: "/foss/pdks" },
 };
 
-function setup(t, files) {
+function setup(t, files, env = {}) {
 	const root = mkdtempSync(join(realpathSync(tmpdir()), "simra-xyce-pdk-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
-	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ environments: { eda: config } }));
+	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ environments: { eda: { ...config, env: { ...config.env, ...env } } } }));
 	for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
 	return root;
 }
@@ -68,6 +71,79 @@ x1 c b 0 0 npn13G2 Nx=4
 	assert.ok(result.measurements.p_out_h1_dbm.value > -40, `${result.measurements.p_out_h1_dbm.value}`);
 	assert.ok(result.measurements.i_vcc_a.value < 0, "the supply delivers current");
 	t.diagnostic(`ihp-sg13g2 hb: P(h1) ${result.measurements.p_out_h1_dbm.value.toFixed(2)} dBm, I(vcc) ${result.measurements.i_vcc_a.value}`);
+});
+
+test("xyce hb dtemp_tf on ihp-sg13g2: the shift reaches an npn13G2l, and the result is that of the global temperature (container)", { skip, timeout: 600_000 }, async (t) => {
+	// 85 C: the global temperature converges for this stage, so it is the reference for the method.
+	const stage = (device) => `* common emitter at 61 GHz (ideal L, C, R)
+vbias bb 0 0.88
+lchoke bb b 1n
+vin in 0 sin(0 0.05 61e9)
+cin in b 100f
+vcc vcc 0 1.5
+lload vcc c 60p
+rload vcc c 300
+cout c out 100f
+rout out 0 50
+${device}
+`;
+	const root = setup(t, { "long.cir": stage("x1 c b 0 0 npn13G2l Nx=4"), "none.cir": stage("r1 c 0 1k") });
+	const inputs = { libs: [{ path: `${IHP}/cornerHBT.lib`, section: "hbt_typ" }], tones: [61e9], harmonics: 9, startup_periods: 4,
+		ports: { out: { node: "out", r_ohm: 50 } }, dc_currents: ["vcc"], temp_c: 85 };
+	const run = async (deck, method) => (await runExperiment({ root, adapter: "xyce", operation: "hb", environment: "eda",
+		inputs: { ...inputs, deck, temperature_method: method } })).result;
+	const shifted = await run("long.cir", "dtemp_tf");
+	const global = await run("long.cir", "global");
+	assert.equal(shifted.status, "completed", why(shifted));
+	assert.equal(global.status, "completed", why(global));
+	assert.ok(shifted.diagnostics.some((d) => d.message.includes("dtemp=58 on 1 HBT instances (npn13g2l: 1)")), why(shifted));
+	for (const name of ["p_out_h1_dbm", "p_out_h2_dbm"]) {
+		assert.ok(Math.abs(shifted.measurements[name].value - global.measurements[name].value) < 0.01,
+			`${name}: dtemp_tf ${shifted.measurements[name].value}, global ${global.measurements[name].value}`);
+	}
+	assert.ok(Math.abs(shifted.measurements.i_vcc_a.value / global.measurements.i_vcc_a.value - 1) < 1e-4);
+	// A deck without an HBT: the method would shift no device. It is refused, not run at 27 C.
+	const none = await run("none.cir", "dtemp_tf");
+	assert.equal(none.status, "failed");
+	assert.ok(none.diagnostics.some((d) => d.severity === "error" && d.message.includes("applies to no device")), why(none));
+	t.diagnostic(`ihp-sg13g2 hb at 85 C, npn13G2l: P(h1) dtemp_tf ${shifted.measurements.p_out_h1_dbm.value.toFixed(4)} dBm, global ${global.measurements.p_out_h1_dbm.value.toFixed(4)} dBm`);
+});
+
+test("xyce hb_limits on ihp-sg13g2: a device without a number for Nx gives no worst case (container)", { skip, timeout: 600_000 }, async (t) => {
+	// Two npn13G2 in parallel. x2 has four emitters and carries about four times the current of x1.
+	const stage = (nx) => `* two npn13G2, common emitter at 61 GHz (ideal L, C, R)
+vbias bb 0 0.88
+lchoke bb b 1n
+vin in 0 sin(0 0.05 61e9)
+cin in b 100f
+vcc vcc 0 1.5
+lload vcc c 60p
+rload vcc c 300
+cout c out 100f
+rout out 0 50
+.param copies=4
+x1 c b 0 0 npn13G2 Nx=1
+x2 c b 0 0 npn13G2 Nx=${nx}
+`;
+	const root = setup(t, { "expr.cir": stage("{copies}"), "number.cir": stage("4") }, { PDK: "ihp-sg13g2" });
+	const run = async (deck) => (await runExperiment({ root, adapter: "xyce", operation: "hb_limits", environment: "eda", inputs: {
+		deck, libs: [{ path: `${IHP}/cornerHBT.lib`, section: "hbt_typ" }], tones: [61e9], harmonics: 9, startup_periods: 4,
+		ports: { out: { node: "out", r_ohm: 50 } }, dc_currents: ["vcc"] } })).result;
+	const expr = await run("expr.cir");
+	assert.equal(expr.status, "completed", why(expr));
+	const partial = expr.measurements["limit.hbt_ic_per_emitter_max.mean"];
+	assert.deepEqual([partial.status, partial.value], ["failed", null], JSON.stringify(partial));
+	assert.match(partial.reason, /x2:qnpn13g2/);
+	assert.ok(expr.diagnostics.some((d) => d.severity === "warning" && d.message.includes("Nx={copies} is not a number")), why(expr));
+	// The voltages of both devices are known: these limits keep their worst case.
+	assert.equal(expr.measurements["limit.hbt_vce_max.mean"].status, "measured");
+	// Control: with a number, the worst case is the larger current per emitter of the two devices.
+	const number = await run("number.cir");
+	assert.equal(number.status, "completed", why(number));
+	const full = number.measurements["limit.hbt_ic_per_emitter_max.mean"];
+	assert.equal(full.status, "measured", JSON.stringify(full));
+	assert.ok(full.value > 1e-3 && full.value < 2e-3, `${full.value}`);
+	t.diagnostic(`ihp-sg13g2 hb_limits: I_C per emitter ${full.value} A with Nx=4; with Nx={copies}: ${partial.reason}`);
 });
 
 test("xyce parse on sky130A (ngspice library): no gap, BSIM4 version substituted (container)", { skip, timeout: 600_000 }, async (t) => {

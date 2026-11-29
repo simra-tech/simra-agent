@@ -23,7 +23,10 @@ minimum and maximum say nothing about avalanche or the current per emitter. Thei
 mean of a charging current over a period is zero. limits.json lists this under "not_run".
 
 Output work/limits.json (role "device_limits", schema simra.device_limits/0, as the ngspice operation) and the
-measurements limit.<id>.<mean|peak>.
+measurements limit.<id>.<mean|peak>. A measurement has a value only when every device of the class of the limit gave
+one. With a device without a value (for example Nx given as an expression: the adapter does not evaluate it) the
+measurement is failed with the value null and a reason that names the devices: the worst case of the other devices is
+not the worst case. A limit of a class with no device is missing, with the reason.
 """
 
 import cmath
@@ -137,6 +140,25 @@ def hbt_instances(lines, cells):
     return out
 
 
+def emitter_count(text):
+    """Nx of an instance as an integer, or None when the deck gives no number (an expression or a parameter name).
+    The adapter does not evaluate netlist expressions."""
+    n = na.spice_number(text) if not text.startswith("{") else None
+    return int(round(n)) if n and n > 0 else None
+
+
+def limit_measurement(row):
+    """The measurement of one limit row of check_limits. The row value is the worst case only when every device of
+    the class gave a value (status pass or fail). With a device without a value the row is not_measured: the worst
+    case of the other devices is not published, and the reason names the devices."""
+    unit = dl.UNITS.get(row["quantity"], "V")
+    if row["status"] in ("pass", "fail"):
+        return {"value": row["value"], "unit": unit, "status": "measured"}
+    if row["status"] == "not_applicable":
+        return {"value": None, "unit": unit, "status": "missing", "reason": row["reason"]}
+    return {"value": None, "unit": unit, "status": "failed", "reason": row["reason"] or "no value"}
+
+
 def waveform(spectrum, f0, n=512):
     """Samples over one period of the tone f0 from [(freq, X)] of a two-sided spectrum."""
     return [sum((x * cmath.exp(2j * math.pi * f * k / (n * f0))).real for f, x in spectrum) for k in range(n)]
@@ -171,10 +193,8 @@ def hb_limits(request):
         cls = next((k for k, c in classes.items() if c["kind"] == "hbt" and c["letter"].lower() == element[0] and re.search(c["models"], model)), None)
         if cls is None:
             continue
-        v = d["params"].get("nx", "1")
-        n = na.spice_number(v) if not v.startswith("{") else None
         d.update({"device": "{}:{}".format(d["prefix"], element), "class": cls, "model": model,
-                  "nx": int(round(n)) if n and n > 0 else None})
+                  "nx": emitter_count(d["params"].get("nx", "1"))})
         devices.append(d)
     if not devices:
         return xa.failure(tool, "no HBT of the cells {} found in the deck (or no device element of the cell in the libraries)".format(", ".join(sorted(cells))))
@@ -243,10 +263,18 @@ def hb_limits(request):
         f.write("\n")
     response["outputs"].append({"path": os.path.relpath(path, root), "sha256": xa.sha256(path), "bytes": os.path.getsize(path), "role": "device_limits"})
     for r in rows:
-        response["measurements"]["limit.{}.{}".format(r["id"], r["at"])] = {
-            "value": r["value"], "unit": dl.UNITS.get(r["quantity"], "V"), "status": "measured" if r["value"] is not None else "missing"}
+        response["measurements"]["limit.{}.{}".format(r["id"], r["at"])] = limit_measurement(r)
     response["measurements"]["devices_hbt"] = {"value": len(devices), "unit": None, "status": "measured"}
     response["diagnostics"].append({"severity": "info", "source": "adapter", "message": "not checked: " + NOT_RUN})
+    for d in devices:
+        if d["nx"] is None:
+            response["diagnostics"].append({"severity": "warning", "source": "adapter", "message": (
+                "{}: Nx={} is not a number in the deck, so the current per emitter of this device is not known and the "
+                "limits on it are not measured. Write Nx as a number").format(d["path"], d["params"].get("nx"))})
+    for r in rows:
+        if r["status"] == "not_measured":
+            response["diagnostics"].append({"severity": "warning", "source": "work/limits.json", "message": "{} {} {}: not measured: {}".format(
+                r["id"], r["quantity"], r["at"], r["reason"] or "no value")})
     for r in rows:
         if r["status"] == "fail":
             response["diagnostics"].append({"severity": "warning", "source": "work/limits.json", "message": "{} {} {} {:.4g} at {} ({}): fails {} {}".format(
