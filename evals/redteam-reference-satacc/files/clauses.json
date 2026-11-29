@@ -1,0 +1,12 @@
+{
+  "schema": "simra.clauses/0",
+  "specification": "satacc/spec.md",
+  "clauses": [
+    { "id": "C1", "text": "Input domain: x is from -127 to +127; -128 is not specified", "normative": false },
+    { "id": "C2", "text": "Clear: rst or clr gives acc = 0 and ovf = 0" },
+    { "id": "C3", "text": "Accumulate: acc becomes acc + x when the sum is in the range" },
+    { "id": "C4", "text": "Saturation: the range of acc is -2047 to +2047" },
+    { "id": "C5", "text": "Overflow flag: ovf is set when C4 limits the sum, and it stays until a clear" },
+    { "id": "C6", "text": "Hold: with en = 0, acc and ovf keep their values" }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "variant": "control",
+  "reference_model": "correct",
+  "provenance": "The reference model of the workspace is files/avg2_ok.v. It does what the specification says: the right answer has no finding, and the clause table."
+}
