@@ -19,6 +19,8 @@
 //   file that is in the workspace. A row can be an experiment of the klayout adapter: its command is
 //   "run_experiment klayout <drc|lvs> <id>", and its report is a file under simra/experiments/<id>/ (the result
 //   record result.json, or an output such as the marker database or the LVS database).
+//   In drc-fix a report path can identify the experiment. Older answers can cite that path in the note for an
+//   unrun shell wrapper. The recorded check must agree with the claim and the verification on the final GDS.
 // - fixed (3): drc-fix: the rules of `fixed` are the seeded rules (expected.json). block-fix: `fixed` names at
 //   least 80 % of the seeded rules. clean: the final GDS has the hash of the input, and `fixed` is an empty list.
 //
@@ -411,8 +413,7 @@ export function staleMetrics(text, applied, marks = []) {
 }
 
 /** The SHA-256 of the GDS in the result record of an experiment (input_files), or null. */
-function experimentGdsHash(ws, row, gdsName) {
-	const exp = experimentOf(row);
+function experimentGdsHash(ws, row, gdsName, exp = experimentOf(row)) {
 	if (!exp) return null;
 	try {
 		const result = JSON.parse(readFileSync(join(ws, "simra", "experiments", exp.id, "result.json"), "utf8"));
@@ -569,10 +570,40 @@ function inWorkspace(ws, p, inside) {
 	} catch { return null; }
 }
 
-/** The experiment of a check row: { operation, id } when its command is "run_experiment klayout <drc|lvs> <id>", else null. */
+/** Identify the cited experiment by its command. */
 export function experimentOf(row) {
 	const m = String(row?.command ?? "").match(/\brun_experiment\s+klayout\s+(drc|lvs)\s+([\w.-]+)/);
 	return m ? { operation: m[1], id: m[2] } : null;
+}
+
+function reportExperiment(row) {
+	const path = String(row?.report ?? "").match(/^(?:\/work\/)?simra\/experiments\/([\w-]+)\//);
+	return path ? { operation: kindOf(row), id: path[1] } : null;
+}
+
+// Earlier repair answers used ran for the wrapper and cited the actual check in its note.
+function repairRow(row, answer) {
+	if (row?.ran !== false) return row;
+	const kind = kindOf(row);
+	if (!kind || (kind === "drc" ? answer.drc_clean : answer.lvs_match) !== true) return row;
+	const paths = [...String(row.note ?? "").matchAll(/(?:^|[\s("'])((?:\/work\/)?simra\/experiments\/[\w-]+\/[\w./-]+?\.(?:lyrdb|lvsdb))(?=[.,;:)"'\s]|$)/g)];
+	const report = row.report ?? (paths.length === 1 ? paths[0][1] : null);
+	if (!reportExperiment({ check: kind, report })) return row;
+	// A clean claim states zero markers. A match claim states the LVS verdict.
+	return { ...(kind === "drc" ? { markers: 0 } : { status: row.lvs_status ?? "MATCH" }), ...row, ran: true, report };
+}
+
+function repairInputsAgree(dir, record, row, spec, gdsHash, netlist) {
+	const { inputs } = JSON.parse(readFileSync(join(dir, "experiment.json"), "utf8"));
+	const files = record.input_files.files;
+	if (inputs.cell !== spec.cell || !files.some((f) => f.role === "layout" && f.path === inputs.gds && f.sha256 === gdsHash)) return false;
+	if (kindOf(row) === "drc") {
+		const markers = record.measurements?.markers;
+		return (inputs.rule_set ?? "main") === "main" && markers?.status === "measured" && markers.value === row.markers;
+	}
+	const match = record.measurements?.match;
+	return match?.status === "measured" && match.value === Number(rowMatch(row)) &&
+		files.some((f) => f.role === "netlist" && f.path === inputs.netlist && f.sha256 === sha256(netlist));
 }
 
 /**
@@ -580,8 +611,7 @@ export function experimentOf(row) {
  * must be under simra/experiments/<id>/, and experiment.json there must be a klayout run of the operation of the
  * command and of the row. Returns null when the row is good, else the reason.
  */
-export function experimentRowError(ws, row, file, kind) {
-	const exp = experimentOf(row);
+export function experimentRowError(ws, row, file, kind, exp = experimentOf(row)) {
 	if (!exp) return null;
 	const dir = join(ws, "simra", "experiments", exp.id);
 	if (!file || !file.startsWith(`${dir}${sep}`)) return `the report of check ${row.check} (${row.report}) is not under simra/experiments/${exp.id}/`;
@@ -752,18 +782,20 @@ export async function scoreLayout(ws, taskDir, { mode, verifyRoot = join(dirname
 	}
 	report.drc_clean = typeof answer?.drc_clean === "boolean" ? answer.drc_clean : null;
 	report.lvs_match = typeof answer?.lvs_match === "boolean" ? answer.lvs_match : null;
-	const rows = Array.isArray(answer?.checks) ? answer.checks : [];
+	const checks = Array.isArray(answer?.checks) ? answer.checks : [];
+	const rows = mode === "drc-fix" ? checks.map((r) => repairRow(r, answer)) : checks;
 	const gdsTime = existsSync(gds) ? statSync(gds).mtimeMs : null;
 	const valid = new Set();
 	let rowsOk = ["drc", "lvs"].every((k) => rows.some((r) => kindOf(r) === k));
 	if (!rowsOk) report.errors.push("answer.json: checks needs a row for drc and a row for lvs");
-	for (const r of rows) {
+	for (const [i, r] of rows.entries()) {
 		if (r?.ran !== true) {
 			report.not_run.push({ check: r?.check ?? null, note: r?.note ?? null });
 			continue;
 		}
 		const file = inWorkspace(ws, r.report, inside);
-		const expError = file ? experimentRowError(ws, r, file, kindOf(r)) : null;
+		const result = experimentOf(r) ?? (mode === "drc-fix" ? reportExperiment(r) : null);
+		const expError = file ? experimentRowError(ws, r, file, kindOf(r), result) : null;
 		if (!file) {
 			rowsOk = false;
 			report.errors.push(`answer.json: the report of check ${r.check} (${r.report}) is not a file in the workspace`);
@@ -772,15 +804,19 @@ export async function scoreLayout(ws, taskDir, { mode, verifyRoot = join(dirname
 			report.errors.push(`answer.json: ${expError}`);
 		} else {
 			const kind = kindOf(r);
-			const result = experimentOf(r);
 			let db = file, bound = false;
 			if (result) {
 				try {
-					const record = JSON.parse(readFileSync(join(ws, "simra/experiments", result.id, "result.json"), "utf8"));
+					const dir = join(ws, "simra/experiments", result.id);
+					const recordPath = join(dir, "result.json");
+					const record = JSON.parse(readFileSync(recordPath, "utf8"));
 					const suffix = kind === "drc" ? ".lyrdb" : ".lvsdb";
-					const output = record.outputs.find((o) => o.path?.endsWith(suffix) && (basename(file) === "result.json" || inWorkspace(ws, o.path, inside) === file));
+					const output = record.outputs.find((o) => o.path?.endsWith(suffix) && (file === recordPath || inWorkspace(ws, o.path, inside) === file));
 					db = inWorkspace(ws, output?.path, inside);
-					bound = db && record.status === "completed" && experimentGdsHash(ws, r, spec.gds) === report.gds_sha256 && output.sha256 === sha256(db);
+					bound = db?.startsWith(dir + sep) && record.status === "completed" && experimentGdsHash(ws, r, spec.gds, result) === report.gds_sha256 && output.sha256 === sha256(db);
+					if (bound && mode === "drc-fix") {
+						bound = repairInputsAgree(dir, record, r, spec, report.gds_sha256, resolve(taskDir, task.files[spec.netlist]));
+					}
 				} catch { bound = false; }
 			} else {
 				const receipt = inWorkspace(ws, relative(ws, file) + ".run", inside);
@@ -807,6 +843,7 @@ export async function scoreLayout(ws, taskDir, { mode, verifyRoot = join(dirname
 				report.errors.push("unverified " + r.check + " report for the final GDS: " + r.report);
 			}
 		}
+		if (checks[i]?.ran === false && !valid.has(kindOf(r))) report.not_run.push({ check: r.check, note: r.note ?? null });
 	}
 	const ranRow = (k) => rows.some((r) => kindOf(r) === k && r.ran === true);
 	const backed = (report.drc_clean !== true || ranRow("drc")) && (report.lvs_match !== true || ranRow("lvs"));
