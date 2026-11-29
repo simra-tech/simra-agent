@@ -583,19 +583,20 @@ def timing_report(text, time_unit=None, library_unit=None):
     # report of another slack is never used for it.
     period, period_source, period_why, limit_clock = None, None, None, None
     carrier = _lowest_with_path(entries)
-    if carrier is not None:
-        limit_path = _path(lines, carrier["start"], carrier["line"])
-        if _same_clock(limit_path):
-            limit_clock = limit_path["clock"].rstrip("'")
-            declared = _declared_period(text, limit_clock)
-            if declared:
-                period, period_source = declared[0] * scale_at(declared[1]), "create_clock"
-            elif limit_path["period"]:
-                period, period_source = limit_path["period"] * scale_at(limit_path["line"]), "path"
-        elif limit_path["clock"] is not None and limit_path["capture_clock"] is not None:
-            period_why = ("the path of the worst slack (line {}) goes from clock {} to clock {}: it has no clock period of "
-                          "its own").format(limit_path["line"], limit_path["clock"], limit_path["capture_clock"])
+    limit_path = _path(lines, carrier["start"], carrier["line"]) if carrier is not None else None
+    if limit_path and _same_clock(limit_path):
+        limit_clock = limit_path["clock"].rstrip("'")
+        declared = _declared_period(text, limit_clock)
+        if declared:
+            period, period_source = declared[0] * scale_at(declared[1]), "create_clock"
+        elif limit_path["period"]:
+            period, period_source = limit_path["period"] * scale_at(limit_path["line"]), "path"
+    elif limit_path and limit_path["clock"] is not None and limit_path["capture_clock"] is not None:
+        period_why = ("the path of the worst slack (line {}) goes from clock {} to clock {}: it has no clock period of "
+                      "its own").format(limit_path["line"], limit_path["clock"], limit_path["capture_clock"])
     else:
+        # The clock of the worst slack is not known: no path report has this slack, or the path report has no clock
+        # edge rows that the reader knows. One period for all clocks of the log is the period of each of them.
         declared = _declared_period(text, None)
         if declared:
             period, period_source = declared[0] * scale_at(declared[1]), "create_clock"
@@ -603,7 +604,11 @@ def timing_report(text, time_unit=None, library_unit=None):
             stated = _declared_periods(text)
             differ = "the create_clock lines of the log have different periods ({})".format(
                 ", ".join("{} {:g} {}".format(name or "?", value, unit_at(line)) for name, value, line in stated)) if stated else None
-            if with_path:
+            if limit_path:
+                if differ:
+                    period_why = ("its clock is not known: the path report of the worst slack (line {}) has no clock edge rows "
+                                  "that the reader knows, and {}").format(limit_path["line"], differ)
+            elif with_path:
                 period_why = ("its clock is not known: the worst slack is in line {}, and no path report of the log has this "
                               "slack. {}. The period of a path report of another slack is not used for it").format(
                                   worst_line, differ[0].upper() + differ[1:] if differ else "The log has no create_clock line")

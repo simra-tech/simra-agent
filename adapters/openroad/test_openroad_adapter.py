@@ -493,6 +493,14 @@ class TimingEvidence(unittest.TestCase):
         self.assertEqual((report["worst_check"], report["limit_clock"], report["period"]), ("hold", "cb", 1.0))
         self.assertEqual(report["worst_path"]["startpoint"], "ra", "the stages are those of the worst setup path")
         self.assertAlmostEqual(orlog.slack_limit(report)["periods"], 3.0)
+        # A path report without clock edge rows that the reader knows: its clock is not known. The one period that
+        # all create_clock lines have is used, as for a log without a path report; two different periods are not.
+        bare = "Startpoint: ra\nEndpoint: ya\nPath Type: max\n   0.300    0.300 ^ ya/D (demo_dff)\n  -3.000   slack (VIOLATED)\n"
+        report, _, _ = self.check(None, text="create_clock -name ca -period 20 [get_ports ca]\n" + bare)
+        self.assertEqual((report["period"], report["period_source"], report["limit_clock"]), (20.0, "create_clock", None))
+        report, _, _ = self.check(None, text=clocks + bare)
+        self.assertIsNone(report["period"])
+        self.assertIn("has no clock edge rows that the reader knows", orlog.slack_limit(report)["why"])
         # A path from one clock to another clock has no period of its own.
         report, _, _ = self.check(None, text=clocks + path.format("ra", "yb", "max", "ca", "cb", "1.000", "-30.000", "VIOLATED"))
         self.assertEqual((report["period"], report["limit_clock"]), (None, None))
