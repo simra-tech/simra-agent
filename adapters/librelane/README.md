@@ -58,7 +58,8 @@ four operations:
 - `preflight`: the check of the environment before a long run. It starts the version command of each flow tool with
   the PATH of the `librelane` launcher, lists the view counts of each library of the PDK, and checks the free space
   and a write. It gives a warning for a tool that does not start and for two builds of a tool with different
-  versions. The report is the record of the tool versions.
+  versions. The report is the record of the tool versions. The input `tools` selects tools by name; a name that
+  the check does not know (a wrong spelling) fails the request, and no tool is checked.
 
 `read` also records the hashes of the design inputs that the run names (the RTL and the SDC files, as they are now)
 and of the launcher files that the request gives (input `launcher`).

@@ -781,6 +781,48 @@ class Preflight(unittest.TestCase):
         finally:
             shutil.rmtree(base)
 
+    def preflight(self, base, inputs):
+        """One preflight call with the directory base/bin as the tools on PATH."""
+        work = tempfile.mkdtemp(dir=base)
+        request = {"contract": "simra.adapter/0", "experiment": None, "adapter": "librelane", "operation": "preflight",
+                   "inputs": inputs, "root": base, "work_dir": work, "response_path": os.path.join(work, "response.json")}
+        write(os.path.join(work, "request.json"), request)
+        saved = os.environ["PATH"]
+        os.environ["PATH"] = os.path.join(base, "bin") + ":/usr/bin:/bin"
+        try:
+            self.assertEqual(librelane_adapter.main(["librelane_adapter.py", os.path.join(work, "request.json")]), 0)
+        finally:
+            os.environ["PATH"] = saved
+        with open(request["response_path"]) as f:
+            return json.load(f)
+
+    def test_preflight_rejects_a_tool_name_that_it_does_not_know(self):
+        base = tempfile.mkdtemp()
+        try:
+            write(os.path.join(base, "bin", "yosys"), "#!/bin/sh\necho 'Yosys 0.0'\n")
+            os.chmod(os.path.join(base, "bin", "yosys"), 0o755)
+            write(os.path.join(base, "pdk", "demo", "libs.ref", "cells", "lib", "a.lib"), "library (a) {}\n")
+            kit = {"pdk_root": os.path.join(base, "pdk"), "pdk": "demo"}
+            # A name with a wrong spelling: no tool was checked under this name.
+            response = self.preflight(base, dict(kit, tools=["yosys", "yosyyys"]))
+            self.assertEqual(response["status"], "failed")
+            self.assertNotIn("tools_failed", response["measurements"])
+            message = response["diagnostics"][0]["message"]
+            self.assertIn("'yosyyys'", message)
+            self.assertIn("yosys, ", message)  # the names that the check knows
+            # A value that is no list of names.
+            for value in ("yosys", ["yosys", 3], {"yosys": True}):
+                response = self.preflight(base, dict(kit, tools=value))
+                self.assertEqual(response["status"], "failed", value)
+                self.assertIn("must be a list of tool names", response["diagnostics"][0]["message"])
+            # Negative control: a known name is checked. An empty list is the default: all tools.
+            response = self.preflight(base, dict(kit, tools=["yosys"]))
+            m = response["measurements"]
+            self.assertEqual((response["status"], m["tools_ok"]["value"], m["tools_failed"]["value"]), ("completed", 1, 0))
+            self.assertEqual(self.preflight(base, dict(kit, tools=[]))["measurements"]["tools_ok"]["value"], 1)
+        finally:
+            shutil.rmtree(base)
+
 
 if __name__ == "__main__":
     unittest.main()

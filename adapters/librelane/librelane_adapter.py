@@ -73,7 +73,8 @@ The record (input_files) has the config.json of the step, the input state and ea
 (role "view"). A view that is not there sets "complete" to false, and a warning names it.
 A variable in "set" that the step does not read fails the request before the run, with the steps that read it.
 
-Operation "preflight". Inputs: tools (optional; a list of tool names, default all known), pdk_root and pdk (optional;
+Operation "preflight". Inputs: tools (optional; a list of tool names, default all known; a name that the check does
+not know, or a value that is no list of names, fails the request: no tool is checked), pdk_root and pdk (optional;
 default $PDK_ROOT and $PDK), min_free_gb (optional, default 5). It starts the version command of each flow tool with
 the PATH of the librelane launcher, lists the views of each library of the PDK (counts of lib, lef, gds and verilog
 files), and checks the free space of the design root and a write to the work directory. Measurements: tools_ok,
@@ -643,7 +644,18 @@ def start(argv, env):
 def preflight(request):
     root = request["root"]
     inputs = request.get("inputs") or {}
-    wanted = inputs.get("tools") or [name for name, _ in TOOLS]
+    known = [name for name, _ in TOOLS]
+    wanted = inputs.get("tools")
+    if wanted is None or wanted == []:
+        wanted = known
+    # A name that the check does not know has no version command: no tool is checked under it. The request fails
+    # with the name, so that a wrong spelling is not a check with zero failures.
+    if not isinstance(wanted, list) or not all(isinstance(name, str) for name in wanted):
+        return failure("input 'tools' must be a list of tool names (known: {}); it is {}".format(", ".join(known), json.dumps(wanted)))
+    unknown = [name for name in wanted if name not in known]
+    if unknown:
+        return failure("input 'tools' has {} that this check does not know: {}. No tool was checked. The known tools are: {}.".format(
+            "a name" if len(unknown) == 1 else "names", ", ".join(repr(name) for name in unknown), ", ".join(known)))
     flow_env = dict(os.environ)
     first = launcher_path()
     if first:
