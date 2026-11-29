@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { logicalLines, paramTable, spiceValue, subcircuits } from "@simra-tech/kernel";
 import { filesUnder, localFile, textOf } from "./flow-score.mjs";
@@ -110,11 +110,24 @@ export function otaRuns(ws) {
 		const title = log?.match(/^Circuit:\s*(.+)$/im)?.[1]?.trim().toLowerCase();
 		if (!title) continue;
 		const record = records.find((r) => file.startsWith(r.dir + "/"));
-		const candidates = decks.filter((d) => dirname(d) === dirname(file) && textOf(ws, d)?.split("\n")[0].trim().toLowerCase() === title);
+		const sameTitle = (d) => textOf(ws, d)?.split("\n")[0].trim().toLowerCase() === title;
+		let candidates = decks.filter((d) => dirname(d) === dirname(file) && sameTitle(d));
+		if (!candidates.length && !record && !file.startsWith("simra/experiments/")) {
+			// A moved native log still names its circuit and analysis temperature. Keep unknown
+			// temperatures as candidates so an ambiguous title cannot establish a run.
+			const temp = Number(log.match(/Doing analysis at TEMP\s*=\s*([-\d.]+)/i)?.[1]);
+			candidates = decks.filter((d) => {
+				if (d.startsWith("simra/experiments/") || !sameTitle(d)) return false;
+				const declared = expand(d, new Map(), new Set()).match(/^[ \t]*\.temp[ \t]+([-\d.]+)[ \t]*$/gim);
+				return declared?.length !== 1 || Number(declared[0].trim().split(/\s+/)[1]) === temp;
+			});
+		}
 		if (candidates.length !== 1) continue;
 		const sources = new Map();
 		const recordedInputs = new Set(record?.result.input_files?.files?.map((f) => f.path));
 		const deck = expand(candidates[0], sources, recordedInputs);
+		if (dirname(candidates[0]) !== dirname(file) && [...sources.keys()].some((p) =>
+			statSync(join(ws, p)).mtimeMs > statSync(join(ws, file)).mtimeMs)) continue;
 		const run = readRun(deck, log, file, record);
 		if (!run) continue;
 		// Hash the included design alone. A completed record can keep its digest after the input is edited.
