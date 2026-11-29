@@ -1,7 +1,7 @@
 {
   "contract": "simra.adapter/0",
   "name": "openroad",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "command": [
     "python3",
     "{adapter_dir}/openroad_adapter.py"

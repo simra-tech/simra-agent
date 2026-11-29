@@ -101,6 +101,7 @@ import openroad_log as orlog
 import openroad_spef as orspef
 
 CONTRACT = "simra.adapter/0"
+ADAPTER_VERSION = "0.16.2"
 
 
 def display(path, root):
@@ -642,13 +643,16 @@ def main(argv):
         except READ_ERRORS as e:
             response = failure("an input file cannot be read ({}: {})".format(type(e).__name__, e))
     response = strict(not_run(response, request.get("operation")))
+    response["adapter_version"] = ADAPTER_VERSION
     try:
         text = json.dumps(response, indent=1, allow_nan=False)
     except ValueError:
         # A number that is not finite outside the measurements: the response is never written with a token that is
         # not JSON (Infinity, NaN).
-        text = json.dumps(failure("the response has a number that is not finite: the input has a number beyond the "
-                                  "range of a 64-bit float"), indent=1, allow_nan=False)
+        response = failure("the response has a number that is not finite: the input has a number beyond the "
+                                  "range of a 64-bit float")
+        response["adapter_version"] = ADAPTER_VERSION
+        text = json.dumps(response, indent=1, allow_nan=False)
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         f.write(text)
