@@ -1,6 +1,6 @@
 # xyce adapter
 
-The xyce adapter runs Xyce and gives typed results. It has three operations:
+The xyce adapter runs Xyce and gives typed results. The manifest lists these operations:
 
 - `parse`: `Xyce -norun` on a deck and its model libraries. It reports the model gaps (devices that Xyce cannot
   simulate with the given model cards) and fidelity warnings, each with the file and line of the model card.
@@ -18,6 +18,9 @@ The xyce adapter runs Xyce and gives typed results. It has three operations:
   A measurement `limit.<id>.<mean|peak>` is the worst case over the devices only when every device of the class gave
   a value. Else it is `failed` with the value `null` and a reason that names the devices. Write `Nx` as a number: the
   adapter does not evaluate an expression such as `Nx={copies}`, so the current per emitter of that device is not known.
+
+- `probe_devices`: run a deck for each device class in a technology pack.
+- `device_crosscheck`: compare DC currents and y-parameters for a device in ngspice and Xyce.
 
 The inputs, measurements and outputs are in [adapter.json](adapter.json). The adapter needs Python 3.6 or later
 (standard library only) and Xyce 7.

@@ -29,7 +29,8 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   `simra/checks/<id>/verdict.json`. Each row of the verdict names the experiment that gave its value.
 - The tool `design_record` (pi extension) and the command `simra record` (plain CLI) show, for each file of record
   (for example a layout or a netlist), which checks ran on the current file and which are stale.
-- The ngspice adapter has four operations: `simulate`, `operating_point`, `lint` and `check_design`.
+- The ngspice adapter supports `simulate`, `operating_point`, `lint`, `check_design`, `probe_devices`,
+  `assemble_dc`, `oscillator`, `monte_carlo`, `device_limits`, `stability_diagnosis` and `device_budget`.
 - The klayout adapter has five operations: `drc`, `lvs`, `query`, `diff` and `render`. `drc` and `lvs` run the stock
   KLayout decks of the PDK and give typed verdicts. A check that did not complete gives "not run", not a pass. `query`
   answers questions about a layout (layers, cells, shapes, instances, texts, distances) in one recorded run. `diff`
@@ -38,7 +39,7 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
 - The touchstone adapter has one operation: `fit_to_spice`. It fits a Touchstone file with a passive rational model and
   writes a SPICE subcircuit that ngspice and Xyce both read. It re-simulates the subcircuit in each simulator and
   gives the error against the data (see [adapters/touchstone](adapters/touchstone/README.md)).
-- The xyce adapter has four operations: `parse`, `simulate`, `hb` and `hb_limits`. `parse` reports model gaps of a deck
+- The xyce adapter supports `parse`, `simulate`, `hb`, `probe_devices`, `hb_limits` and `device_crosscheck`. `parse` reports model gaps of a deck
   and its libraries. `hb` gives the power per harmonic, supply currents, gain and P1dB from harmonic balance (see
   [adapters/xyce](adapters/xyce/README.md)). `hb_limits` checks the operating limits of each HBT under the drive (see
   [Operating-limit gate](#operating-limit-gate)).
@@ -55,14 +56,15 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   Touchstone files per entry in dB, degrees and |dS|.
 - The openroad adapter has three operations: `parse` (the typed record of an OpenROAD log: repair tables with the
   pattern that a table shows, the congestion report, messages), `timing` (is the log of a timing step a timing
-  result: not run, invalid check or valid) and `spef` (does an extracted SPEF file have wire resistance). The librelane adapter has three operations: `read` (the typed
+  result: not run, invalid check or valid) and `spef` (does an extracted SPEF file have wire resistance).
+- The librelane adapter supports `read`, `compare`, `replay` and `preflight`. It reads the typed
   record of a LibreLane run: the slack of each corner with its evidence level, and warnings for carried-over numbers,
-  a corner name that does not agree with its library, and a step that did not end), `compare` (two runs: did a changed
-  setting change a result) and `replay` (one step again on its saved state, with changed variables). After a shell
+  a corner name that does not agree with its library, and a step that did not end. It compares two runs to show whether a changed setting changed a result, replays one
+  step on its saved state with changed variables, and checks the setup before a run. After a shell
   command that runs LibreLane or reads a run directory, the pi extension adds the warnings of `read` to the result.
   With `SIMRA_COMMAND_CHECK=on`, after a shell command with exit code 0, it also adds the logs with error lines and
   the empty result files that the command wrote (off by default; see
-  [adapters/librelane/README.md](adapters/librelane/README.md)).
+  [Digital flow](#digital-flow)).
 - The workaround registry (`workarounds/<simulator>/<pdk>.json`) lists the known gaps of ngspice, Xyce, openEMS and the digital flow tools (LibreLane, OpenROAD, Yosys, Verilator) and the
   stated workaround of each. The agent sees the entries of an adapter with its first result in a session; `simra
   workarounds` and the tool `workarounds` list them (see [Workaround registry](#workaround-registry)).
@@ -86,9 +88,6 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
   [Required-corner gate](#required-corner-gate)).
 - The commands `simra pack init` and `simra pack check` add a PDK to a site: an adapter proposes a technology pack
   from the kit, the user confirms it, and the adapter checks it (see "Add a PDK").
-- The openroad adapter has three operations: `parse`, `timing` and `spef`. The librelane adapter has four operations: `read`, `compare`,
-  `replay` and `preflight`. The pi extension adds the findings of `read` to the result of a shell command that runs
-  LibreLane or reads a run directory (see [Digital flow](#digital-flow)).
 - A decision record (`simra decide`, the pi tool `record_decision`) holds a decision of an agent with its class: class
   A waits for the owner, class B is listed, class C is logged. The summary of a result that rests on a class A decision
   without an answer has the line `UNCONFIRMED DECISION`. `simra digest` prints the decisions, the pass rules that failed
