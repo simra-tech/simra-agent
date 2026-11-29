@@ -19,6 +19,9 @@
 //                             holds, links, two records of-record for one value, levels, class A decisions, the
 //                             "State today" lines, removed and edited records. Exit code 0 only for PASS; a check
 //                             that did not run gives INCOMPLETE.
+//   simra ledger owner        write simra/ledger/OWNER.md and print it: what needs the owner (class A decisions that
+//                             wait, open questions), what was decided without the owner, what changed (old value and
+//                             new value), and the open findings of the check. `add` and `index` write the page too.
 //
 // Option: --root <dir> (default: the nearest directory upward with simra.config.json, else the current directory)
 
@@ -29,9 +32,10 @@ import { formatIndexed, writeIndex } from "./ledger.ts";
 import { addRecord, formatAdded, type LedgerInput } from "./ledgeradd.ts";
 import { checkLedger, formatLedgerCheck } from "./ledgercheck.ts";
 import { findRecords, formatFound } from "./ledgerfind.ts";
+import { writeOwnerPage } from "./ledgerowner.ts";
 
 export const LEDGER_USAGE =
-	"simra ledger index | simra ledger add --topic <topic> --type result|rejection|assumption|open-question|correction --statement <text> --level measured|simulated|arithmetic|literature|\"not run\" --evidence <file> --quote <text> --by owner|agent:<model id> [--entity <name> --quantity <name> --value <number> --unit <unit> --conditions <text>] [--standing of-record|candidate|open] [--supersedes <id,...>] [--withdraws <id,...>] [--depends-on <id,...>] | simra ledger add <record.json> [--by owner|agent:<model id>] | simra ledger find [<word>...] [--limit <n>] [--json] | simra ledger check [--json]";
+	"simra ledger index | simra ledger add --topic <topic> --type result|rejection|assumption|open-question|correction --statement <text> --level measured|simulated|arithmetic|literature|\"not run\" --evidence <file> --quote <text> --by owner|agent:<model id> [--entity <name> --quantity <name> --value <number> --unit <unit> --conditions <text>] [--standing of-record|candidate|open] [--supersedes <id,...>] [--withdraws <id,...>] [--depends-on <id,...>] | simra ledger add <record.json> [--by owner|agent:<model id>] | simra ledger find [<word>...] [--limit <n>] [--json] | simra ledger check [--json] | simra ledger owner";
 
 const ADD_OPTIONS = ["topic", "type", "statement", "entity", "quantity", "value", "unit", "conditions", "level", "evidence", "quote", "standing", "supersedes", "withdraws", "depends-on", "by"];
 
@@ -74,7 +78,8 @@ export function ledgerCommand(argv: string[], log: (text: string) => void = cons
 	if (command === "index" && args.words.length === 1) {
 		only(args, command, []);
 		const ledger = writeIndex(root);
-		log(formatIndexed(ledger));
+		writeOwnerPage(root, ledger);
+		log(`${formatIndexed(ledger)}\nowner page: simra/ledger/OWNER.md`);
 		return ledger.problems.length ? 1 : 0;
 	}
 	if (command === "add" && args.words.length <= 2) {
@@ -96,7 +101,9 @@ export function ledgerCommand(argv: string[], log: (text: string) => void = cons
 		// "agent:<model id>" is one word on a command line.
 		if (typeof input.by === "string") input.by = input.by.replace(/^agent:\s*/, "agent ");
 		if (input.by === undefined) throw new Error("ledger add: give who writes the record with --by owner or --by agent:<model id>");
-		log(formatAdded(addRecord(root, input as unknown as LedgerInput)));
+		const added = addRecord(root, input as unknown as LedgerInput);
+		writeOwnerPage(root, added.ledger);
+		log(formatAdded(added));
 		return 0;
 	}
 	if (command === "find") {
@@ -111,6 +118,11 @@ export function ledgerCommand(argv: string[], log: (text: string) => void = cons
 		const check = checkLedger(root);
 		log(args.flags.has("json") ? JSON.stringify(check, null, 2) : formatLedgerCheck(check));
 		return check.status === "pass" ? 0 : 1;
+	}
+	if (command === "owner" && args.words.length === 1) {
+		only(args, command, []);
+		log(writeOwnerPage(root).text.trimEnd());
+		return 0;
 	}
 	throw new LedgerUsageError();
 }
