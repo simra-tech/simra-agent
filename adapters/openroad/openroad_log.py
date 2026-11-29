@@ -506,11 +506,13 @@ NO_NETWORK = re.compile(r"syntax error|is not a verilog module|no network has be
 VIOLATION_COUNT = re.compile(r"^\s*max (slew|fanout|cap(?:acitance)?) violation(?:s)? count\s+(\d+)", re.I)
 FOUND_VIOLATIONS = re.compile(r"Found (\d+) (slew|fanout|capacitance|long wire) violations")
 CHECK_HEADING = re.compile(r"^\s*max (slew|fanout|capacitance)\s*$")
-VIOLATOR_ROW = re.compile(r"\(VIOLATED\)\s*$")
+# The columns after the pin are limit, actual and (when printed) slack.
+VIOLATOR_ROW = re.compile(r"^\s*.+?\s+(?:" + NUMBER + r"\s+){2,3}\(VIOLATED\)\s*$")
 BUFFERS_INSERTED = re.compile(r"Inserted (\d+) buffers(?: in (\d+) nets)?")
 REPAIR_TABLE_HEAD = re.compile(r"^\s*Iteration\s*\|.*Nets repaired")
 KIND = {"cap": "capacitance", "capacitance": "capacitance", "slew": "slew", "fanout": "fanout"}
 DELAY_RULES = {"slew", "capacitance"}
+ELECTRICAL_RULES = DELAY_RULES | {"fanout"}
 # The time unit of a report: the output of report_units (' time 1ps') or a set_cmd_units line of the log.
 TIME_SCALE_NS = {"fs": 1e-6, "ps": 1e-3, "ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
 REPORT_UNITS_TIME = re.compile(r"^\s*time\s+1\s*(fs|ps|ns|us|ms|s)\s*$")
@@ -925,6 +927,21 @@ def _path(lines, start, end):
 CORNER_BANNER = re.compile(r"^\s*=+\s*(\S+)\s+corner\s*=+\s*$", re.I)
 
 
+def _silent_violator_rules(arguments, lines, after):
+    """Rules checked by a silent report whose log continued to the next command."""
+    flags = set(re.sub(r"(?:^|\s)-digits\s+\d+(?=\s|$)", " ", arguments).split())
+    selected = {kind for kind in ELECTRICAL_RULES if "-max_" + kind in flags}
+    allowed = {"-violators", "-no_line_splits"} | {"-max_" + kind for kind in selected}
+    if "-violators" not in flags or flags - allowed:
+        # A redirected, filtered or otherwise unrecognised report cannot establish design-wide zeros.
+        return set()
+    while after < len(lines) and not lines[after].strip():
+        after += 1
+    if after == len(lines) or not (COMMAND_ECHO.match(lines[after]) or SUMMARY_LINE.match(lines[after])):
+        return set()
+    return selected or ELECTRICAL_RULES
+
+
 def design_violations(text):
     """The slew, fanout and capacitance violations that a log reports, before and after a repair:
     {found, remaining, by_corner, before_repair, incomplete, unchecked, buffers, repair_line}.
@@ -974,6 +991,12 @@ def design_violations(text):
             if report_command:
                 flags = report_command.group(1).split()
                 table_rules = {kind for kind in DELAY_RULES if "-max_" + kind in flags}
+                silent = _silent_violator_rules(report_command.group(1), lines, number)
+                if silent:
+                    in_repair = False
+                    for kind in silent:
+                        counts.setdefault(kind, {})[corner] = 0
+                        checked(kind, corner)
         if "repair_design" in line and repair_line is None:
             repair_line = number
         found_here = FOUND_VIOLATIONS.search(line)
@@ -1015,10 +1038,13 @@ def design_violations(text):
         if heading is not None:
             if re.match(r"^-{5,}\s*$", line):
                 ruled = True
-            elif VIOLATOR_ROW.search(line):
+            elif VIOLATOR_ROW.match(line):
                 rows += 1
-            elif (ruled and not line.strip()) or line.startswith("[") or line.startswith("Startpoint:") or SUMMARY_LINE.match(line):
-                # The empty line after the rows is the end of a table.
+            elif ruled and not line.strip():
+                # OpenSTA can separate pin rows with blank lines. At EOF a final blank closes the table.
+                if number == len(lines) or (lines[number].strip() and not VIOLATOR_ROW.match(lines[number])):
+                    close()
+            elif line.startswith("[") or line.startswith("Startpoint:") or SUMMARY_LINE.match(line):
                 close()
     if heading is not None:
         # The log ends inside a table (or after its heading): the table was cut. Its rows are a lower limit.

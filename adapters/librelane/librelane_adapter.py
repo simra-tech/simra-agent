@@ -88,6 +88,7 @@ view directory that is not counted; low free space; a failed write.
 """
 
 import json
+import math
 import os
 import re
 import shutil
@@ -133,7 +134,13 @@ def warning(message, source):
     return {"severity": "warning", "message": message, "source": source}
 
 
+def nonfinite(value):
+    return isinstance(value, float) and not math.isfinite(value)
+
+
 def measured(value, unit, source, **more):
+    if nonfinite(value):
+        return {**missing(unit, "the tool reported a non-finite value"), "source": source, **more}
     out = {"value": value, "unit": unit, "status": "measured", "source": source}
     out.update(more)
     return out
@@ -334,7 +341,7 @@ def read(request):
             # The number of the tool stays in the report; it is not a measurement.
             level += " (SPEF invalid: no result)" if row["extraction"]["status"] == "invalid" else " (SPEF not checked: no result)"
         report.append("{}  {}  {}  {}  {}".format(
-            row["corner"], row["check"], "-" if row["value"] is None else "{:+.4f}".format(row["value"]), level, row["step"] or "-"))
+            row["corner"], row["check"], "-" if row["value"] is None or nonfinite(row["value"]) else "{:+.4f}".format(row["value"]), level, row["step"] or "-"))
     # The record: the files of the run itself, then the files behind each measurement and each finding.
     inventory, absent = inputs_of(run, steps, root, (request.get("inputs") or {}).get("launcher"))
     diagnostics += absent
@@ -595,7 +602,9 @@ def replay(request):
         step["name"], run_reader.LEVEL_TEXT[level], "" if not check or check["status"] == "valid" else (
             "; SPEF invalid: no result" if check["status"] == "invalid" else "; SPEF not checked: no result")))
     for key in changed[:MAX_REPORT]:
-        report.append("{}: {} -> {}".format(key, old_metrics.get(key, "-"), new_metrics[key]))
+        old, new = old_metrics.get(key, "-"), new_metrics[key]
+        report.append("{}: {} -> {}".format(key, "missing (non-finite)" if nonfinite(old) else old,
+                                            "missing (non-finite)" if nonfinite(new) else new))
         if isinstance(new_metrics[key], (int, float)) and len(measurements) < 40:
             if check and check["status"] != "valid":
                 measurements[key] = not_extracted(check, new_metrics[key], "", source)
@@ -779,7 +788,7 @@ def main(argv):
     response = failure("unknown operation: {}".format(request.get("operation"))) if operation is None else operation(request)
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(response, f, indent=1)
+        json.dump(response, f, indent=1, allow_nan=False)
     os.replace(tmp, request["response_path"])
     return 0
 

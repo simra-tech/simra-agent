@@ -111,7 +111,20 @@ no tool. It has three operations:
      When `repair_design` finds slew or capacitance violations, the log needs a later check. A count checks
      its own rule. A combined `report_check_types` prints tables only for rules with violators. Without a
      command echo, the reader treats a complete table as output of the combined report. With an echo, it uses
-     the selected rules. For a clean report that prints nothing, record explicit zero counts.
+     the selected rules. For a clean report that prints nothing, echo the command and the next command.
+     For example, run the following in the timing script:
+
+     ```tcl
+     set electrical {report_check_types -max_slew -max_capacitance -max_fanout -violators}
+     puts "+ $electrical"
+     {*}$electrical
+     puts "+ report_worst_slack -max"
+     report_worst_slack -max
+     ```
+
+     When only whitespace separates the electrical command from the next command echo or timing summary,
+     the selected rules have zero violations. A command at the end of the file, an error, redirected output
+     or a net filter cannot establish a zero count. Explicit violation count lines also work.
      Without this evidence, the remaining count is missing with reason `not run`. The reader withholds slack
      and keeps the path measurements. The final `Remaining` column counts the repair work queue.
   8. The tool ends a violator table with an empty line and prints no table for a clean check. A table that ends

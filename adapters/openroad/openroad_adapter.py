@@ -458,6 +458,10 @@ def timing(request):
     for kind in violations["unchecked"]:
         measurements.setdefault("max_{}_violations".format(kind), not_measured(
             "missing", "", "not run: the log has no max {} check after repair_design found violations".format(kind)))
+    for kind in sorted(orlog.ELECTRICAL_RULES):
+        name = "max_{}_violations".format(kind)
+        if name not in measurements:
+            measurements[name] = not_measured("missing", "", "not run: the log has no count for max {}".format(kind))
     for kind, count in sorted(violations["found"].items()):
         lines.append("repair_design found {} {} violations".format(count, kind))
     for kind, count in sorted(violations["before_repair"].items()):

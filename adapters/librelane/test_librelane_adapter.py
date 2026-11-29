@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -133,7 +134,7 @@ class Design(unittest.TestCase):
         write(path, request)
         self.assertEqual(librelane_adapter.main(["librelane_adapter.py", path]), 0)
         with open(request["response_path"]) as f:
-            return json.load(f)
+            return json.load(f, parse_constant=lambda token: self.fail("invalid JSON number: " + token))
 
     def warnings(self, response):
         return [d["message"] for d in response["diagnostics"] if d["severity"] == "warning"]
@@ -511,6 +512,30 @@ class Reader(Design):
         self.assertEqual((response["measurements"]["effect"]["value"], response["measurements"]["steps_not_compared"]["value"]), (1, 0))
         make_run(self.design, "d4", settings={"CTS_X": 50}, mid_corners=CORNERS)
         self.assertEqual(self.call("compare", {"run": "runs/d4", "against": "runs/base"})["measurements"]["effect"]["value"], 0)
+
+    def test_replay_preserves_finite_slack_and_explains_nonfinite_metrics(self):
+        make_run(self.design, "r1")
+
+        def run_step(argv, **kwargs):
+            out = argv[argv.index("-o") + 1]
+            write(os.path.join(out, "state_in.json"), {"metrics": {}})
+            # Reduced post-route state. Exercise both signs of infinity and NaN at the JSON boundary.
+            write(os.path.join(out, "state_out.json"), {"metrics": {
+                "timing__setup__ws": 0.005718981006192936,
+                "timing__setup_r2r__ws": float("inf"),
+                "timing__hold_r2r__ws": float("-inf"),
+                "other_metric": float("nan"),
+            }})
+            return 0
+
+        with patch.object(librelane_adapter.subprocess, "call", side_effect=run_step):
+            response = self.call("replay", {"run": "runs/r1", "step": 38})
+        self.assertEqual(response["status"], "completed")
+        metrics = response["measurements"]
+        self.assertEqual(metrics["timing__setup__ws"]["value"], 0.005718981006192936)
+        for key in ("timing__setup_r2r__ws", "timing__hold_r2r__ws", "other_metric"):
+            self.assertEqual((metrics[key]["value"], metrics[key]["status"]), (None, "missing"))
+            self.assertIn("finite", metrics[key]["reason"])
 
     def test_replay_rejects_a_variable_that_the_step_does_not_read(self):
         make_run(self.design, "r1")
