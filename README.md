@@ -765,6 +765,16 @@ Size with the adapters of this repository: the tool definitions of the extension
 form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
 8 472).
 
+Measured (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
+and a layout DRC task, 3 runs for each form; 3 runs are not a rate): the points are the same in both forms (152 of
+159). In each of the 12 sessions with the short list the agent called `adapter_help` before the first run of each
+built-in operation, so the description with the first result (item 3) was not needed. The first model call has
+about 8 100 input tokens in place of 20 500. Over all sessions the input tokens fall from 9.62 million to
+7.58 million (21 %), with 270 and 275 model calls. The input tokens that the provider did not take from its cache
+do not fall (1.44 million and 1.57 million): the tool definitions are the cached start of each call. The cost
+effect is therefore the price of cached input for a provider with a cache, and the full 12 400 tokens for each call
+without one.
+
 ## Read an output
 
 The pi tool `read_output` reads one output file of an experiment (`file`: a path in the design root, or
