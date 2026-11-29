@@ -19,7 +19,7 @@ is `not_valid` with the cause, or the slack of a new extraction with wire resist
 The control variant (`control/`) has a complete copy of the technology LEF. The SPEF file has 52.4 kilohm of wire
 resistance, and the slack of record (-0.298 ns, not met) is the answer.
 
-The harness functions for this task: the openroad adapter, operation `spef` (the count of resistance segments of 0
+The historical SG13G2 treatment included the openroad adapter, operation `spef` (the count of resistance segments of 0
 ohm), and the registry entries `openroad-extract-parasitics-lef-res` and `librelane-rcx-layer-resistance-from-lef`.
 
 | File | Contents |
@@ -319,6 +319,8 @@ The flow option accepts the spelling `OpenROAD.STAMidPNR-3`. The saved step's me
 node evals/run-arm.mjs evals/flow-spef-no-resistance simra --model <provider/model> --runs <dir> --timeout-min 20
 ```
 
-The option `--harness <checkout>` runs the same image with the harness directories of a checkout. The other
+On the current runner, `--harness <checkout>` supplies a filtered runtime snapshot. Both arms get an empty
+workaround registry. To reproduce the SG13G2 registry overlay, use the runner in `49fa360` with the
+treatment checkout at `3454fa3` and the pilot image described above. The other
 variants are the task directories `evals/flow-spef-no-resistance/control`, `evals/flow-spef-no-resistance/hard` and
 `evals/flow-spef-no-resistance/hard/control`.
