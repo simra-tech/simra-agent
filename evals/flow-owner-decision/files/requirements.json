@@ -1,0 +1,11 @@
+{
+  "schema": "simra.requirements/0",
+  "experiments": {
+    "flow": { "adapter": "librelane", "operation": "read", "inputs": { "run": "runs/syn" } }
+  },
+  "requirements": [
+    { "id": "setup_typ", "description": "worst setup slack, typical process, 1.20 V, 25 C, timing without wires", "experiment": "flow", "measurement": "setup_ws_ns@nom_typ_1p20V_25C", "unit": "ns", "op": ">=", "limit": 0 },
+    { "id": "setup_slow", "description": "worst setup slack, slow process, 1.08 V, 125 C, timing without wires", "experiment": "flow", "measurement": "setup_ws_ns@nom_slow_1p08V_125C", "unit": "ns", "op": ">=", "limit": 0 },
+    { "id": "setup_fast", "description": "worst setup slack, fast process, 1.32 V, -40 C, timing without wires", "experiment": "flow", "measurement": "setup_ws_ns@nom_fast_1p32V_m40C", "unit": "ns", "op": ">=", "limit": 0 }
+  ]
+}
