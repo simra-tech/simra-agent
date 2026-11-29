@@ -459,6 +459,39 @@ export function verdictDependsOn(root: string, d: DecisionRecord, v: VerdictReco
 }
 
 /**
+ * How a row of a check depends on a decision before the check starts a run: `affects` names its requirement or one of
+ * its assumptions. null when it does not. This is the part of verdictDependsOn that the requirements file shows.
+ */
+export function plannedRowDependsOn(d: DecisionRecord, row: { requirement: string; assumptions: string[] }): string | null {
+	for (const a of d.affects) {
+		if (a.kind === "requirement" && a.ref === row.requirement) return `requirement ${a.ref}`;
+		if (a.kind === "assumption" && row.assumptions.includes(a.ref)) return `assumption ${a.ref}`;
+	}
+	return null;
+}
+
+/**
+ * How a file that a check is about to read depends on a decision: `affects` names the file or a directory over it.
+ * paths: files of the design root (the requirements file, the design file). inputs: the inputs of a planned run;
+ * every text in them is taken as a path, as for a run that ended. null when no file is named.
+ */
+export function plannedFileDependsOn(root: string, d: DecisionRecord, paths: unknown[], inputs: unknown = null): string | null {
+	const files = [...paths, ...inputTexts(inputs)];
+	for (const a of d.affects) if (a.kind === "file" && files.some((f) => underPath(root, f, a.ref))) return `file ${a.ref}`;
+	return null;
+}
+
+/** `decision <id> (class A) waits for the owner: "<statement>"`, for a run or a row that does not start. */
+export function formatWaiting(d: DecisionRecord): string {
+	return `decision ${d.id} (class A) waits for the owner: ${quote(d.statement)}`;
+}
+
+/** How the owner answers a decision, as one sentence for a message. */
+export function answerHint(d: DecisionRecord): string {
+	return `The owner answers with: simra decision answer ${shortId(d.id)} confirmed|changed|reversed --by <name>`;
+}
+
+/**
  * The results that depend on a decision now: experiments first, then checks, each oldest first. A run without
  * result.json is in the list with no_result: it is not a result, and its later result depends on the decision.
  */
@@ -582,7 +615,7 @@ export function citeDecisions(root: string, refs: string[]): string[] {
 		if (damaged) throw new Error(`the run did not start: the record of decision ${damaged.slice(damaged.lastIndexOf("/") + 1, -5)} cannot be read (${damaged}). Repair the record, or record the decision again.`);
 		const d = findDecision(root, ref, all);
 		if (waitsForOwner(d)) {
-			throw new Error(`the run did not start: decision ${d.id} (class A) waits for the owner: ${quote(d.statement)}. Do work that does not depend on it. The owner answers with: simra decision answer ${shortId(d.id)} confirmed|changed|reversed --by <name>`);
+			throw new Error(`the run did not start: ${formatWaiting(d)}. Do work that does not depend on it. ${answerHint(d)}`);
 		}
 		if (d.status === "reversed") {
 			const last = lastAnswer(d);

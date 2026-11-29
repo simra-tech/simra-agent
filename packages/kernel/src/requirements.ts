@@ -17,7 +17,7 @@
 // PDK facts.
 
 import { type ConnectionRow, connectionGate } from "./connections.ts";
-import { citeDecisions } from "./decisions.ts";
+import { answerHint, citeDecisions, formatWaiting, listDecisions, plannedFileDependsOn, plannedRowDependsOn, waitsForOwner } from "./decisions.ts";
 import { type Analysis, checkNetlist, fitBandFindings, fittedModels, type InstanceParamClass, type NetlistRules } from "./netlist.ts";
 import { designTechnologyDirs, findPack } from "./packs.ts";
 import { createHash } from "node:crypto";
@@ -921,14 +921,14 @@ interface LimitRow {
  * check cannot pass. A planned run that did not start (result null: the check was cancelled before it) gives such a
  * row too: a gate of the file is never left out of the verdict.
  */
-export function limitsGateRows(runs: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null }[], root: string): VerdictRow[] {
+export function limitsGateRows(runs: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null; why?: string }[], root: string): VerdictRow[] {
 	const out: VerdictRow[] = [];
 	const order = [...runs].sort((a, b) => (a.experiment + (a.condition ?? "")).localeCompare(b.experiment + (b.condition ?? "")));
 	for (const run of order) {
 		const base = { condition: run.condition, unit: "V", margin: null, margin_rel: null, experiment: run.id, at: null, gate: { name: "limits", stage: run.experiment, covered_by: [] as string[] } };
 		const file = run.result?.outputs.find((f) => f.role === "device_limits");
 		let table: { limits: LimitRow[] } | null = null;
-		let why = !run.result ? "the check was cancelled before this experiment" : run.result.status !== "completed" ? `experiment ${run.id} ended with status ${run.result.status}` : !file ? `experiment ${run.id} has no limits table` : null;
+		let why = !run.result ? (run.why ?? "the check was cancelled before this experiment") : run.result.status !== "completed" ? `experiment ${run.id} ended with status ${run.result.status}` : !file ? `experiment ${run.id} has no limits table` : null;
 		if (!why && file) {
 			try {
 				const path = resolve(root, file.path);
@@ -1344,12 +1344,58 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		}
 	}
 
+	// A class A decision that waits for the owner can name what this check reads (affects). The requirements file shows
+	// this before a run starts, so the check does not wait for the summary to say it.
+	// - A file: the requirements file, the design file, or an input of a planned run. The check does not start, as for
+	//   a cited decision.
+	// - A requirement or an assumption: the rows that have it do not run, and a run that only such rows read does not
+	//   start. The other rows run.
+	const waiting = listDecisions(root).filter(waitsForOwner);
+	const waits = new Map<string, string>();
+	if (waiting.length) {
+		const planned = [...pairs.values(), ...reportedPairs.values(), ...limitPairs, ...dgateUsed.flatMap((experiment) => (file.gates?.device_check?.conditions ?? []).filter((c) => !opts.conditions || opts.conditions.includes(c)).map((condition) => ({ experiment, condition })))];
+		for (const d of waiting) {
+			let via = plannedFileDependsOn(root, d, [relative(root, path)]);
+			let what = "the requirements file of the check";
+			if (via === null && designFile) [via, what] = [plannedFileDependsOn(root, d, [designFile.path]), "the design file of the check"];
+			for (const p of via === null ? planned : []) {
+				via = plannedFileDependsOn(root, d, [], experimentInputs(file, p.experiment, p.condition));
+				what = `an input of experiment "${p.experiment}"`;
+				if (via !== null) break;
+			}
+			if (via !== null) throw new Error(`the check did not start: ${formatWaiting(d)}. The decision names ${via}: ${what}. Do work that does not depend on it. ${answerHint(d)}`);
+		}
+		for (const r of file.requirements) {
+			for (const c of [...conditionsOf(r), ...reportedOf(r)]) {
+				if (!selected(r, c)) continue;
+				for (const d of waiting) {
+					const via = plannedRowDependsOn(d, { requirement: r.id, assumptions: rowAssumptions(file, r, c) });
+					if (via !== null && !waits.has(key(r.id, c))) waits.set(key(r.id, c), `${formatWaiting(d)}. The decision names ${via}. The row did not run. ${answerHint(d)}`);
+				}
+			}
+		}
+	}
+	// The pairs that a row reads that does not wait. A pair that only waiting rows read does not start.
+	const free = new Set<string>();
+	for (const r of file.requirements) {
+		for (const c of [...conditionsOf(r), ...reportedOf(r)]) if (selected(r, c) && !waits.has(key(r.id, c))) free.add(key(r.experiment, c));
+	}
+	const heldBy = (experiment: string, condition: string | null): string | null => {
+		const pair = key(experiment, condition);
+		if (free.has(pair) || !(pairs.has(pair) || reportedPairs.has(pair))) return null;
+		for (const r of file.requirements) {
+			if (r.experiment !== experiment) continue;
+			for (const c of [...conditionsOf(r), ...reportedOf(r)]) if (c === condition && waits.has(key(r.id, c))) return waits.get(key(r.id, c)) as string;
+		}
+		return null;
+	};
+
 	const id = newExperimentId();
 	const runs = new Map<string, { id: string; result: ResultRecord }>();
 	// One entry per planned run of the operating-limit gate. An entry without a result (the check was cancelled before
-	// the run) still gives its gate row, as not run.
-	const limitRuns: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null }[] = limitPairs.map((p) => ({ ...p, id: null, result: null }));
-	const list = [...pairs, ...reportedPairs];
+	// the run, or the rows of its experiment wait for the owner) still gives its gate row, as not run.
+	const limitRuns: { experiment: string; condition: string | null; id: string | null; result: ResultRecord | null; why?: string }[] = limitPairs.map((p) => ({ ...p, id: null, result: null }));
+	const list = [...pairs, ...reportedPairs].filter(([, p]) => heldBy(p.experiment, p.condition) === null);
 	const done: (VerdictRecord["experiments"][number] | null)[] = list.map(() => null);
 	const jobs = list.map(([pair, { experiment, condition }], i) => async () => {
 		const t = file.experiments[experiment];
@@ -1370,6 +1416,12 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	});
 	for (const planned of limitRuns) {
 		const { experiment, condition } = planned;
+		// The gate run of an experiment that does not start does not start: its row says why.
+		const held = heldBy(experiment, condition);
+		if (held !== null) {
+			planned.why = held.replace("The row did not run.", "The run of its experiment did not start.");
+			continue;
+		}
 		jobs.push(async () => {
 			const all = experimentInputs(file, experiment, condition);
 			// An xyce hb experiment: the operation hb_limits runs the same harmonic balance (all its inputs) and checks the
@@ -1448,9 +1500,11 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	const rows: VerdictRow[] = [];
 	for (const r of file.requirements) {
 		for (const c of conditionsOf(r)) {
-			// A row that is not selected stays not run, also when a selected row shares its experiment.
-			const run = selected(r, c) ? (runs.get(key(r.experiment, c)) ?? null) : null;
-			const row = evaluateRow(r, c, run, selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED, root);
+			// A row that is not selected stays not run, also when a selected row shares its experiment. So does a row that
+			// waits for the owner, also when a row that does not wait shares its experiment.
+			const wait = selected(r, c) ? waits.get(key(r.id, c)) : undefined;
+			const run = selected(r, c) && wait === undefined ? (runs.get(key(r.experiment, c)) ?? null) : null;
+			const row = evaluateRow(r, c, run, wait ?? (selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED), root);
 			const cited = rowAssumptions(file, r, c);
 			rows.push(cited.length ? { ...row, assumptions: cited } : row);
 		}
@@ -1458,8 +1512,9 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 	const reported: NonNullable<VerdictRecord["reported"]> = [];
 	for (const r of file.requirements) {
 		for (const c of reportedOf(r)) {
-			const run = selected(r, c) ? (runs.get(key(r.experiment, c)) ?? null) : null;
-			const row = evaluateRow(r, c, run, selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED, root);
+			const wait = selected(r, c) ? waits.get(key(r.id, c)) : undefined;
+			const run = selected(r, c) && wait === undefined ? (runs.get(key(r.experiment, c)) ?? null) : null;
+			const row = evaluateRow(r, c, run, wait ?? (selected(r, c) ? "the check was cancelled before this experiment" : NOT_SELECTED), root);
 			const cited = rowAssumptions(file, r, c);
 			reported.push({ ...(cited.length ? { ...row, assumptions: cited } : row), reported_reason: r.reported!.reason });
 		}

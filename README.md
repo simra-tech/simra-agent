@@ -738,6 +738,19 @@ A result rests on a decision in two ways:
   runs that read a file, the checks with a requirement or an assumption (a scored row or a reported row). A check
   rests on a decision when one of its experiments does.
 
+A check reads `affects` before it starts a run. A class A decision that waits for the owner holds what it names:
+
+- A `requirement` or an `assumption`: the rows that have it are `not_run`, and the reason names the decision. A run
+  that only such rows read does not start, and neither does the run of the [operating-limit gate](#operating-limit-gate)
+  of its experiment. The other rows run. The check is `incomplete`, and `simra check` exits with 1.
+- A `file` that the check reads (the requirements file, the design file of the netlist gate, a path in the inputs of an
+  experiment of the check): the check does not start, as for a cited decision. A selection (`--only`) that does not
+  read the file runs.
+
+The check knows a requirement, an assumption and these files before a run. It does not know the files that an adapter
+reads and reports only in its result (`input_files`): for these, the line `UNCONFIRMED DECISION` of the summary is the
+only sign. A decision record that cannot be read holds no row.
+
 The summary of such a result (`simra show`, `simra wait`, `run_experiment`, `wait_experiments`, and the summary of a
 check) has one of these lines:
 
