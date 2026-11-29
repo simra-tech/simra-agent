@@ -276,15 +276,20 @@ def limit_measurement(row):
 
 def check_limit_entries(limits, classes):
     for lim in limits:
-        if not isinstance(lim, dict) or lim.get("class") not in classes:
+        if not isinstance(lim, dict) or not isinstance(lim.get("class"), str) or lim["class"] not in classes:
             return "limit {}: class must be one of {}".format(lim.get("id") if isinstance(lim, dict) else lim, ", ".join(classes))
         kind = classes[lim["class"]]["kind"]
         if lim.get("quantity") not in QUANTITIES[kind]:
             return "limit {}: quantity must be one of {}".format(lim.get("id"), ", ".join(QUANTITIES[kind]))
         if lim.get("op") not in ("<=", ">=") or isinstance(lim.get("limit"), bool) or not isinstance(lim.get("limit"), (int, float)):
             return "limit {}: op must be <= or >= and limit a number".format(lim.get("id"))
-        if not lim.get("id") or not (lim.get("source") or lim.get("assumption")):
-            return "limit {}: an id and a source or an assumption are required".format(lim.get("id"))
+        if not isinstance(lim.get("id"), str) or not lim["id"] or not (lim.get("source") or lim.get("assumption")):
+            return "limit {}: an id (a string) and a source or an assumption are required".format(lim.get("id"))
+        if lim.get("models") is not None:
+            try:
+                re.compile(lim["models"])
+            except (TypeError, re.error):
+                return "limit {}: models must be a regular expression".format(lim["id"])
     return None
 
 
@@ -307,7 +312,10 @@ def device_limits(request):
         return na.failure(tool, "technology pack {} has no ngspice.limits.{}".format(pack["name"], pdk))
     tool["technology"] = pack["name"]
     classes = facts["classes"]
-    limits = list(facts["limits"]) + list(inputs.get("extra_limits") or [])
+    extra = inputs.get("extra_limits")
+    if not isinstance(extra, (list, type(None))):
+        return na.failure(tool, "input 'extra_limits' must be a list of limits {id, class, quantity, op, limit, source | assumption}")
+    limits = list(facts["limits"]) + list(extra or [])
     error = check_limit_entries(limits, classes)
     if error:
         return na.failure(tool, error)
@@ -324,9 +332,12 @@ def device_limits(request):
             return na.failure(tool, "input 'tran.dc' is 'op' (the default) or 'mean'")
         tran["dc"] = dc_mode
     overrides = inputs.get("peak_overrides") or []
-    ids = {lim.get("id") for lim in limits if isinstance(lim, dict)}
+    if not isinstance(overrides, list):
+        return na.failure(tool, "input 'peak_overrides' must be a list of {id, limit, assumption}")
+    ids = {lim["id"] for lim in limits}
     for o in overrides:
-        if not (isinstance(o, dict) and o.get("id") in ids and isinstance(o.get("limit"), (int, float)) and isinstance(o.get("assumption"), str) and o["assumption"]):
+        if not (isinstance(o, dict) and isinstance(o.get("id"), str) and o["id"] in ids and isinstance(o.get("limit"), (int, float))
+                and not isinstance(o["limit"], bool) and isinstance(o.get("assumption"), str) and o["assumption"]):
             return na.failure(tool, "each peak_overrides entry needs id (a limit of the pack or extra_limits), limit (a number) and assumption")
     if overrides and not tran:
         return na.failure(tool, "peak_overrides needs tran (the peak values come from the transient)")

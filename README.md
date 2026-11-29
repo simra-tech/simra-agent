@@ -282,6 +282,14 @@ does not have is `missing`.
    name of `measurements` is still in the response: value `null`, its unit, the status `failed` and the reason
    (`the run did not start: deck not found: ...`). `input_files` has the files that were found, with
    `complete: false`. The operation `monte_carlo` does the same for its statistics (`<name>.mean`, `.sigma`, ...).
+6. An input of the wrong type is a `failed` run with a response, and the message names the input, for example
+   `input 'measurements' must be an object {name: unit}, each unit a string or null` for a list of names (the names
+   of the list are in the response, `failed` with the value `null`). The adapter checks the inputs object for each
+   operation, `libs` (a list of `{path, section}`) for each operation that reads a deck, and each input of
+   `simulate`, `operating_point`, `lint`, `monte_carlo` and `device_limits`. Before, such a request ended the
+   adapter with a Python error and no response, and the run was `error`. An error in the adapter itself still ends
+   it with a code that is not 0. Not checked yet: the own inputs of `assemble_dc`, `oscillator` and
+   `probe_devices`, and the inputs of `device_budget`; a wrong type there still gives `error`.
 
 ## Run a long job
 

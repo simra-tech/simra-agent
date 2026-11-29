@@ -99,6 +99,21 @@ for (const [name, { config, skip }] of Object.entries(environments)) {
 		assert.deepEqual([ok.status, ok.measurements.f3db.status, ok.input_files.complete], ["completed", "measured", true]);
 	});
 
+	test(`ngspice: an input of the wrong type is a failed run with a message, not an error (${name})`, { skip, timeout: 120_000 }, async (t) => {
+		const simulate = design(t, name, config, ["meas-last-measured.spice"]);
+		// A list of names in the place of the map {name: unit}. Without a response, the runner records the status "error".
+		const list = await simulate("meas-last-measured.spice", { measurements: ["f3db"] });
+		assert.equal(list.status, "failed", JSON.stringify(list.errors));
+		assert.match(list.diagnostics[0].message, /input 'measurements' must be an object/);
+		assert.deepEqual([list.measurements.f3db.status, list.measurements.f3db.value], ["failed", null]);
+		const libs = await simulate("meas-last-measured.spice", { libs: "corner.lib", measurements: { f3db: "Hz" } });
+		assert.equal(libs.status, "failed", JSON.stringify(libs.errors));
+		assert.match(libs.diagnostics[0].message, /input 'libs' must be a list/);
+		// The control: the map gives the value.
+		const ok = await simulate("meas-last-measured.spice", { measurements: { f3db: "Hz" } });
+		assert.deepEqual([ok.status, ok.measurements.f3db.status], ["completed", "measured"]);
+	});
+
 	test(`ngspice: an aborted analysis is a failed run, a fallback that converges is not (${name})`, { skip, timeout: 120_000 }, async (t) => {
 		const simulate = design(t, name, config, ["op-aborted.spice", "op-aborted-second.spice", "op-gmin-stepping.spice"]);
 		// No operating point; the control block ends with "quit", so ngspice exits with code 0.

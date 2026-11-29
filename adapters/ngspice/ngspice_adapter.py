@@ -8,8 +8,10 @@ Operation "simulate". Inputs:
                 the adapter includes it from a generated top level, so its first line is not a title.
   libs          optional list of {"path", "section"}. Each becomes a ".lib" line before the deck, for example
                 a process corner. Environment variables such as $PDK_ROOT are expanded.
+                The path is a string; the section is a string or is left out.
   measurements  optional map {name: unit}. Names are read from "name = value" lines in the ngspice output
                 (from "meas" or "print"). The unit is declared by the caller; the adapter does not check it.
+                A unit is a string or null.
                 When the run does not start (the deck or a library is not found, a wrong input, no ngspice),
                 each name of the map is in the response with value null, its unit, the status "failed" and the
                 reason, and input_files has the files that were found and complete false.
@@ -44,6 +46,12 @@ The status is "failed" when ngspice exits with another code than 0, and when ngs
 ("<analysis> simulation(s) aborted" in the log), also when the control block goes on and the exit code is 0. A
 convergence fallback that finds the point (gmin stepping, source stepping) is not a failure.
 It gives a warning for each simulator option that changes the circuit (see OPTION_RULES), with its file and line.
+
+An input of the wrong type (inputs that are not an object, libs that is not a list of {path, section}, measurements
+that is not a map {name: unit}) is a failed run: the response has one error that names the input, and the exit code
+is 0. Each operation of this file, monte_carlo and device_limits check their inputs in this way; assemble_dc,
+oscillator, probe_devices and device_budget do not check their own inputs yet. An exception is a fault of the
+adapter: main does not catch it, the exit code is not 0, and the runner records the run as an error.
 
 Operation "operating_point". Inputs: deck, libs, params and temp_c, as for simulate, and technology (optional, the name of a
 technology pack or a PDK name in its "pdks"; the default is the pack whose "pdks" has $PDK). The adapter writes op.cir in the work directory:
@@ -454,15 +462,29 @@ def deck_and_libs(root, inputs):
     deck_path = os.path.join(root, deck)
     if not os.path.isfile(deck_path):
         return None, None, "deck not found: {}".format(deck)
+    given = inputs.get("libs")
+    if given is not None and not isinstance(given, list):
+        return None, None, "input 'libs' must be a list of {path, section (optional)}"
     libs = []
-    for lib in inputs.get("libs") or []:
-        path = os.path.expandvars(lib.get("path", ""))
+    for k, lib in enumerate(given or []):
+        if not isinstance(lib, dict) or not isinstance(lib.get("path"), str) or not lib["path"] \
+                or not isinstance(lib.get("section"), (str, type(None))):
+            return None, None, "input 'libs': entry {} must be {{path (a string), section (a string, optional)}}".format(k + 1)
+        path = os.path.expandvars(lib["path"])
         if not os.path.isabs(path):
             path = os.path.join(root, path)
         if not os.path.isfile(path):
             return None, None, "library not found: {} (expanded: {})".format(lib.get("path"), path)
         libs.append((path, lib.get("section")))
     return deck_path, libs, None
+
+
+def measurement_map(inputs):
+    """(the input measurements {name: unit}, None), or (None, error message). A unit is a string or null."""
+    wanted = inputs.get("measurements")
+    if wanted is not None and (not isinstance(wanted, dict) or not all(isinstance(u, (str, type(None))) for u in wanted.values())):
+        return None, "input 'measurements' must be an object {name: unit}, each unit a string or null"
+    return wanted, None
 
 
 def spice_value(value):
@@ -496,7 +518,9 @@ def simulate(request):
     root = request["root"]
     inputs = request.get("inputs") or {}
     tool = {"name": "ngspice", "version": ngspice_version(), "pdk": pdk_facts()}
-    wanted = inputs.get("measurements")
+    wanted, error = measurement_map(inputs)
+    if error:
+        return failure(tool, error, not_started(inputs.get("measurements"), error))
     deck_path, libs, error = deck_and_libs(root, inputs)
     if error:
         return failure(tool, error, not_started(wanted, error), found_inputs(root, inputs))
@@ -810,11 +834,14 @@ def failure(tool, message, measurements=None, input_files=None):
 
 def not_started(wanted, message):
     """The requested measurements ({name: unit}) of a run that did not start: each name with value null, its unit, the
-    status "failed" and the reason. A requested measurement is never left out."""
+    status "failed" and the reason. A requested measurement is never left out: a list of names in the place of the map,
+    or a unit that is not a string, is a wrong input, and its names are in the response with the unit null."""
+    if isinstance(wanted, list):
+        wanted = {name: None for name in wanted if isinstance(name, str)}
     if not isinstance(wanted, dict):
         return {}
-    return {name: {"value": None, "unit": unit, "status": "failed", "reason": "the run did not start: " + message}
-            for name, unit in wanted.items()}
+    return {name: {"value": None, "unit": unit if isinstance(unit, str) else None, "status": "failed",
+                   "reason": "the run did not start: " + message} for name, unit in wanted.items()}
 
 
 def found_inputs(root, inputs):
@@ -858,6 +885,9 @@ def main(argv):
                  "device_budget": device_budget.device_budget}.get(request.get("operation"))
     if operation is None:
         response = failure(None, "unknown operation: {}".format(request.get("operation")))
+    elif not isinstance(request.get("inputs"), (dict, type(None))):
+        # A wrong input is a failed run with a response. An exception is a fault of the adapter: it is not caught here.
+        response = failure(None, "the inputs of the request must be an object {name: value}")
     else:
         response = operation(request)
     tmp = request["response_path"] + ".tmp"

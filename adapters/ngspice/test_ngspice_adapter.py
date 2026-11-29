@@ -473,6 +473,88 @@ class SimulateInputTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(self.work, "top.cir")))
 
 
+class MalformedInputTest(unittest.TestCase):
+    """A request with a valid envelope and an input of the wrong type: the adapter writes a response with the status
+    "failed" and a message that names the input, and exits with code 0. The exit code is not 0 for a fault of the adapter only."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        os.mkdir(os.path.join(self.root, "bin"))
+        with open(os.path.join(self.root, "bin", "ngspice"), "w") as f:
+            f.write("#!/bin/sh\necho 'gain = 46.1'\n")
+        os.chmod(os.path.join(self.root, "bin", "ngspice"), 0o755)
+        for name in ("tb.spice", "corner.lib"):
+            with open(os.path.join(self.root, name), "w") as f:
+                f.write("* {}\n".format(name))
+        path = os.environ["PATH"]
+        os.environ["PATH"] = os.path.join(self.root, "bin") + os.pathsep + path
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+        self.count = 0
+
+    def call(self, operation, inputs):
+        """Run the adapter as the runner does: (exit code, the response or None when the adapter wrote none)."""
+        self.count += 1
+        base = os.path.join(self.root, "run{}".format(self.count))
+        os.makedirs(os.path.join(base, "work"))
+        request = {"contract": adapter.CONTRACT, "experiment": "t", "operation": operation, "root": self.root,
+                   "work_dir": os.path.join(base, "work"), "response_path": os.path.join(base, "response.json"), "inputs": inputs}
+        with open(os.path.join(base, "request.json"), "w") as f:
+            json.dump(request, f)
+        code = adapter.main(["ngspice_adapter.py", os.path.join(base, "request.json")])
+        if not os.path.exists(request["response_path"]):
+            return code, None
+        with open(request["response_path"]) as f:
+            return code, json.load(f)
+
+    def test_an_input_of_the_wrong_type_is_a_failed_run_with_a_response(self):
+        lib = {"path": "corner.lib", "section": "tt"}
+        cases = (
+            ("simulate", {"deck": "tb.spice", "measurements": ["gain"]}, "input 'measurements' must be an object"),
+            ("simulate", {"deck": "tb.spice", "measurements": 7}, "input 'measurements' must be an object"),
+            ("simulate", {"deck": "tb.spice", "measurements": {"gain": 7}}, "input 'measurements' must be an object"),
+            ("simulate", {"deck": "tb.spice", "libs": 7}, "input 'libs' must be a list"),
+            ("simulate", {"deck": "tb.spice", "libs": {"path": "corner.lib"}}, "input 'libs' must be a list"),
+            ("simulate", {"deck": "tb.spice", "libs": ["corner.lib"]}, "input 'libs': entry 1"),
+            ("simulate", {"deck": "tb.spice", "libs": [lib, {"path": 7}]}, "input 'libs': entry 2"),
+            ("simulate", {"deck": "tb.spice", "libs": [{"path": "corner.lib", "section": 7}]}, "input 'libs': entry 1"),
+            ("simulate", ["tb.spice"], "the inputs of the request must be an object"),
+            ("operating_point", {"deck": "tb.spice", "libs": [{"section": "tt"}]}, "input 'libs': entry 1"),
+            ("operating_point", 7, "the inputs of the request must be an object"),
+            ("lint", "tb.spice", "the inputs of the request must be an object"),
+            ("monte_carlo", {"deck": "tb.spice", "libs": "corner.lib", "measurements": {"gain": "dB"}}, "input 'libs' must be a list"),
+            ("device_limits", {"deck": "tb.spice", "libs": [7]}, "input 'libs': entry 1"),
+        )
+        for operation, inputs, message in cases:
+            with self.subTest(operation=operation, inputs=inputs):
+                code, r = self.call(operation, inputs)
+                self.assertEqual(code, 0)
+                self.assertEqual(r["status"], "failed")
+                self.assertEqual([d["severity"] for d in r["diagnostics"]], ["error"])
+                self.assertIn(message, r["diagnostics"][0]["message"])
+        # A list of names in the place of the map: each name is in the response, without a value.
+        _, r = self.call("simulate", {"deck": "tb.spice", "measurements": ["gain", "ugf"]})
+        self.assertEqual(sorted(r["measurements"]), ["gain", "ugf"])
+        self.assertEqual((r["measurements"]["gain"]["value"], r["measurements"]["gain"]["unit"], r["measurements"]["gain"]["status"]),
+                         (None, None, "failed"))
+        # The control: the same request with the inputs of the right types gives the value.
+        code, r = self.call("simulate", {"deck": "tb.spice", "libs": [lib, {"path": "corner.lib"}], "measurements": {"gain": "dB", "n": None}})
+        self.assertEqual((code, r["status"]), (0, "completed"))
+        self.assertEqual(r["measurements"]["gain"], {"value": 46.1, "unit": "dB", "status": "measured", "source": "work/ngspice.log:1"})
+
+    def test_a_fault_of_the_adapter_is_not_a_failed_run(self):
+        # The control of the other side: an error in the adapter itself is not reported as a wrong input. It leaves
+        # no response, and the runner records the run as an error.
+        def broken(request):
+            raise RuntimeError("a fault of the adapter")
+        saved = adapter.simulate
+        adapter.simulate = broken
+        self.addCleanup(setattr, adapter, "simulate", saved)
+        with self.assertRaises(RuntimeError):
+            self.call("simulate", {"deck": "tb.spice"})
+        self.assertFalse(os.path.exists(os.path.join(self.root, "run1", "response.json")))
+
+
 class OperatingPointTest(unittest.TestCase):
     """The show tables in fixtures/op-*.log are from ngspice 47: the OTA of evals/ota-sizing at ss, IHP SG13CMOS5L
     (PSP, VCM = 0.55 V) and SKY130 (BSIM4, VCM = 1.0 V)."""

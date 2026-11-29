@@ -76,13 +76,15 @@ class DeviceLimitsRun(unittest.TestCase):
         os.environ.update(PATH=os.path.join(self.root, "bin") + os.pathsep + os.environ["PATH"], PDK="test-pdk",
                           SIMRA_TECHNOLOGY_DIR=os.path.join(self.root, "tech"))
 
-    def run_limits(self, nx):
-        work = os.path.join(self.root, "work-" + nx.strip("{}"))
+    def run_limits(self, nx, inputs=None, name=None):
+        work = os.path.join(self.root, "work-" + (name or nx.strip("{}")))
         os.mkdir(work)
         with open(os.path.join(self.root, "tb.spice"), "w") as f:
             f.write(self.DECK.format(nx))
         r = dl.device_limits({"contract": adapter.CONTRACT, "experiment": "t", "operation": "device_limits", "root": self.root,
-                              "work_dir": work, "inputs": {"deck": "tb.spice"}})
+                              "work_dir": work, "inputs": dict(inputs or {}, deck="tb.spice")})
+        if inputs is not None and r["status"] == "failed":
+            return r, None
         with open(os.path.join(work, "limits.json")) as f:
             return r, {row["id"]: row for row in json.load(f)["limits"]}
 
@@ -110,6 +112,29 @@ class DeviceLimitsRun(unittest.TestCase):
         self.assertAlmostEqual(m["value"], 4.745085e-3, places=9)
         self.assertEqual((rows["ic_max"]["status"], rows["ic_max"]["device"]), ("fail", "q.x2.qnpn13g2"))
         self.assertTrue(any("ic_max dc ic_per_emitter" in d["message"] for d in r["diagnostics"]))
+
+    def test_an_input_of_the_wrong_type_is_a_failed_run(self):
+        limit = {"id": "vce_test", "class": "hbt", "quantity": "vce", "op": "<=", "limit": 1.5, "assumption": "a limit of the test"}
+        override = {"id": "vce_test", "limit": 1.7, "assumption": "an override of the test"}
+        tran = {"step_s": 1e-9, "stop_s": 1e-7}
+        cases = (({"extra_limits": 7}, "input 'extra_limits' must be a list"),
+                 ({"extra_limits": [dict(limit, **{"class": ["hbt"]})]}, "class must be one of hbt"),
+                 ({"extra_limits": [dict(limit, id=["vce_test"])]}, "an id (a string)"),
+                 ({"extra_limits": [dict(limit, models=7)]}, "models must be a regular expression"),
+                 ({"extra_limits": [dict(limit, models="(")]}, "models must be a regular expression"),
+                 ({"extra_limits": [limit], "tran": tran, "peak_overrides": 7}, "input 'peak_overrides' must be a list"),
+                 ({"extra_limits": [limit], "tran": tran, "peak_overrides": [dict(override, id=["vce_test"])]}, "each peak_overrides entry needs id"),
+                 ({"extra_limits": [limit], "tran": tran, "peak_overrides": [dict(override, limit=True)]}, "each peak_overrides entry needs id"))
+        for k, (inputs, message) in enumerate(cases):
+            with self.subTest(inputs=inputs):
+                r, _ = self.run_limits("4", inputs, "bad{}".format(k))
+                self.assertEqual(r["status"], "failed")
+                self.assertIn(message, r["diagnostics"][0]["message"])
+        # The control: the limit of the right types is a row of the table, with the value of the worst device.
+        r, rows = self.run_limits("4", {"extra_limits": [dict(limit, models="^npn13g2")]}, "good")
+        self.assertEqual(r["status"], "completed")
+        self.assertEqual(rows["vce_test"]["status"], "pass")
+        self.assertEqual(r["measurements"]["limit.vce_test.dc"]["status"], "measured")
 
 
 if __name__ == "__main__":

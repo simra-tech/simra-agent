@@ -280,8 +280,9 @@ def pack_mismatch(inputs):
         if facts is None:
             return None, "technology pack {} has no ngspice.mismatch.{}".format(pack.get("name"), pdk)
     if not isinstance(facts, dict) or not isinstance(facts.get("lib_suffix"), str) or not isinstance(facts.get("instance_param"), str) \
-            or not isinstance(facts.get("devices"), list) or "=" not in facts["instance_param"]:
-        return None, "mismatch facts need lib_suffix (string), instance_param (name=value) and devices (list)"
+            or not isinstance(facts.get("devices"), list) or not all(isinstance(d, str) for d in facts["devices"]) \
+            or "=" not in facts["instance_param"]:
+        return None, "mismatch facts need lib_suffix (string), instance_param (name=value) and devices (list of strings)"
     return facts, None
 
 
@@ -301,6 +302,9 @@ def monte_carlo(request):
         return fail(error)
     if not isinstance(wanted, dict) or not wanted:
         return na.failure(tool, "input 'measurements' is required ({name: unit}); the deck prints each one in every seed")
+    _, error = na.measurement_map(inputs)
+    if error:
+        return fail(error)
     try:
         n = int(inputs.get("seeds", 100))
         start = int(inputs.get("seed_start", 1))
@@ -308,10 +312,16 @@ def monte_carlo(request):
         return fail("inputs 'seeds' and 'seed_start' must be integers")
     if not 2 <= n <= MAX_SEEDS or start < 1:
         return fail("'seeds' must be 2 to {} and 'seed_start' at least 1".format(MAX_SEEDS))
+    try:
+        processes = process_count(inputs)
+    except (TypeError, ValueError):
+        return fail("input 'parallel' must be an integer")
     options = dict(DEFAULT_OPTIONS)
-    options.update(inputs.get("options") or {})
+    given = inputs.get("options")
+    if isinstance(given, dict):
+        options.update(given)
     opt_line = option_line(options)
-    if opt_line is None:
+    if opt_line is None or not isinstance(given, (dict, type(None))):
         return fail("input 'options' must be {name: finite number}")
     facts, error = pack_mismatch(inputs)
     if error:
@@ -340,7 +350,7 @@ def monte_carlo(request):
     # ngspice looks for an include file in the directory of the including file: work/seeds/<seed>/../../mc_deck.cir.
     jobs = [(sdir, root, s, top_text(mm_libs, settings, s, opt_line, deck="../../mc_deck.cir"), wanted)
             for s in range(start + 1, start + n)]
-    with Pool(process_count(inputs)) as pool:
+    with Pool(processes) as pool:
         seeds += pool.map(run_seed, jobs)
     kept = seed_outputs(sdir, root)
     if not os.listdir(sdir):

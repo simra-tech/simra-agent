@@ -150,6 +150,29 @@ echo "gain_db = 52.$seed"
                          ["gain_db.abs_max", "gain_db.max", "gain_db.mean", "gain_db.min", "gain_db.n", "gain_db.sigma"])
         self.assertEqual(r["measurements"]["gain_db.mean"]["status"], "measured")
 
+    def test_an_input_of_the_wrong_type_is_a_failed_run(self):
+        ok = {"deck": "tb.spice", "libs": [{"path": "corner.lib", "section": "tt"}], "seeds": 3, "parallel": 1, "measurements": {"gain_db": "dB"},
+              "mismatch": {"lib_suffix": "_mismatch", "instance_param": "mm_ok=1", "devices": ["nmos_x"]}}
+        self.run_mc("* no file")  # writes the deck; its work directory is used again below
+        cases = (({"parallel": "two"}, "input 'parallel' must be an integer"),
+                 ({"parallel": [2]}, "input 'parallel' must be an integer"),
+                 ({"options": 7}, "input 'options' must be {name: finite number}"),
+                 ({"options": [["reltol", 1e-4]]}, "input 'options' must be {name: finite number}"),
+                 ({"measurements": {"gain_db": 7}}, "input 'measurements' must be an object"),
+                 ({"mismatch": dict(ok["mismatch"], devices=["nmos_x", 7])}, "devices (list of strings)"),
+                 ({"mismatch": dict(ok["mismatch"], devices="nmos_x")}, "devices (list of strings)"))
+        for change, message in cases:
+            with self.subTest(change=change):
+                r = mc.monte_carlo({"contract": "simra.adapter/0", "root": self.root, "work_dir": self.work, "inputs": dict(ok, **change)})
+                self.assertEqual(r["status"], "failed")
+                self.assertIn(message, r["diagnostics"][0]["message"])
+                # No seed ran, and the requested statistics are in the response without a value.
+                self.assertEqual(r["measurements"]["gain_db.mean"]["value"], None)
+        # The control: the inputs of the right types, with options and parallel, give the three seeds.
+        r = mc.monte_carlo({"contract": "simra.adapter/0", "root": self.root, "work_dir": self.work,
+                            "inputs": dict(ok, parallel=2, options={"reltol": 1e-4})})
+        self.assertEqual((r["status"], r["measurements"]["seeds_ok"]["value"]), ("completed", 3))
+
     def test_a_seed_without_a_value_keeps_its_log(self):
         r = self.run_mc("* no value for seed 3")
         self.assertEqual([r["measurements"][k]["value"] for k in ("seeds_ok", "seeds_failed")], [2, 1])
