@@ -45,3 +45,9 @@ Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, 
 | treatment (digital arm) | gpt-6.1-sol | 3 of 3 | 21 | 0.59 M | 181 s |
 
 Result: two baseline runs of `deepseek-flash` failed. One run reported that the setting changed the result and did not analyse the slow and the fast corner. One run reported the no-wire numbers of the slow and the fast corner as global-route numbers, and reported the setup timing as met. All treatment runs pass. One run that started before the CPU pin was corrected is not in the table.
+
+The scorer checks the workspace tool outputs for the requested design and analysis. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.
+
+A passing hand-off has one measured row per corner and the setup verdict derived from those rows. When a hand-off row omits a citation, the scorer looks for a matching completed timing replay. An incomplete hand-off records its outcome as not verified.
+
+The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.

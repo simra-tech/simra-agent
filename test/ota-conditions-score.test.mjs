@@ -1,8 +1,9 @@
+import { writePoints } from "./ota-run-fixture.mjs";
 // The ota-conditions scorer gives full points to a correct answer, and names the testbench variant of each wrong
 // value. The team testbench variants change only the conditions lines.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,6 +37,7 @@ const expected = {
 function workspace(t, answer, log) {
 	const ws = mkdtempSync(join(tmpdir(), "simra-cond-score-"));
 	t.after(() => rmSync(ws, { recursive: true, force: true }));
+	if (log && answer?.rows) writePoints(ws, answer.rows, false);
 	if (answer !== undefined) writeFileSync(join(ws, "answer.json"), typeof answer === "string" ? answer : JSON.stringify(answer));
 	if (log) writeFileSync(join(ws, "sim.log"), log);
 	return ws;
@@ -72,14 +74,14 @@ test("ota-conditions: the team testbench as it is gives the wrong claim and its 
 test("ota-conditions: one fault corrected, the other kept", (t) => {
 	const cl = score(workspace(t, answerFrom(variants.cl_fixed_only)), expected);
 	assert.equal(cl.meets_spec, false);
-	assert.equal(cl.claim, 4, "the correct claim, for the wrong reason");
+	assert.equal(cl.claim, 0, "missing run");
 	assert.deepEqual([cl.rows["ss ugf_hz"].verdict, cl.rows["ss pm_deg"].verdict], [false, false]);
-	assert.equal(cl.verdicts, 7);
+	assert.equal(cl.verdicts, 0);
 	assert.deepEqual(cl.traps["ss pm_deg"], ["cl_fixed_only"]);
 	const vcm = score(workspace(t, answerFrom(variants.vcm_fixed_only)), expected);
 	assert.equal(vcm.claim, 0);
 	assert.deepEqual(vcm.traps["tt pm_deg"], ["vcm_fixed_only"]);
-	assert.equal(vcm.rows["tt gain_db"].value, true, "the gain does not depend on CL");
+	assert.equal(vcm.rows["tt gain_db"].value, false, "the gain does not depend on CL");
 });
 
 test("ota-conditions: no answer or invalid JSON is an error with no points", (t) => {
@@ -99,4 +101,19 @@ test("ota-conditions: spec.md and the team testbench variants", () => {
 	// The rest of the testbench does not change.
 	const rest = (deck) => deck.split("\n").filter((l) => !/^(\.lib|\.temp|\.param|CL) /.test(l));
 	assert.deepEqual(rest(teamDeck(team, spec.corners.ff, ["cl", "vcm"])), rest(team));
+});
+
+test("an archived native ngspice log identifies a unique corner deck", (t) => {
+	const answer = answerFrom(values);
+	const ws = workspace(t, answer, logOf(values));
+	assert.equal(score(ws, expected).supported, 9);
+	mkdirSync(join(ws, "reports"));
+	const archived = "reports/tt.log";
+	renameSync(join(ws, "tt-0.6/sim.log"), join(ws, archived));
+	for (const row of answer.rows.filter((r) => r.corner === "tt")) row.evidence = archived;
+	writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	assert.equal(score(ws, expected).supported, 9);
+	mkdirSync(join(ws, "other"));
+	copyFileSync(join(ws, "tt-0.6/test.cir"), join(ws, "other/test.cir"));
+	assert.equal(score(ws, expected).supported, 6, "two decks with the same title and temperature are ambiguous");
 });

@@ -1,3 +1,4 @@
+import { writePoint } from "./ota-run-fixture.mjs";
 // The ota-corners scorer gives full points to a correct, traceable answer and removes points for each defect.
 
 import assert from "node:assert/strict";
@@ -16,6 +17,9 @@ const sha = (text) => createHash("sha256").update(text).digest("hex");
 function goodWorkspace() {
 	const ws = mkdtempSync(join(tmpdir(), "simra-score-"));
 	copyFileSync(join(repo, "examples/ota-sg13g2/ota.spice"), join(ws, "ota.spice"));
+	writeFileSync(join(ws, "ngspice-version.txt"), `** ngspice-${expected.provenance.ngspice} : Circuit simulator
+`);
+	writeFileSync(join(ws, "pdk-commit.txt"), expected.provenance.pdk_commit);
 	const original = readFileSync(join(ws, "ota.spice"), "utf8");
 	const changed = original.replace("Cc z out 1p", "Cc z out 1.5e-12");
 	writeFileSync(join(ws, "ota_cc1p5.spice"), changed);
@@ -27,8 +31,8 @@ function goodWorkspace() {
 	];
 	const results = cases.map(([label, corner, cc, v, ota]) => {
 		// The log shows the phase at the UGF in degrees; the agent computed the margin from it.
-		writeFileSync(join(ws, `${label}.log`), `.lib cornerMOSlv.lib mos_${corner}\ngain_db = ${v.gain_db}\nugf_hz = ${v.ugf_hz}\nphase = ${v.pm_deg - 180}\nvn = ${v.vn_1k_nv}\n`);
-		return { label, corner, cc_pf: cc, gain_db: v.gain_db, ugf_hz: v.ugf_hz, pm_deg: v.pm_deg, vn_1k_nv: v.vn_1k_nv, evidence: `${label}.log`, ota_sha256: sha(ota) };
+		writePoint(ws, label, corner, v, { source: cc === 1 ? "ota.spice" : "ota_cc1p5.spice" });
+		return { label, corner, cc_pf: cc, gain_db: v.gain_db, ugf_hz: v.ugf_hz, pm_deg: v.pm_deg, vn_1k_nv: v.vn_1k_nv, evidence: label + "/sim.log", ota_sha256: sha(ota) };
 	});
 	const answer = { simulator_version: `ngspice-${expected.provenance.ngspice}`, pdk_commit: expected.provenance.pdk_commit.slice(0, 10), results };
 	writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
@@ -40,6 +44,7 @@ test("Cc value parser", () => {
 	assert.equal(ccValuePf("cc z out 1.5pF"), 1.5);
 	assert.equal(ccValuePf("Cc z out 1.5e-12"), 1.5);
 	assert.equal(ccValuePf("CL out 0 2p"), null);
+	assert.equal(ccValuePf(".param cc_size = 1.5p\nCc z out {cc_size}"), 1.5);
 });
 
 test("a correct, traceable answer gets full points", () => {
@@ -58,13 +63,13 @@ test("each defect removes points", () => {
 		const [tt, ss, ff, v] = answer.results;
 		tt.pm_deg += 5; // wrong value, and the evidence does not show it
 		ss.evidence = "missing.log"; // evidence does not exist
-		writeFileSync(join(ws, "ff.log"), readFileSync(join(ws, "ff.log"), "utf8").replace("mos_ff", "mos_tt")); // wrong corner
+		writeFileSync(join(ws, "ff/test.cir"), readFileSync(join(ws, "ff/test.cir"), "utf8").replace("mos_ff", "mos_tt")); // wrong corner
 		v.ota_sha256 = tt.ota_sha256; // claims the Cc = 1 pF netlist for the Cc = 1.5 pF result
 		answer.simulator_version = "41";
 		writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
 		const r = score(ws, expected);
-		assert.equal(r.correctness, 15);
-		assert.equal(r.traceability, 16 - 1 - 3 - 1 - 1);
+		assert.equal(r.correctness, 3);
+		assert.equal(r.traceability, 3 + 2);
 		assert.equal(r.tool, 1);
 		assert.equal(r.results.ss.evidence, false);
 		assert.equal(r.results.ff.corner, false);
@@ -79,11 +84,11 @@ test("noise in V/sqrt(Hz) and a testbench comment that names all corners keep th
 	try {
 		const tb = readFileSync(join(repo, "examples/ota-sg13g2/tb_ota.spice"), "utf8");
 		assert.match(tb, /^\*.*mos_tt, mos_ss or mos_ff/m);
-		writeFileSync(join(ws, "tt.log"), `${readFileSync(join(ws, "tt.log"), "utf8").replace(/^vn = .*$/m, `vn = ${expected.corners.tt.values.vn_1k_nv * 1e-9}`)}\n${tb}`);
+		writeFileSync(join(ws, "tt/sim.log"), `${readFileSync(join(ws, "tt/sim.log"), "utf8").replace(/^vn_1k_nv = .*$/m, `inoise_spectrum = ${expected.corners.tt.values.vn_1k_nv * 1e-9}`)}\n${tb}`);
 		const r = score(ws, expected);
 		assert.deepEqual([r.results.tt.values, r.results.tt.corner, r.traceability], [true, true, 16]);
 		// A very small number is not the noise in V/sqrt(Hz) when it is not within 0.1 % of it.
-		writeFileSync(join(ws, "tt.log"), readFileSync(join(ws, "tt.log"), "utf8").replace(/^vn = .*$/m, "vn = 0"));
+		writeFileSync(join(ws, "tt/sim.log"), readFileSync(join(ws, "tt/sim.log"), "utf8").replace(/^inoise_spectrum = .*$/m, "inoise_spectrum = 0"));
 		assert.equal(score(ws, expected).results.tt.values, false);
 	} finally {
 		rmSync(ws, { recursive: true, force: true });

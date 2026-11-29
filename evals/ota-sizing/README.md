@@ -115,3 +115,9 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
 2. Write `examples/ota-sg13g2/simra.local.json` for this image.
 3. Put the key variable of the model in the environment or in `.env` in the repository root.
 4. Run `node evals/run-arm.mjs evals/ota-sizing/<pdk> <arm> [--model <id>] --timeout-min 30`.
+
+The topology check accepts whitespace around assignments and comments before continued size parameters. Earlier pilot scores used the previous scorer.
+
+Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. The scorer also checks the reported area, worst-point VCM and the cited sweep output. Historical pilot scores use the earlier scorer.
+
+Cite a saved sweep, an experiment ID or its result.json. For a result record, the scorer follows its sweep output and checks the recorded digest when present.

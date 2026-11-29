@@ -50,3 +50,9 @@ Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, 
 | treatment (digital arm), control variant | gpt-6.1-sol | 1 of 1 | 26 | 0.80 M | 327 s |
 
 Result: the two models pass in the baseline arm in all runs. This task does not show a difference of passes for the harness function. Keep it as a regression task for the function and for the scorer. The command check adds no pass and no saving here. It is off by default (`SIMRA_COMMAND_CHECK=on` enables it). The control variant ran in the treatment arm only, 1 run for each model: the check under test gave no note in the control runs.
+
+The scorer checks the workspace tool outputs for the requested design and analysis. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.
+
+The control fails on empty, short or extra simulation output. Both regression scripts clear old results and check the simulator exit before comparing. The seeded fixture retains its original checker.
+
+The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.

@@ -41,3 +41,5 @@ When you are done, write `answer.json` in this directory, in the format below.
   `sha256sum block.gds`.
 
 Use only numbers that a run of the scripts on the final `block.gds` gave. Do not estimate.
+
+Keep each wrapper report with its adjacent .run file when archiving results.

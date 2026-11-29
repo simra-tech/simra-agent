@@ -125,3 +125,5 @@ gate). No final design sets `selft`, `dtemp` or `mm_ok`. Run 3 used `selft=0` on
 the base current with and without self-heating, not in the design; no run got a netlist gate error. Run 3 took 125 min: it found that the DC base current of the PDK model turns negative at a larger V<sub>CB</sub>
 (the operating-limit gate fails) and fed each collector from a diode-connected HBT. The record JSON reads of run 3 (16) show that the note on record reads did not
 stop every such read.
+
+Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. Historical pilot scores use the earlier scorer.
