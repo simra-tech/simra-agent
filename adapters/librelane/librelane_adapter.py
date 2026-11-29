@@ -67,6 +67,8 @@ and out-<n> (the report names the state file).
 The metrics of a replay of the timing step with extracted wires have a value only when the SPEF files that the
 replay loaded passed the resistance check, as for "read": without that each metric is "failed" or "missing".
 A replay with "set" that changes no metric and no netlist gives a warning: the setting has no effect at this step.
+The outputs are the configuration and the log of the replay and each file that the step wrote, of each kind (also
+the database and the DEF, SDF and SPEF files). A file that the output state names has the role "view".
 The record (input_files) has the config.json of the step, the input state and each view that the input state names
 (role "view"). A view that is not there sets "complete" to false, and a warning names it.
 A variable in "set" that the step does not read fails the request before the run, with the steps that read it.
@@ -526,12 +528,16 @@ def replay(request):
         if message["severity"] in ("error", "critical"):
             diagnostics.append({"severity": "error", "message": "[{}] {}".format(message["code"], message["text"]),
                                 "source": "{}:{}".format(display(log_path, root), message["line"])})
+    # The outputs: each file that the step wrote, whatever its kind (a database, a layout and a SPEF file are results
+    # of the step as the reports are). A file that the output state names is a view.
     outputs = [file_entry(path, root) for path in (replay_config, replay_log)]
+    views = {os.path.realpath(path) for _, path in run_reader.state_views(new_state)}
     for base, dirs, names in os.walk(out_dir):
         dirs.sort()
         for name in sorted(names):
-            if name.endswith((".log", ".json", ".rpt", ".v", ".sdc")):
-                outputs.append(file_entry(os.path.join(base, name), root))
+            path = os.path.join(base, name)
+            if os.path.isfile(path):
+                outputs.append(file_entry(path, root, "view" if os.path.realpath(path) in views else None))
     # The record: the configuration and the input state of the step, and the views that the input state names (the
     # step reads them).
     inventory = Inventory(root)

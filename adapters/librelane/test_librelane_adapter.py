@@ -694,6 +694,22 @@ class Replay(Design):
         self.assertEqual(response["measurements"]["views_changed"]["value"], 0)
         self.assertEqual(response["measurements"]["metrics_changed"]["value"], 0)
 
+    def test_replay_outputs_have_each_file_that_the_step_wrote(self):
+        # The clock tree step writes a netlist, a database, a layout and a SPEF file in a corner directory.
+        response = self.call("replay", {"run": "runs/r1", "step": 35, "set": {"CTS_X": 17}})
+        work = os.path.dirname(os.path.join(self.design, response["outputs"][0]["path"]))
+        outputs = {os.path.relpath(os.path.join(self.design, o["path"]), work): o for o in response["outputs"]}
+        written = sorted(os.path.relpath(os.path.join(base, name), work) for base, _, names in os.walk(os.path.join(work, "out")) for name in names)
+        self.assertEqual(sorted(outputs), sorted(["config.json", "replay.log"] + written))
+        for name in ("out/a.odb", "out/a.def", "out/a.nl.v", "out/nom/a.nom.spef"):
+            self.assertEqual(outputs[name].get("role"), "view", name)
+            self.assertEqual(outputs[name]["sha256"], reader.sha256(os.path.join(work, name)))
+        self.assertNotIn("role", outputs["out/state_out.json"])
+        # Negative control: a timing step writes no view, and no output has the role.
+        response = self.call("replay", {"run": "runs/r1", "step": 38})
+        self.assertEqual([o["path"] for o in response["outputs"] if o.get("role") == "view"], [])
+        self.assertEqual(len(response["outputs"]), 5)  # config.json, replay.log, and the three files in out
+
     def test_replay_record_has_the_views_of_its_input_state(self):
         # The input state names a netlist that is there and a database that is not there.
         netlist = os.path.join(self.run_dir, "06-yosys-synthesis", "a.nl.v")

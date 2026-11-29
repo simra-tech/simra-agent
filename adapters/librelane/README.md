@@ -51,7 +51,9 @@ four operations:
   complete `state_out.json`. Without that the response is `failed`, `metrics_changed` and `views_changed` are
   `failed`, and it gives no metric. A work directory that has a replay already (the command line with the same
   `--out`) keeps it: the files of the next replay are `config-<n>.json`, `replay-<n>.log` and `out-<n>`. The last
-  line of the report names the state file of the replay.
+  line of the report names the state file of the replay. The outputs are the configuration and the log of the
+  replay and each file that the step wrote, with its hash: also the database, the DEF, SDF and SPEF files and
+  compressed views. A file that the output state names has the role `view`.
 
 - `preflight`: the check of the environment before a long run. It starts the version command of each flow tool with
   the PATH of the `librelane` launcher, lists the view counts of each library of the PDK, and checks the free space
