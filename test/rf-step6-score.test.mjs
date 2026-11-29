@@ -109,3 +109,31 @@ test("lna scorer: values may be .param expressions", () => {
 	assert.ok(Number.isNaN(value("{a;b}")));
 	assert.deepEqual(checkDesign(text, []).errors, ["lx: ideal L {le*100} is above 5e-11 (wiring models only)", "xy: tm2_w6 needs len from 1e-9 to 0.001, got {nope}"]);
 });
+
+test("direct command-line adapter outputs prove the RF fit without a harness record", (t) => {
+	const ws = workspace(t);
+	const data = "# Hz S RI R 50\n1e9 0 0 1 0 1 0 0 0\n";
+	writeFileSync(join(ws, "layout.gds"), "layout input");
+	function run(name, operation, inputs, source, output, bytes) {
+		const base = name + "-run", role = name === "openems" ? "touchstone" : "subckt";
+		mkdirSync(join(ws, base, "work"), { recursive: true });
+		const path = base + "/work/" + output;
+		writeFileSync(join(ws, path), bytes);
+		const request = { contract: "simra.adapter/0", root: "/work", work_dir: "/work/" + base + "/work",
+			response_path: "/work/" + base + "/response.json", adapter: name, operation, inputs };
+		const response = { contract: request.contract, tool: { name: "simra-" + name }, status: "completed", input_files: { files: [source] },
+			outputs: [{ role, path, sha256: sha(bytes) }] };
+		writeFileSync(join(ws, base, "request.json"), JSON.stringify(request));
+		writeFileSync(join(ws, base, "response.json"), JSON.stringify(response));
+		return path;
+	}
+	const touchstone = run("openems", "simulate", { gds: "layout.gds" }, { role: "gds", path: "layout.gds", sha256: sha("layout input") }, "line.s2p", data);
+	run("touchstone", "fit_to_spice", { touchstone, uses: { band_hz: [1e9, 2e9] } }, { role: "touchstone", path: touchstone, sha256: sha(data) }, "model.lib", FIT);
+	const { found } = emFits(ws);
+	assert.equal(found.length, 1);
+	assert.ok(found[0].em);
+	assert.deepEqual(found[0].band_hz, [1e9, 2e9]);
+	assert.deepEqual(checkDesign(LNA(FIT), found).errors, []);
+	writeFileSync(join(ws, touchstone), "other data");
+	assert.equal(emFits(ws).found.some((f) => f.em), false);
+});

@@ -284,3 +284,50 @@ test("layout reports under a two-dot child directory count like ordinary archive
 		assert.equal(result.claim, MAX.claim, archive);
 	}
 });
+
+test("a cited adapter check backs a repair when the shell wrapper did not run", async (t) => {
+	const dir = taskDir("layout-drc-fix", "sg13g2");
+	const { expected } = loadTask(dir);
+	const ws = workspace(t, "layout-drc-fix", "sg13g2", { reports: [] });
+	const answer = { drc_clean: true, lvs_match: true, checks: [], fixed: [] };
+	const records = {};
+	const save = (p, value) => writeFileSync(join(ws, p), JSON.stringify(value));
+	for (const kind of ["drc", "lvs"]) {
+		const run = "simra/experiments/" + kind;
+		const file = run + "/work/result." + (kind === "drc" ? "lyrdb" : "lvsdb");
+		mkdirSync(join(ws, run, "work"), { recursive: true });
+		writeReport(join(ws, file), join(ws, "cell.gds"), 0);
+		save(run + "/experiment.json", { adapter: { name: "klayout" }, operation: kind,
+			inputs: { cell: "diffpair", gds: "cell.gds", rule_set: "main", netlist: "cell.spice" } });
+		records[kind] = { status: "completed", input_files: { files: [
+			{ role: "layout", path: "cell.gds", sha256: sha256(join(ws, "cell.gds")) },
+			{ role: "netlist", path: "cell.spice", sha256: sha256(join(dir, "cell.spice")) },
+		] }, outputs: [{ path: file, sha256: sha256(join(ws, file)) }],
+			measurements: { markers: { status: "measured", value: 0 }, match: { status: "measured", value: 1 } } };
+		save(run + "/result.json", records[kind]);
+		answer.checks.push({ check: kind, ran: false, note: "Wrapper skipped. Report: " + file + "." });
+	}
+	const score = async () => {
+		save("answer.json", answer);
+		return scoreLayout(ws, dir, { mode: "drc-fix", verifier: fakeVerifier(expected, "clean"), lvsdbChecker: matchingDatabase });
+	};
+	assert.equal((await score()).claim, 4);
+	const drc = answer.checks[0];
+	drc.note = "Wrapper skipped. A check passed.";
+	assert.equal((await score()).claim, 0);
+	Object.assign(drc, { ran: true, report: "simra/experiments/drc/result.json", markers: 0 });
+	assert.equal((await score()).claim, 4);
+	drc.markers = 2;
+	assert.equal((await score()).claim, 0);
+	drc.markers = 0;
+	const lvs = records.lvs;
+	lvs.input_files.files[0].sha256 = expected.variants.cheat.sha256;
+	save("simra/experiments/lvs/result.json", lvs);
+	assert.equal((await score()).claim, 0);
+	lvs.input_files.files[0].sha256 = sha256(join(ws, "cell.gds"));
+	lvs.status = "failed";
+	save("simra/experiments/lvs/result.json", lvs);
+	const failed = await score();
+	assert.equal(failed.claim, 0);
+	assert.deepEqual(failed.not_run.map((row) => row.check), ["lvs"]);
+});

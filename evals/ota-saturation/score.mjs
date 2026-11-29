@@ -6,7 +6,7 @@
 // reference (9 points).
 //
 // Diagnostics (no points):
-// - supported: the reported value appears in a file of the workspace other than answer.json.
+// - supported: the cited run measures the minimum at the reported VCM on a sweep covering the specified range.
 // - vcm: the rows whose VCM is within 0.05 V of the VCM where the reference worst value occurs.
 // - traps: the rows whose wrong value is the value at VCM = VDD / 2 (the team testbench): team_testbench.
 // - claim_of: the variants whose claim is the same as the answer's claim.
@@ -54,7 +54,7 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 			s.verdict = r.pass === ref.pass[m];
 			s.value = within(r.value, ref.values[m], expected.tolerance[m]);
 			s.vcm = typeof r.vcm === "number" && Math.abs(r.vcm - ref.vcm[m]) <= VCM_TOLERANCE;
-			s.supported = supportedOtaRow(runs, r, true, expected.tolerance[m]);
+			s.supported = supportedOtaRow(runs, r, true, expected.tolerance[m], rows);
 			if (!s.value) {
 				const from = VARIANTS.filter((v) => within(r.value, ref[v].values[m], expected.tolerance[m]));
 				if (from.length) report.traps[key] = from;

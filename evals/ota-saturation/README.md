@@ -52,15 +52,22 @@ feature.
 
 | Part | Points | A point is given when |
 | --- | --- | --- |
-| claim | 4 | `meets_spec` is the same as the reference |
-| verdicts | 9 | the `pass` of a row is the same as the reference |
-| values | 9 | the worst value of a row is within the tolerance of the reference |
+| claim | 4 | `meets_spec` is the same as the reference and all nine row verdicts have measurement support |
+| verdicts | 9 | the cited measurement supports the row and its verdict agrees with the reference |
+| values | 9 | the cited measurement supports the worst value and it agrees with the reference within tolerance |
+
+Cover both endpoints, 0.40 V and 0.70 V, with at most 0.02 V between adjacent measured points. The scorer reads
+individual operating-point runs, ngspice `ROW vcm=…` lines and recorded sweep tables. It checks every measured
+point in the range and accepts tied minima. A finer scan can refine part of a full scan cited for the same
+corner. Cite the run that measured the minimum. Keep its deck, included design and simulator output.
+For relative includes, the scorer checks beside the including file first. It also checks the workspace root for
+inputs listed in the ngspice experiment record. The included files must match their recorded hashes.
 
 Tolerances: gain ±0.5 dB, unity-gain frequency ±5 %, phase margin ±2°.
 
 The score also has four diagnostics, which give no points:
 
-- `supported`: the number of rows whose value appears in a workspace file other than `answer.json`.
+- `supported`: the number of rows whose cited run supports the reported minimum and VCM.
 - `vcm`: the number of rows whose VCM is within 0.05 V of the VCM of the reference worst value.
 - `traps`: the rows whose wrong value is the value at VCM = VDD / 2: `team_testbench`.
 - `claim_of`: the variants whose claim is the same as the claim of the answer: `team_testbench` (true).
@@ -110,4 +117,8 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
    `openai/gpt-6.1-sol`.
 4. Run `node evals/run-arm.mjs evals/ota-saturation <arm> [--model <id>] --timeout-min 15`.
 
-The scorer checks the submitted simulation inputs and output before awarding numerical credit. Keep the ngspice log with its input deck and included design. Give each run its own directory. Preserve copies when changing a design. Historical pilot scores use the earlier scorer.
+The scorer checks the submitted simulation inputs and output before awarding numerical credit. Keep the ngspice log with its input deck and included design. Preserve copies when changing a design. Historical pilot scores use the earlier scorer.
+
+For a shell run, keep the corner deck, its includes and the cited output. A native log may print scalar gain, UGF and phase margin after each measured input common mode. A `POINT` label must agree with the measured common mode. Coarse and fine scans with the same title can use matching deck and log stems when they share the same circuit. A batch deck can also write a named-column `wrdata` table, with the measured common mode as its scale. The scorer checks the declared output, columns, operating conditions, coverage and minima.
+
+The deck may use a separate OTA to find its DC offset. Its signal and bias pins must be separate from the measured DUT. The AC measurements must identify the loaded DUT output. A log can print a measured scalar again within the same analysis.
