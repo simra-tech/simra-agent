@@ -82,7 +82,9 @@ With `openai/gpt-6.1-sol` (Responses API), a check on 2026-10-30 showed:
 Each arm runs in a sandbox container of the environment image (`container/`):
 
 - no network, a read-only root file system, no capabilities;
-- only the workspace (at `/work`), the harness state (at `/state`) and the socket of the model proxy are mounted;
+- the workspace at `/work`, the harness state at `/state` and the proxy socket directory at `/proxy`;
+- four filtered runtime directories mounted read-only under `/opt/simra-agent/`: `packages`, `adapters`,
+  `technologies` and an empty `workarounds`. The Codex arm also mounts its package read-only at `/opt/codex`;
 - the agent gets placeholder credentials. The host proxy supplies the API key or subscription credentials.
 
 The image does not hold `evals/`, so the agent cannot read `expected.json`. `test/arm-sandbox.test.mjs` checks
