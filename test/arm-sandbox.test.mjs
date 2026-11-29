@@ -198,7 +198,6 @@ for (const { arm, model } of cases) {
 			const runs = join(tmp, "runs");
 			// Run the arm as a separate process, as a user does, with the test key in its environment.
 			const r = await runAsync(process.execPath, [join(repo, "evals/run-arm.mjs"), task, arm, "--model", model, "--runs", runs, "--timeout-min", "4", "--upstream", api.url], { ...engineEnv(), [MODELS[model].keyVar]: realKey });
-			assert.equal(r.status, 0, r.stderr);
 			const [run] = readdirSync(runs);
 			const summary = JSON.parse(readFileSync(join(runs, run, "score.json"), "utf8"));
 			const stderr = readFileSync(join(runs, run, "stderr.log"), "utf8");
@@ -209,6 +208,9 @@ for (const { arm, model } of cases) {
 			// OpenCode also asks for a session title, without tools and without a thinking level.
 			const agentCalls = calls.filter((c) => c.tools?.length);
 			assert.ok(agentCalls.length >= 1, JSON.stringify(calls));
+			const unverifiedTitle = arm === "opencode" && calls.some((c) => !c.tools?.length && !c.reasoning_effort);
+			assert.equal(r.status, unverifiedTitle ? 1 : 0, r.stderr);
+			assert.equal(summary.score_status, unverifiedTitle ? "not run" : "completed");
 			assert.deepEqual([...new Set(agentCalls.map((c) => c.reasoning_effort))], ["high"], JSON.stringify(calls));
 			const post = api.seen.filter((s) => s.method === "POST");
 			assert.ok(post.length >= 1 && post.every((s) => s.authorization === `Bearer ${realKey}`), "the proxy puts in the real key");
