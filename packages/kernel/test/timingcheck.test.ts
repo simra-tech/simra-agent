@@ -302,3 +302,21 @@ test("a valid corner leaves the unconstrained corner in the timing warning", (t)
 	assert.match(note, /no constrained path/);
 	assert.doesNotMatch(note, /had no design/);
 });
+
+test("compact timing tables need a numeric row in the current report", (t) => {
+	const dir = workspace({});
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const log = join(dir, "sta.log");
+	for (const form of ["slack_only", "summary", "end"]) {
+		const report = readFileSync(join(FIX, `sta_format_${form}.log`), "utf8");
+		writeFileSync(log, report);
+		assert.equal(timingStepFinding(dir, 0), null, form);
+		assert.equal(hasTimingResult(report), true, form);
+	}
+	writeFileSync(log, "Group    Slack\n-----\n");
+	const before = timingLogSizes(dir);
+	assert.deepEqual(timingStepFinding(dir, 0)?.logs, ["sta.log"]);
+	appendFileSync(log, "cb   -0.030\n");
+	assert.deepEqual(timingStepFinding(dir, 0, before)?.logs, ["sta.log"]);
+	assert.equal(timingStepFinding(dir, 0), null);
+});

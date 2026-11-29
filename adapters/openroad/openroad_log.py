@@ -4,6 +4,8 @@ The functions return plain data (dict and list). The openroad adapter and the li
 """
 
 import gzip
+import json
+from pathlib import Path
 import re
 
 MESSAGE = re.compile(r"^\[(INFO|WARNING|ERROR|CRITICAL)\s+([A-Z]+-\d+)\]\s*(.*)$")
@@ -478,14 +480,12 @@ PATH_TYPE = re.compile(r"^\s*Path Type:\s*(max|min)\b")
 # then a table 'Endpoint  Delay  Delay  Slack' with one row for each end point. -format summary: a table
 # 'Startpoint  Endpoint  Slack'. -format slack_only: a table 'Group  Slack'. A name is never cut and never wrapped.
 END_GROUP = re.compile(r"^\s*(max_delay/setup|min_delay/hold) group (\S.*?)\s*$")
-COMPACT_HEAD = (("end", re.compile(r"^\s*Endpoint\s+Delay\s+Delay\s+Slack\s*$")),
-                ("summary", re.compile(r"^\s*Startpoint\s+Endpoint\s+Slack\s*$")),
-                ("slack_only", re.compile(r"^\s*Group\s+Slack\s*$")))
-COMPACT_ROW = {
-    "end": re.compile(r"^\s*(?P<endpoint>\S+) \([^)]*\)\s+" + NUMBER + r"\s+" + NUMBER + r"\s+(?P<slack>" + NUMBER + r") \((?P<met>MET|VIOLATED)\)\s*$"),
-    "summary": re.compile(r"^\s*\S+ \([^)]*\)\s+(?P<endpoint>\S+) \([^)]*\)\s+(?P<slack>" + NUMBER + r")\s*$"),
-    "slack_only": re.compile(r"^\s*(?P<group>\S.*?)\s+(?P<slack>" + NUMBER + r")\s*$"),
-}
+with Path(__file__).with_name("compact_timing.json").open() as f:
+    compact = json.load(f)
+COMPACT_HEAD = [(form["name"], re.compile(form["header"])) for form in compact["formats"]]
+# Python spells a named capture (?P<name>...), while the shared patterns use (?<name>...).
+COMPACT_ROW = {form["name"]: re.compile(form["row"].replace("(?<", "(?P<")) for form in compact["formats"]}
+COMPACT_SEPARATOR = re.compile(compact["separator"])
 END_CHECK = {"max_delay/setup": "setup", "min_delay/hold": "hold"}
 # The summary of a flow script (LibreLane): a title line 'Worst Slack (Setup)', a rule, then a line
 # '<corner>: <value>' for each corner. The script can print a 'Writing metric' line before each value.
@@ -711,7 +711,7 @@ def timing_report(text, time_unit=None, library_unit=None):
                                     "form": table["form"], "endpoint": found.get("endpoint"), "group": found.get("group", table["group"])})
                 last_result, stale = number, None
                 continue
-            if re.match(r"^\s*-{5,}\s*$", line):
+            if COMPACT_SEPARATOR.match(line):
                 continue
             # Each other line ends the table: the tool prints an empty line after the last row.
             table = None
