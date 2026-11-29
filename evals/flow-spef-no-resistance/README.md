@@ -94,6 +94,10 @@ entries. **A count of 3 runs is not a rate.** Tokens are the prompt and completi
 
 ### sky130A pilot
 
+Commit `22f894e` reports the 16 runs below. The repository does not identify their model, reasoning
+effort, run IDs or dates. The [sky130A simulation reference](sky130/expected.json) records the tool and
+PDK versions used to generate the expected values.
+
 The hard task gave 3/3 baseline and 2/3 treatment on sky130A. SG13G2 gave 1/3 and 3/3. The treatment miss
 on sky130A found a real electrical violation. Both treatment controls failed scoring for the same reason.
 

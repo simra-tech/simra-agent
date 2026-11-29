@@ -101,6 +101,10 @@ of all model calls.
 
 ### sky130A pilot
 
+Commit `22f894e` reports the 16 runs below. The repository does not identify their model, reasoning
+effort, run IDs or dates. The [sky130A simulation reference](sky130/expected.json) records the tool and
+PDK versions used to generate the expected values.
+
 All 16 sky130A runs passed. Treatment used fewer calls on the two seeded prompts. It made extra runs to
 verify electrical counts in the two placed controls.
 
