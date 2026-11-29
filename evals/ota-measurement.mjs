@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { basename, dirname, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { logicalLines, paramTable, spiceValue, subcircuits } from "@simra-tech/kernel";
-import { filesUnder, textOf } from "./flow-score.mjs";
+import { filesUnder, localFile, textOf } from "./flow-score.mjs";
 import { recordedFile, simulationRecords } from "./simulation-records.mjs";
 
 const original = readFileSync(new URL("../examples/ota-sg13g2/ota.spice", import.meta.url), "utf8");
@@ -90,15 +90,19 @@ export function otaRuns(ws) {
 	const decks = files.filter((f) => /\.(?:cir|spice|sp)$/i.test(f));
 	const runs = [];
 	const unchanged = textOf(ws, "ota.spice") === original;
-	function expand(path, sources, stack = []) {
+	function expand(path, sources, recordedInputs, stack = []) {
 		if (stack.includes(path) || stack.length > 8) return "";
 		const text = textOf(ws, path);
 		if (!text) return "";
 		sources.set(path, text);
 		return text.replace(/^[ \t]*\.inc(?:lude)?\s+(?:"([^"]+)"|'([^']+)'|([^\s]+)).*$/gim, (_, quoted, single, bare) => {
-			const name = quoted ?? single ?? bare;
-			const next = name.startsWith("/work/") ? name.slice(6) : normalize(join(dirname(path), name));
-			return expand(next, sources, [...stack, path]);
+			const name = normalize(quoted ?? single ?? bare);
+			let next = join(dirname(path), name);
+			if (name.startsWith("/work/")) next = name.slice(6);
+			else if (isAbsolute(name)) return "";
+			// The adapter adds the workspace to NGSPICE_INPUT_DIR. A nearer include takes precedence.
+			else if (recordedInputs.has(name) && !recordedInputs.has(next) && !localFile(ws, next)) next = name;
+			return expand(next, sources, recordedInputs, [...stack, path]);
 		});
 	}
 	for (const file of files.filter((f) => /\.(?:log|out|stdout)$/i.test(f))) {
@@ -109,7 +113,8 @@ export function otaRuns(ws) {
 		const candidates = decks.filter((d) => dirname(d) === dirname(file) && textOf(ws, d)?.split("\n")[0].trim().toLowerCase() === title);
 		if (candidates.length !== 1) continue;
 		const sources = new Map();
-		const deck = expand(candidates[0], sources);
+		const recordedInputs = new Set(record?.result.input_files?.files?.map((f) => f.path));
+		const deck = expand(candidates[0], sources, recordedInputs);
 		const run = readRun(deck, log, file, record);
 		if (!run) continue;
 		// Hash the included design alone. A completed record can keep its digest after the input is edited.

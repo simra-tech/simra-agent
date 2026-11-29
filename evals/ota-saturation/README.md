@@ -60,6 +60,8 @@ Cover both endpoints, 0.40 V and 0.70 V, with at most 0.02 V between adjacent me
 individual operating-point runs, ngspice `ROW vcm=…` lines and recorded sweep tables. It checks every measured
 point in the range and accepts tied minima. A finer scan can refine part of a full scan cited for the same
 corner. Cite the run that measured the minimum. Keep its deck, included design and simulator output.
+For relative includes, the scorer checks beside the including file first. It also checks the workspace root for
+inputs listed in the ngspice experiment record. The included files must match their recorded hashes.
 
 Tolerances: gain ±0.5 dB, unity-gain frequency ±5 %, phase margin ±2°.
 
