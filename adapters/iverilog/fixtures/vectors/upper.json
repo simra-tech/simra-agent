@@ -1,0 +1,1 @@
+{ "id": "upper", "clause": "C2", "stimulus": { "cycles": [{ "a": 127, "b": 1 }] }, "expected": { "cycles": [{ "y": 127, "ovf": 1 }] } }

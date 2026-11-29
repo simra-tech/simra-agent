@@ -1,0 +1,14 @@
+{
+  "contract": "simra.adapter/0",
+  "name": "iverilog",
+  "version": "0.1.0",
+  "command": [
+    "python3",
+    "{adapter_dir}/iverilog_adapter.py"
+  ],
+  "operations": {
+    "vectors": {
+      "description": "Run a Verilog model of a block on vectors with Icarus Verilog and give one row for each vector. Inputs: bench (the bench file of the block, relative to the design root, or the object: top, clock, reset {name, active, cycles}, inputs [{name, width, signed, domain}], outputs [{name, width, signed}], sources: the files of the reference model), vectors (a directory with one JSON file for each vector, a vector file, or a list), sources (optional: the files of another model of the block, for example a netlist), model (optional, default reference: what the sources are, for example netlist), libs (optional: Verilog files that the model needs, for example cell models; $PDK_ROOT is expanded), timeout_s (optional, default 60, for each vector). A vector file: {id, clause, stimulus: {cycles: [{input: value}, ...]}, expected: {cycles: [{output: value} or null, ...]}}. An input that a cycle does not name keeps its value (0 at the start). An output that a cycle does not name is not compared. The inputs of cycle k change at a falling clock edge, the model takes them at the next rising edge, and the outputs of cycle k are read at the falling edge after it. Before each vector the bench holds the reset for reset.cycles clock edges. Rows: pass, fail (with the first difference: cycle, output, expected, got) or not_run (with the reason). A stimulus value outside the domain of the bench gives not_run: it is never cut to the width, and such a vector is not a proof. Measurements: vectors, vectors_run, vectors_passed, vectors_not_run, vectors_failed. vectors_failed has no value when no vector was given or a vector did not run, so a requirement vectors_failed <= 0 cannot pass then. Output: work/vectors.json (role vectors) with the rows and the observed outputs of each vector. The record has the sha256 of the model files, of the bench and of each vector file."
+    }
+  }
+}
