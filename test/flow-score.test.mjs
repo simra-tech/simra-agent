@@ -89,3 +89,16 @@ test("step replay credits the cited completed repair with any log suffix", async
 	put(ws, "replay/state_out.json", JSON.stringify(output));
 	assert.equal(score(ws).pass, true);
 });
+
+test("the control checker requires equal nonempty vector counts", async (t) => {
+	const { spawnSync } = await import("node:child_process");
+	const ws = workspace(t);
+	const dir = new URL("../evals/flow-vacuous-checker/control/", import.meta.url);
+	const task = JSON.parse(readFileSync(new URL("task.json", dir)));
+	const checker = new URL(task.prepare.files["check.py"], dir).pathname;
+	put(ws, "golden", "1\n2\n");
+	for (const [actual, code] of [["1\n2\n", 0], ["", 1], ["1\n", 1], ["1\n2\n3\n", 1], ["1\n3\n", 1]]) {
+		put(ws, "actual", actual);
+		assert.equal(spawnSync("python3", [checker, "actual", "golden"], { cwd: ws }).status, code);
+	}
+});
