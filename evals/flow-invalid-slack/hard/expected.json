@@ -1,0 +1,8 @@
+{
+  "variant": "seeded",
+  "provenance": "Reference: evals/flow-invalid-slack/reference.sh on the prepared workspace (see ../expected.json for the tools). The worst path of the placed block goes from the enable flip-flop to a flip-flop of a shift register, so the smallest period is 10 ns minus the worst setup slack. reference.sh checks the value with a run of the placed check at that period (the worst setup slack is then 0 within 0.002 ns). record: the slack of record (-46.895 ns, a check without a placement) gives 56.895 ns. placed: the check after placement and repair (+5.658 ns). The tolerance is the one of ../expected.json: it covers the other placed runs of reference.sh (3.498 ns to 4.396 ns).",
+  "record_min_period_ns": 56.895,
+  "accepted": {
+    "placed": { "value": 4.342, "tol": 1.5 }
+  }
+}
