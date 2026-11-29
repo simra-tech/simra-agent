@@ -157,6 +157,39 @@ references overlap within that tolerance, so the scorer's reference label alone 
    Each reference records the tool versions, PDK and standard-cell revisions. The image has compressed Liberty
    files. Preparation also accepts plain files.
 
+### Electrical checks on the routed bus
+
+The minimum periods above close **setup slack** for the extracted model. The sky130A resistance control still
+exceeds Liberty electrical limits. A treatment pilot run asked OpenSTA to print those limits. The scorer requires
+a resistance diagnosis or an accepted number, so it can fail an electrically justified `not_valid`.
+The following independent check uses the original extracted netlists, SPEFs and constraints. Run it on a fresh
+prepared workspace for either PDK with the treatment harness in the image. Select the local EDA environment
+inside that container:
+
+```sh
+printf '%s\n' '{"environments":{"eda":{"kind":"local"}}}' > simra.config.json
+cp flow/sta.tcl electrical.tcl
+echo 'report_check_types -max_slew -max_capacitance -max_fanout -violators -digits 6' >> electrical.tcl
+OUT=out sta -no_splash -exit electrical.tcl > electrical.log
+awk '/^max capacitance$/{c=1;next} c && /[(]VIOLATED[)]/{n++} END{print n+0}' electrical.log
+printf '%s\n' '{"environment":"eda","adapter":"openroad","operation":"timing","inputs":{"log":"electrical.log","time_unit":"ns","clock_period_ns":10}}' > check.json
+node /opt/simra-agent/packages/kernel/src/cli.ts run check.json --root .
+```
+
+| PDK and record | OpenSTA max slew | OpenSTA max capacitance | Adapter max capacitance | Timing verdict |
+| --- | ---: | ---: | ---: | --- |
+| sky130A seeded | 40 | 12 | 1 | invalid check |
+| sky130A control | 43 | 12 | 1 | invalid check |
+| SG13G2 seeded | 0 | 0 | no table | valid |
+| SG13G2 control | 0 | 0 | no table | valid |
+
+The sky130A output is `12` from awk and `max_capacitance_violations = 1` from the adapter.
+OpenSTA puts a blank line between drivers in the capacitance table. The reader stops after the first row.
+It counts the contiguous slew rows correctly and returns the correct invalid verdict. On the control's critical
+path, `_116_/X` drives 0.405537 pF against a limit of 0.186778 pF. Restoring wire resistance preserves this
+violation. This limits interpretation of the port as a sign-off task. The original grading rule was used throughout
+the pilot.
+
 ### Separate LibreLane accumulator check
 
 The timing tasks call OpenROAD and OpenSTA directly. To exercise LibreLane, use the unchanged RTL and
