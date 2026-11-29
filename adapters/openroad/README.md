@@ -64,7 +64,7 @@ no tool. It has three operations:
   | Verdict | When | Response |
   | --- | --- | --- |
   | `not run` | the log has no complete slack line, no row of a compact report (rule 9) and no `wns`, `tns` or `worst slack` line: the tool did not read or link the design. The exit code of a script does not show this. Also: a line after the last result says that the tool had no design (a failed run appended to an old log). Also: the tool found no constrained path (`No paths found.`, a worst slack of `INF`) and the log has no slack value: a design without a clock or without constraints gives a `wns` of 0, which is not a result. Also when a repair found slew or capacitance violations and the log lacks a follow-up check (rule 7). | status `failed`; `worst_slack_ns` is missing |
-  | `invalid check` | the worst slack is more than `max_slack_periods` clock periods negative (default 10), or more than `max_violations` max slew, max fanout or max capacitance violations remain (default 0), or a violator table ends with the log | status `failed`; `worst_slack_ns` has no value and the report has no slack number; `worst_path_stages` and `worst_path_logic_depth` are measured |
+  | `invalid check` | the worst slack is more than `max_slack_periods` clock periods negative (default 10), or more than `max_violations` max slew or max capacitance violations remain (default 0), or a violator table ends with the log | status `failed`; `worst_slack_ns` has no value and the report has no slack number; `worst_path_stages` and `worst_path_logic_depth` are measured |
   | `valid` | else | status `completed`; `worst_slack_ns` is measured |
 
   Rules of the reader:
@@ -106,6 +106,7 @@ no tool. It has three operations:
      the flow scripts): the newest report of each corner counts, and the measurement is the highest count over
      the corners. A report of one corner never replaces the count of another corner; the report then has a line
      `max <kind> violations by corner`.
+     A remaining max fanout violation gives a measurement and a warning. Fanout alone does not withhold slack.
      When `repair_design` finds slew or capacitance violations, the log needs a later check. A count checks
      its own rule. A combined `report_check_types` prints tables only for rules with violators. Without a
      command echo, the reader treats a complete table as output of the combined report. With an echo, it uses

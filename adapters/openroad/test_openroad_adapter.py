@@ -437,9 +437,7 @@ class TimingCheck(unittest.TestCase):
         self.assertEqual(violations["found"], {"fanout": 200})
         self.assertEqual(violations["buffers"], 66)
         self.assertEqual(violations["remaining"], {"fanout": 25})
-        self.assertEqual(status, "invalid check")
-        self.assertEqual(len(reasons), 1)
-        self.assertIn("25 max fanout", reasons[0])
+        self.assertEqual((status, reasons), ("valid", []))
         _, _, (status, _) = self.check("prelayout_fanout_left.log", max_violations=25)
         self.assertEqual(status, "valid")
 
@@ -613,8 +611,7 @@ class TimingEvidence(unittest.TestCase):
         self.assertEqual(violations["buffers"], 201)
         self.assertEqual(violations["before_repair"], {"fanout": 25})
         self.assertEqual(violations["remaining"], {"fanout": 2})
-        self.assertEqual(status, "invalid check")
-        self.assertIn("2 max fanout", reasons[0])
+        self.assertEqual((status, reasons), ("valid", []))
         _, _, (status, _) = self.check("placed_repair_before_and_after.log", max_violations=2)
         self.assertEqual(status, "valid")
         # The same log without the table after the repair (a clean report prints no table): no violation remains.
@@ -773,8 +770,8 @@ class TimingEvidence(unittest.TestCase):
         self.assertEqual(violations["remaining"], {"fanout": 3})
         self.assertEqual(violations["incomplete"], [{"kind": "fanout", "line": 3, "rows": 0, "corner": None}])
         self.assertEqual(status, "invalid check")
-        self.assertIn("3 max fanout", reasons[0])
-        self.assertIn("the max fanout table at line 3 is cut off", reasons[1])
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("the max fanout table at line 3 is cut off", reasons[0])
         # Without an older count, a cut table is not a count of 0: the check is invalid.
         _, violations, (status, reasons) = self.check(None, text="worst slack max 0.5\n" + table)
         self.assertEqual((violations["remaining"], len(violations["incomplete"])), ({}, 1))
@@ -804,18 +801,18 @@ class TimingEvidence(unittest.TestCase):
         _, _, (status, _) = self.check("sta_two_corners_slew.log", max_violations=56)
         self.assertEqual(status, "valid")
         # The count lines of a flow script: the 0 of the fast corner does not clear the 3 of the slow corner.
-        counts = "worst slack max 0.1\n=== slow corner ===\nmax fanout violation count {}\n=== fast corner ===\nmax fanout violation count {}\n"
+        counts = "worst slack max 0.1\n=== slow corner ===\nmax capacitance violation count {}\n=== fast corner ===\nmax capacitance violation count {}\n"
         _, violations, (status, _) = self.check(None, text=counts.format(3, 0))
-        self.assertEqual((violations["remaining"], status), ({"fanout": 3}, "invalid check"))
+        self.assertEqual((violations["remaining"], status), ({"capacitance": 3}, "invalid check"))
         # Negative control: each corner clean; and a second report of one corner replaces its first report.
         _, violations, (status, _) = self.check(None, text=counts.format(0, 0))
-        self.assertEqual((violations["remaining"], status), ({"fanout": 0}, "valid"))
-        again = counts.format(3, 0) + "=== slow corner ===\nmax fanout violation count 0\n"
-        self.assertEqual(orlog.design_violations(again)["remaining"], {"fanout": 0})
+        self.assertEqual((violations["remaining"], status), ({"capacitance": 0}, "valid"))
+        again = counts.format(3, 0) + "=== slow corner ===\nmax capacitance violation count 0\n"
+        self.assertEqual(orlog.design_violations(again)["remaining"], {"capacitance": 0})
         # A repair between two reports starts a new state for each corner.
-        repaired = counts.format(3, 0) + "[INFO RSZ-0058] Inserted 4 buffers in 3 nets.\n=== fast corner ===\nmax fanout violation count 0\n"
+        repaired = counts.format(3, 0) + "[INFO RSZ-0058] Inserted 4 buffers in 3 nets.\n=== fast corner ===\nmax capacitance violation count 0\n"
         violations = orlog.design_violations(repaired)
-        self.assertEqual((violations["remaining"], violations["before_repair"]), ({"fanout": 0}, {"fanout": 3}))
+        self.assertEqual((violations["remaining"], violations["before_repair"]), ({"capacitance": 0}, {"capacitance": 3}))
 
     def test_clock_network_cells_are_not_stages(self):
         text = orlog.read_text(os.path.join(FIX, "sta_valid.log"))
@@ -1093,8 +1090,28 @@ class TimingAndSpefOperations(unittest.TestCase):
         self.assertNotIn("clock_period_ns", m)
         self.assertEqual(m["slack_limit_check"]["value"], 1)
         self.assertIn("launch edge to capture edge of the path of the worst slack: 10 ns (clock clk)", response["report"])
-        self.assertEqual([d["severity"] for d in response["diagnostics"]], ["error", "warning"])
+        self.assertEqual([d["severity"] for d in response["diagnostics"]], ["error", "warning", "warning"])
         self.assertIn("do not report the slack of this check", response["diagnostics"][1]["message"])
+
+    def test_placed_fanout_violations_keep_setup_slack(self):
+        response = self.run_op("timing", {"log": "placed_cts_fanout.log"})
+        self.assertEqual((response["status"], response["report"][0]), ("completed", "timing check: valid"))
+        m = response["measurements"]
+        self.assertEqual((m["worst_slack_ns"]["value"], m["setup_ws_ns"]["value"]), (5.604, 5.604))
+        self.assertEqual((m["max_fanout_violations"]["status"], m["max_fanout_violations"]["value"]), ("measured", 2))
+        self.assertTrue(any(d["severity"] == "warning" and "2 max fanout" in d["message"] for d in response["diagnostics"]))
+
+        log = orlog.read_text(os.path.join(FIX, "placed_cts_fanout.log"))
+        with tempfile.TemporaryDirectory() as work:
+            for kind in ("slew", "capacitance"):
+                with self.subTest(kind=kind):
+                    bad = run_files(work, "timing", {"log": "placed.log"}, {"placed.log": log + "max {} violation count 1\n".format(kind)})
+                    self.assertEqual(bad["report"][0], "timing check: invalid check")
+                    self.assertIsNone(bad["measurements"]["worst_slack_ns"]["value"])
+            clean = log.split("max fanout\n")[0] + "max slew violation count 0\nmax fanout violation count 0\n"
+            good = run_files(work, "timing", {"log": "placed.log", "time_unit": "ns"}, {"placed.log": clean})
+            self.assertEqual((good["report"][0], good["measurements"]["setup_ws_ns"]["value"]), ("timing check: valid", 5.604))
+            self.assertEqual(good["diagnostics"], [])
 
     def test_compact_report_formats_in_the_response(self):
         for name, slack, lines in (("sta_format_end.log", -0.03, 4), ("sta_format_summary.log", -0.03, 4),

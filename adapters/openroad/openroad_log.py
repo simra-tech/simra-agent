@@ -1043,7 +1043,7 @@ def design_violations(text):
 # A slack below this multiple of the clock period (negative) is not a timing result: a path cannot be that slow in a
 # circuit that works at all. It is the mark of a net that the check did not model (no buffers, no placement).
 MAX_SLACK_PERIODS = 10.0
-# The slew, fanout and capacitance violations that can remain after a repair in a check that counts as a timing result.
+# The maximum remaining violations of each delay rule for a valid check.
 MAX_VIOLATIONS = 0
 
 
@@ -1124,7 +1124,7 @@ def check_timing(report, violations, clock_period=None, max_slack_periods=MAX_SL
     elif limit["evaluated"] and limit["beyond"]:
         reasons.append(("the worst slack is {:.1f} clock periods negative (period {:g} ns; the limit is {:g} "
                         "periods): this is not a timing result").format(limit["periods"], limit["period"], max_slack_periods))
-    left = {k: v for k, v in violations["remaining"].items() if v > max_violations}
+    left = {k: v for k, v in violations["remaining"].items() if k in DELAY_RULES and v > max_violations}
     if left:
         repaired = violations["repair_line"] is not None
 

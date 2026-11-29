@@ -13,6 +13,7 @@ fixtures (`hold_*.log`, `global_route.log`) are from OpenROAD 26Q1-1024.
 | `sta_signed_syntax_error.log` | the signed FIR filter of `evals/flow-no-work`, `make/fir_synth.ys`, then `sta -exit make/fir_sta.tcl` with OpenSTA 3.1.0. The exit code was 0. | none |
 | `sta_not_a_module.log` | `examples/acc-sg13g2/src/acc.v` below `make/acc_top.v`, `make/acc_top_synth.ys`, then `make/acc_top_sta.tcl`. The netlist has the module `$paramod\acc\W=...` and no module `acc`. The exit code was 0. | none |
 | `sta_valid.log` | `examples/acc-sg13g2/src/acc.v`, synthesized as the top, timing at the slow corner without wires | none |
+| `placed_cts_fanout.log` | the registered enable after placement, buffering, clock tree synthesis and timing repair | repair messages, setup slack and 2 of 68 fanout rows kept |
 | `seeded_repair.log` | registered enable with 4000 loads, `repair_design` before placement, then setup timing and a combined violator report | repair summary, worst path and one row of each violation table kept |
 | `prelayout_no_buffers.log` | `make/shreg_en.v` (24 chains of 500 flip-flops, one registered enable), `make/synth.ys`, then `make/prelayout.tcl`: `repair_design` and timing reports without a placement | 25 of 36001 rows of the max slew table kept |
 | `prelayout_fanout_left.log` | `examples/acc-sg13g2/src/acc.v`, `make/prelayout_acc.tcl`: the same check on a small block | 25 of 134 rows of the max fanout table kept |

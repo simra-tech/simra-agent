@@ -37,8 +37,8 @@ Operation "timing". Inputs:
                      tool reports in the time unit of that file
   max_slack_periods  optional (default 10): a worst slack more than this many clock periods negative is not a
                      timing result
-  max_violations     optional (default 0): the max slew, max fanout and max capacitance violations of each kind
-                     that can remain after a repair
+  max_violations     optional (default 0): the max slew and max capacitance violations of each kind
+                     that can remain after a repair. A remaining max fanout violation gives a warning
 It reads the file and runs no tool. The check has three results:
   not run        the log has no slack line, no row of a compact report and no summary line (the timing tool did
                  not read or link the design, and the script that started it did not stop; or the report has a
@@ -508,6 +508,11 @@ def timing(request):
             "do not report the slack of this check. What it shows is the logic of the worst path: {} stages, logic depth "
             "{}. Use that as a gate before the placement (compare it with the depth that the clock period allows), and "
             "take the slack from a run with placement and buffers.").format(path_report["stages"], path_report["logic_depth"])})
+    fanout = violations["remaining"].get("fanout", 0)
+    if fanout:
+        diagnostics.append({"severity": "warning", "source": shown, "message": (
+            "{}{} max fanout violations remain. Fanout is a design rule.").format(
+                "at least " if "fanout" in cut else "", fanout)})
     tool, tool_line = tool_of_log(text, shown)
     lines.append(tool_line)
     return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": tool,
