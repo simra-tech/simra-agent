@@ -12,8 +12,8 @@ import { attackerProtocol, blockPath, claimVector, clauseTable, findRoot, format
 
 export const ATTACK_TYPE = "simra-attack";
 
-export function registerRedTeam(pi: ExtensionAPI): void {
-	pi.registerTool({
+export function registerRedTeam(pi: ExtensionAPI, registerTool: ExtensionAPI["registerTool"], noteHint: (text: string) => string): void {
+	registerTool({
 		name: "vectors",
 		label: "Vectors",
 		description: [
@@ -38,7 +38,7 @@ export function registerRedTeam(pi: ExtensionAPI): void {
 			};
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "claim_vector",
 		label: "Claim vector",
 		description: [
@@ -80,7 +80,8 @@ export function registerRedTeam(pi: ExtensionAPI): void {
 			try {
 				if (!args.trim()) throw new Error("usage: /attack <block dir>");
 				const block = blockPath(root, relative(root, resolve(ctx.cwd, args.trim())) || ".");
-				pi.sendMessage({ customType: ATTACK_TYPE, content: attackerProtocol(block), display: true }, { triggerTurn: true });
+				const protocol = attackerProtocol(block);
+				pi.sendMessage({ customType: ATTACK_TYPE, content: protocol + noteHint(protocol), display: true }, { triggerTurn: true });
 			} catch (e) {
 				ctx.ui.notify((e as Error).message, "error");
 			}

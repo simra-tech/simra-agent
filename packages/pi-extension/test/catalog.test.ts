@@ -1,4 +1,4 @@
-// The adapter list of run_experiment against a fake pi API. Short form (default): one line per operation, the tool
+// The adapter list of run_experiment against a fake pi API. Short form (default): names in the tool description, one line per operation on demand. The tool
 // adapter_help gives the full description, and a first call of an operation that the session did not read gets the
 // description with its result, once. Full form (SIMRA_ADAPTER_CATALOG=full): the tool description as before.
 
@@ -43,13 +43,18 @@ test("the form is short unless SIMRA_ADAPTER_CATALOG is full", () => {
 	assert.equal(catalogForm({ SIMRA_ADAPTER_CATALOG: "FULL " }), "short");
 });
 
-test("short form: the description of run_experiment has one line per operation and names adapter_help", () => {
+test("short form: run_experiment lists operation names and adapter_help gives the short catalog", async (t) => {
 	const tools = start(undefined);
 	const description: string = tools.get("run_experiment").description;
 	const short = adapterCatalog([BUILTIN_ADAPTER_DIR], "short");
 	const full = adapterCatalog([BUILTIN_ADAPTER_DIR], "full");
-	assert.ok(description.endsWith(`${CATALOG_HEAD.short}\n${short}`));
-	assert.match(description, /read them with adapter_help before the first call/);
+	assert.match(description, /ngspice: [^\n]*simulate/);
+	assert.match(description, /Before the first call of an operation, read its inputs and limits with adapter_help/);
+	const catalog = (await tools.get("adapter_help").execute("list", {}, undefined, undefined, { cwd: designRoot(t) })).content[0].text;
+	assert.ok(catalog.includes(short.split("\n")[0]));
+	assert.match(catalog, /adapter "fake", operation "run": Test adapter\./);
+	await assert.rejects(tools.get("adapter_help").execute("help", { operation: "run" }, undefined, undefined, { cwd: designRoot(t) }), /Give the adapter/);
+	assert.ok(!description.includes(short));
 	// The description is smaller than the full adapter list alone by a factor of 4 or more.
 	assert.ok(description.length * 4 < full.length + description.length - short.length, `${description.length} characters`);
 	assert.ok(tools.get("adapter_help"), "adapter_help is not registered");

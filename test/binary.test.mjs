@@ -231,7 +231,8 @@ test("the workaround registry comes from the folder of the binary", { skip }, (t
 test("the extension loads its tools and its preamble", { skip, timeout: 60_000 }, async (t) => {
 	const [request] = await prompt(t, []);
 	const tools = request.tools.map((tool) => tool.function.name);
-	for (const name of ["run_experiment", "wait_experiments", "check_requirements", "design_record"]) assert.ok(tools.includes(name), `no tool ${name}: ${tools}`);
+	for (const name of ["run_experiment", "wait_experiments", "tool_search", "design_record"]) assert.ok(tools.includes(name), `no tool ${name}: ${tools}`);
+	assert.ok(!tools.includes("check_requirements"));
 	assert.ok(systemPrompt(request).startsWith(SIMRA_PREAMBLE));
 });
 

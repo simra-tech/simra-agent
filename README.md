@@ -1199,6 +1199,40 @@ command that is not there.
 
 A system prompt that you give to pi (`--system-prompt` or `.pi/SYSTEM.md`) stays as it is.
 
+### Tools at session start
+
+pi 1.5.0 loads a deferred tool on demand. Call `tool_search` with its exact name as `query` and `limit: 1`.
+The next model call can use it. Simra uses pi's search and adds tools with `setActiveTools`, so a search keeps
+the other active tools. When the host omits search (for example `pi -ne`), Simra loads pi's public search extension.
+
+| Design at startup | Simra tools declared |
+| --- | --- |
+| Every root | `run_experiment`, `adapter_help`, `wait_experiments`, `record_decision`, `state_note`, `design_record` |
+| `requirements.json` exists | `check_requirements`, `assumption_rows`, `query_results` |
+| A block has a `vectors/` directory | `vectors`, `claim_vector` |
+| `simra/ledger/` exists | `ledger_find`, `ledger_add`, `ledger_check` |
+| `simra/decisions/` has a JSON record, including a damaged one | `decisions` |
+| The design names an EM adapter | `em_sparameters` |
+| On demand in every root | `read_output`, `run_jobs`, `workarounds` |
+
+The groups add together. The vector search walks block directories and skips hidden directories, dependencies
+and `simra/` records. For EM, a root JSON file (including the site configuration), `README.md`, `task.md` or the
+user prompt can name openEMS or `em_sparameters`. A configured adapter with both `simulate` and `merge` also counts.
+Tool rules stay in the start prompt. A note that refers to a deferred tool gives the search step.
+Set `SIMRA_TOOL_GROUPS=all` to start with all registered Simra tools and the earlier inline help.
+
+| Design root | Mode | Simra tools + search | Definition characters | Guideline characters |
+| --- | --- | ---: | ---: | ---: |
+| Empty or requirements only | Before grouping | 19 + 0 | 41,438 | 5,540 |
+| Empty | Grouped | 6 + 1 | 10,851 | 5,783 |
+| Requirements only | Grouped | 9 + 1 | 15,547 | 5,783 |
+
+These counts use the shipped adapters. Definitions sum the compact JSON of each tool's name, description and
+parameters. Search contributes 615 characters. Guidelines sum the distinct Simra rule strings, including the
+search instructions. Both counts exclude snippets, pi's other tools and provider formatting. The empty-root
+test allows 11,000 definition characters including search. Model tokens, cache use, scores and time with tool groups
+were **not run**.
+
 ## Netlist check
 
 Some simulator options add elements to the circuit. For example, `.option rshunt=5e5` connects 500 kΩ from
@@ -1274,9 +1308,9 @@ sets the variable in the sandbox and writes the mode to `score.json`.
 
 ## Adapter list
 
-A model call carries the description of every tool. The description of `run_experiment` lists the adapters. By
-default (`SIMRA_ADAPTER_CATALOG` not set) the list is short: one line per operation, with the first sentence of
-its description in `adapter.json`. The inputs, the measurements and the limits of an operation are not in the list.
+The description of `run_experiment` groups operation names by adapter. Call `adapter_help` without arguments
+for one line per operation, with the first sentence of its description in `adapter.json`. In
+`SIMRA_TOOL_GROUPS=all` the description includes those lines.
 
 1. The tool `adapter_help` (pi extension) and the command `npx simra adapters <adapter> [<operation>]` (plain CLI)
    give the full description of one operation, or of every operation of an adapter. `npx simra adapters` prints
@@ -1290,7 +1324,7 @@ its description in `adapter.json`. The inputs, the measurements and the limits o
 `SIMRA_ADAPTER_CATALOG=full` puts the full description of every operation in the description of `run_experiment`
 (the earlier form). The tool `adapter_help` is then not registered.
 
-Size with the adapters of this repository: the tool definitions of the extension have 74 183 characters in the full
+In the earlier adapter-list evaluation, the tool definitions of the extension had 74 183 characters in the full
 form and 25 749 in the short form (JSON of name, description and parameters; `run_experiment` alone 57 541 and
 8 472).
 
@@ -1543,6 +1577,9 @@ The study stores L at 1 MHz only, per source; the 100 kHz value above is derived
 decade) and its flicker term (+30 dB per decade).
 
 ## Check requirements
+
+In pi, call `check_requirements` with `{"help":true}` to read the file format and an example before writing
+the file. Help runs no check. A check that rejects the file format includes the same help with the error.
 
 `requirements.json` in the design root (schema `simra.requirements/0`) has three parts:
 

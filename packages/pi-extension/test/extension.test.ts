@@ -20,7 +20,7 @@ test("run_experiment runs the adapter and names the records", async (t) => {
 	extension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {}, on: () => {} } as any);
 	const tool = tools.get("run_experiment");
 	assert.ok(tool, "run_experiment is not registered");
-	assert.match(tool.description, /adapter "ngspice", operation "simulate"/);
+	assert.match(tool.description, /ngspice: [^\n]*simulate/);
 
 	const root = mkdtempSync(join(tmpdir(), "simra-ext-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -133,7 +133,7 @@ test("check_requirements runs the check and gives the verdict", async (t) => {
 	// It names the requirements without conditions; the adapter catalog names the design check.
 	assert.match(format, /A requirement without conditions runs its\n {2}experiment once/);
 	assert.doesNotMatch(tool.description, /check_design|ngspice operation/);
-	assert.match(tools.get("run_experiment").description, /adapter "ngspice", operation "check_design"/);
+	assert.match(tools.get("run_experiment").description, /ngspice: [^\n]*check_design/);
 
 	const root = mkdtempSync(join(tmpdir(), "simra-ext-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));

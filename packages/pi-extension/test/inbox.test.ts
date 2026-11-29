@@ -25,6 +25,9 @@ function session(t: { after: (fn: () => void) => void }) {
 	const fail = { sends: 0 };
 	extension({
 		registerTool: (tool: any) => tools.set(tool.name, tool),
+		getAllTools: () => [...tools.values()],
+		getActiveTools: () => [...tools.keys()],
+		setActiveTools: () => {},
 		registerCommand: () => {},
 		on: (name: string, h: any) => handlers.set(name, [...(handlers.get(name) ?? []), h]),
 		sendMessage: (message: any, options: any) => {

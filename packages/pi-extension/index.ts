@@ -112,12 +112,13 @@ import {
 	parseSince,
 	runtimeEstimate,
 	waitExperiments,
-	type AdapterManifest,
+	adapterManifests,
 } from "@simra-tech/kernel";
 import pkg from "./package.json" with { type: "json" };
 import { telemetry } from "@simra-tech/kernel/telemetry";
 import { registerAnalytics } from "./src/analytics.ts";
 import { registerRedTeam } from "./src/redteam.ts";
+import { toolGroups } from "./src/tool-groups.ts";
 import { registerLedger } from "./src/ledger.ts";
 
 /** The versions that /simra-version and the header show. */
@@ -154,15 +155,15 @@ export function imageParts(root: string, result: Pick<ResultRecord, "outputs">):
 }
 
 /**
- * The form of the adapter list in the description of run_experiment. "short" (default): one line per operation with the
- * first sentence of its description; the tool adapter_help gives the full text. "full" (SIMRA_ADAPTER_CATALOG=full): the
+ * The form of the adapter catalog. "short" (default): adapter_help gives one line per operation, or the full text
+ * for a named adapter and operation. Grouped sessions list only operation names in run_experiment. "full" (SIMRA_ADAPTER_CATALOG=full): the
  * whole description of every operation in the tool description, as before; adapter_help is not registered.
  */
 export function catalogForm(env: NodeJS.ProcessEnv = process.env): "short" | "full" {
 	return env.SIMRA_ADAPTER_CATALOG === "full" ? "full" : "short";
 }
 
-/** The lines of run_experiment's description that introduce the adapter list, for each form. */
+/** The headings of the earlier short list and the full list. */
 export const CATALOG_HEAD = {
 	full: "Available adapters:",
 	short:
@@ -615,7 +616,9 @@ export const INBOX_TYPE = "simra-inbox";
 
 export default function (pi: ExtensionAPI) {
 	registerAnalytics(pi);
-	registerRedTeam(pi);
+	const groups = toolGroups(pi);
+	const { registerTool, noteHint } = groups;
+	registerRedTeam(pi, registerTool, noteHint);
 
 	// The known gaps of a simulator (workaround registry), shown with the first result of each adapter and PDK in a session.
 	const shownGaps = new Set<string>();
@@ -641,6 +644,7 @@ export default function (pi: ExtensionAPI) {
 	// an operation reaches the session through adapter_help, or with the first result of the operation: a run whose
 	// operation the session did not read gets the description after its summary, once per session.
 	const form = catalogForm();
+	const compactCatalog = form === "short" && !groups.all;
 	const shownOps = new Set<string>();
 	const helpNote = (root: string, calls: { adapter: string; operation: string }[]): string => {
 		if (form === "full") return "";
@@ -784,7 +788,7 @@ export default function (pi: ExtensionAPI) {
 	const inboxSettle = (event: { entries: unknown[] }, ctx: { cwd: string }) => {
 		const note = inboxNote(ctx.cwd);
 		if (!note) return;
-		return { entries: [...event.entries, { type: "custom_message" as const, customType: INBOX_TYPE, content: note, display: true }], continue: true };
+		return { entries: [...event.entries, { type: "custom_message" as const, customType: INBOX_TYPE, content: note + noteHint(note), display: true }], continue: true };
 	};
 	// The session is idle while a run ends: a look at the inbox every SIMRA_INBOX_POLL_S seconds starts a turn.
 	let inboxTimer: ReturnType<typeof setInterval> | null = null;
@@ -802,7 +806,7 @@ export default function (pi: ExtensionAPI) {
 				const fresh = inboxFresh(ctx.cwd);
 				if (!fresh) return;
 				// A run counts as told after the send: a send that throws is tried again at the next interval.
-				pi.sendMessage({ customType: INBOX_TYPE, content: fresh.note, display: true }, { triggerTurn: true });
+				pi.sendMessage({ customType: INBOX_TYPE, content: fresh.note + noteHint(fresh.note), display: true }, { triggerTurn: true });
 				fresh.told();
 			} catch {
 				// a look that fails is tried again at the next interval
@@ -831,7 +835,10 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("before_agent_start", (event) => {
-		chipDesignPrompt(event.systemPromptOptions);
+		const options = event.systemPromptOptions;
+		if (event.messageType === "user") options.selectedTools = groups.promptTools(event.prompt, options.selectedTools);
+		if (!options.customPrompt) options.promptGuidelines.push(...groups.deferredRules(options.selectedTools, options.toolGuidelines));
+		chipDesignPrompt(options);
 	});
 
 	// The state of the logs before a command: the timing step check and the command check read only what the command
@@ -906,6 +913,10 @@ export default function (pi: ExtensionAPI) {
 		];
 		const inbox = inboxNote(ctx.cwd);
 		const notes = [await netlistNote(event, ctx.cwd), ...flowNotes, recordNote, outputNote, answerNote(event, findRoot(ctx.cwd) ?? ctx.cwd, since), inbox === null ? null : `\n${inbox}`, clock?.(Date.now()) ?? null].filter((n): n is string => n !== null);
+		// Adapter help, kernel summaries and errors can also direct the agent to a tool.
+		const ownText = groups.names.has(event.toolName) ? event.content.filter((c) => c.type === "text").map((c) => c.text) : [];
+		const hint = noteHint([...notes, ...ownText].join("\n"));
+		if (hint) notes.push(hint);
 		if (notes.length === 0) return;
 		return { content: [...event.content, ...notes.map((text) => ({ type: "text" as const, text }))], structuredContent: event.structuredContent };
 	});
@@ -939,9 +950,10 @@ export default function (pi: ExtensionAPI) {
 			if (items.length === 0) return inboxSettle(event, ctx);
 			reentries++;
 			const left = Number.isFinite(deadline) ? Math.max(0, Math.round((deadline - Date.now()) / 60_000)) : null;
+			const message = endGuardMessage(items, left);
 			record(ctx.cwd, { reentry: { at: new Date().toISOString(), items, minutes_left: left } });
 			return {
-				entries: [...event.entries, { type: "custom_message" as const, customType: END_GUARD_TYPE, content: endGuardMessage(items, left), display: true, details: { items } }],
+				entries: [...event.entries, { type: "custom_message" as const, customType: END_GUARD_TYPE, content: message + noteHint(message), display: true, details: { items } }],
 				continue: true,
 			};
 		});
@@ -961,7 +973,7 @@ export default function (pi: ExtensionAPI) {
 		pi.on("context", (event) => ({ messages: leanContext(event.messages as Msg[]) as typeof event.messages }));
 	}
 
-	pi.registerTool({
+	registerTool({
 		name: "read_output",
 		label: "Read output",
 		description: [
@@ -1006,7 +1018,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerTool({
 		name: "state_note",
 		label: "State note",
 		description: [
@@ -1038,7 +1050,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerTool({
+	registerTool({
 		name: "record_decision",
 		label: "Record decision",
 		description: [
@@ -1083,7 +1095,7 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: formatRecorded(root, decision) }], details: { id: decision.id, class: decision.class, status: decision.status } };
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "decisions",
 		label: "Decisions",
 		description: [
@@ -1147,9 +1159,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// The knowledge ledger: ledger_find, ledger_add and ledger_check (src/ledger.ts).
-	registerLedger(pi);
+	registerLedger(registerTool);
 
-	pi.registerTool({
+	registerTool({
 		name: "run_experiment",
 		label: "Run experiment",
 		description: [
@@ -1172,8 +1184,8 @@ export default function (pi: ExtensionAPI) {
 			"decisions lists the ids of the decisions (record_decision) that the run rests on. They are recorded with the run. The run",
 			"does not start when one of them is a class A decision that waits for the owner, or a decision that the owner reversed.",
 			"Environments are defined in simra.config.json in the design root ('local' always exists).",
-			CATALOG_HEAD[form],
-			adapterCatalog(adapterDirs(), form),
+			compactCatalog ? "Available operations by adapter. Before the first call of an operation, read its inputs and limits with adapter_help." : CATALOG_HEAD[form],
+			compactCatalog ? adapterManifests(adapterDirs()).map((a) => `${a.name}: ${Object.keys(a.operations).join(", ")}`).join("\n") : adapterCatalog(adapterDirs(), form),
 		].join("\n"),
 		promptSnippet: "run and record one simulation through a Simra adapter",
 		promptGuidelines: [
@@ -1229,31 +1241,36 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 	if (form === "short") {
-		pi.registerTool({
+		registerTool({
 			name: "adapter_help",
 			label: "Adapter help",
 			description: [
 				"Give the full description of an adapter operation: its inputs (with defaults), its measurements, the files that it",
 				"writes and the cases in which it reports 'not run' or 'failed'. Without operation, it gives every operation of the",
-				"adapter. It runs no tool and writes no record. The adapters of simra.config.json (adapter_dirs) are included.",
+				"adapter. Without an adapter it lists the operations with one line of help each. It runs no tool and writes no record. The adapters of simra.config.json (adapter_dirs) are included.",
 			].join("\n"),
 			promptSnippet: "read the inputs and measurements of an adapter operation",
 			promptGuidelines: [
-				"Before the first call of an adapter operation with run_experiment or run_jobs, read its inputs with adapter_help. The adapter list of run_experiment gives one line per operation only.",
+				"Before the first call of an adapter operation with run_experiment or run_jobs, read its inputs with adapter_help. The adapter list of run_experiment omits the inputs and limits.",
 			],
 			parameters: Type.Object({
-				adapter: Type.String({ description: 'Adapter name, for example "ngspice"' }),
+				adapter: Type.Optional(Type.String({ description: 'Adapter name, for example "ngspice". Omit to list operations.' })),
 				operation: Type.Optional(Type.String({ description: "Operation name (default: every operation of the adapter)" })),
 			}),
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 				const root = findRoot(ctx.cwd) ?? ctx.cwd;
-				const help = operationHelp(adapterDirs(root), params.adapter, params.operation);
+				const dirs = adapterDirs(root);
+				if (params.adapter === undefined) {
+					if (params.operation !== undefined) throw new Error("Give the adapter for this operation, or call adapter_help without arguments to list operations.");
+					return { content: [{ type: "text", text: adapterCatalog(dirs, "short") }], details: { catalog: true } };
+				}
+				const help = operationHelp(dirs, params.adapter, params.operation);
 				for (const key of help.shown) shownOps.add(key);
 				return { content: [{ type: "text", text: help.text }], details: { found: help.found, operations: help.shown.map((key) => key.split("|")[1]) } };
 			},
 		});
 	}
-	pi.registerTool({
+	registerTool({
 		name: "wait_experiments",
 		label: "Wait for experiments",
 		description: [
@@ -1283,7 +1300,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "run_jobs",
 		label: "Run jobs and wait",
 		description: [
@@ -1328,7 +1345,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "assumption_rows",
 		label: "Assumption rows",
 		description: [
@@ -1355,7 +1372,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "em_sparameters",
 		label: "EM S-parameters",
 		description: [
@@ -1393,7 +1410,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "workarounds",
 		label: "Workarounds",
 		description: [
@@ -1414,7 +1431,7 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: formatWorkarounds(list) }], details: { ids: list.map((w) => w.id) } };
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "design_record",
 		label: "Design record",
 		description: [
@@ -1451,7 +1468,7 @@ export default function (pi: ExtensionAPI) {
 			};
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "query_results",
 		label: "Query results",
 		description: [
@@ -1491,7 +1508,7 @@ export default function (pi: ExtensionAPI) {
 			return { content: [{ type: "text", text: formatQuery(q) }], details: { source: q.source, check: q.check, matched: q.matched, rows: q.rows.length } };
 		},
 	});
-	pi.registerTool({
+	registerTool({
 		name: "check_requirements",
 		label: "Check requirements",
 		description: [
@@ -1510,7 +1527,7 @@ export default function (pi: ExtensionAPI) {
 			"When the owner changes or reverses a decision while the check runs, the summary has the line DECISION CHANGED or",
 			"DECISION REVERSED, also when the status is pass: the check started on the earlier statement. Run it again.",
 			"",
-			"For the file format and an example, call check_requirements with help true before writing requirements.json.",
+			groups.all ? REQUIREMENTS_FORMAT : "For the file format and an example, call check_requirements with help true before writing requirements.json.",
 		].join("\n"),
 		promptSnippet: "run the experiments in requirements.json and compare each measurement with its limit",
 		promptGuidelines: [

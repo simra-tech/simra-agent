@@ -26,6 +26,9 @@ function session(t: { after: (fn: () => void) => void }, root?: string) {
 	const notified: { message: string; type: string }[] = [];
 	extension({
 		registerTool: (tool: any) => tools.set(tool.name, tool),
+		getAllTools: () => [...tools.values()],
+		getActiveTools: () => [...tools.keys()],
+		setActiveTools: () => {},
 		registerCommand: (name: string, command: any) => commands.set(name, command),
 		on: (name: string, h: any) => handlers.set(name, [...(handlers.get(name) ?? []), h]),
 		sendMessage: (message: any, options: any) => sent.push({ message, options }),

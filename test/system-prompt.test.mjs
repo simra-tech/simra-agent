@@ -51,7 +51,7 @@ async function systemPrompt(t, extra = []) {
 	writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { deepseek: { baseUrl: api.url } } }));
 	const args = ["--no-session", "-ne", "-ns", "-np", "-nc", "--no-themes", "-e", extensionDir, "--model", "deepseek/deepseek-flash", ...extra, "-p", "hello"];
 	const child = spawn(piBin, args, {
-		cwd: root,
+		cwd: agentDir,
 		env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, DEEPSEEK_API_KEY: "dummy", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -68,7 +68,8 @@ test("pi sends the chip-design preamble, the tools and their rules, and no pi do
 	assert.ok(prompt.startsWith(SIMRA_PREAMBLE), `the prompt does not start with the preamble:\n${prompt}`);
 	assert.doesNotMatch(prompt, /operating inside pi|Pi documentation|<docs>/);
 	assert.match(prompt, /<tools>\n[^]*- run_experiment: run and record one simulation[^]*\n<\/tools>/);
-	assert.match(prompt, /- check_requirements: run the experiments in requirements\.json/);
+	assert.doesNotMatch(prompt, /- check_requirements: run the experiments in requirements\.json/);
+	assert.match(prompt, /- tool_search: Search for tools/);
 	assert.match(prompt, /<tools>\n[^]*- wait_experiments: wait for detached experiments and give their summaries[^]*\n<\/tools>/);
 	assert.match(prompt, /<rules>\n[^]*- For a run that takes minutes, or for independent runs, start them with run_experiment detached and wait_experiments; do not poll with sleep, tail or log reads\.\n[^]*<\/rules>/);
 	assert.doesNotMatch(prompt, /run_experiment: run_experiment|check_requirements: check_requirements/);
