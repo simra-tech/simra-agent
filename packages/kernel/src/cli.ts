@@ -52,6 +52,9 @@
 //                             --block the block interface record against it (pins, supplies, bias values, encodings)
 //   simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>]
 //                             the largest difference per S_ij in dB, degrees and |dS| at the common frequencies
+//   simra adapters [<adapter> [<operation>]]
+//                             the adapters of the design root, one line per operation; with an adapter (and an
+//                             operation), the full description: inputs, measurements, limits
 //   simra workarounds [--simulator <name>] [--pdk <name>]
 //                             the known gaps of the simulators (all, or one) with the PDK-independent ones, and the
 //                             stated workaround of each (registry workarounds/<simulator>/<pdk>.json)
@@ -76,6 +79,7 @@ import { extractPdf, pdfPages, renderPage } from "./pdf.ts";
 import { probeDevices } from "./probe.ts";
 import { compareTouchstone, emSParameters, formatSnpDiff } from "./em.ts";
 import { formatWorkarounds, workaroundsFor } from "./workarounds.ts";
+import { adapterCatalog, adapterDirs, operationHelp } from "./catalog.ts";
 import { checkTable, connectionGate, formatConnectionRows, loadConnectionTable } from "./connections.ts";
 import { passRuleLines } from "./passrule.ts";
 import { formatJobs, runJobs } from "./jobs.ts";
@@ -96,7 +100,7 @@ class CliUsageError extends Error {}
 
 function usage(): never {
 	console.error(
-		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra workarounds [--simulator <name>] [--pdk <name>] | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
+		"usage: simra run [--detach] <spec.json> | simra jobs <jobs.json> [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra wait <id> [<id>...] [--timeout-s <n>] | simra inbox | simra decide <decision.json> | simra decision list [--class <A,B,C>] [--status <status>] [--since <time>] | simra decision show <id> | simra decision answer <id> confirmed|changed|reversed --by <name> [--note <text>] [--statement <text>] | simra digest [--since <time>] [--json] | simra show <id> [--json] | simra record [<path>...] | simra probe --pdk <name> [--environment <env>] [--cpus <list>] [--json] | simra em <inputs.json> [--environment <env>] [--cpus <list>] [--parallel <n>] [--timeout-s <n>] | simra adapters [<adapter> [<operation>]] | simra workarounds [--simulator <name>] [--pdk <name>] | simra query [--source experiments|checks] [--check <id|latest>] [--experiment <id or text>] [--condition <name>] [--measurement <text or /re/>] [--requirement <text>] [--status <s>] [--operation <op>] [--limit <n>] | simra snp-diff <a.sNp> <b.sNp> [--band <lo,hi>] | simra connections --table <file> [--block <name> --interface <file>] | simra list | simra assumptions [<id>] [--file <path>] | simra check [--file <path>] [--only <id,...>] [--conditions <name,...>] [--parallel <n>] | simra pdf <file> [--pages <a-b> | --render <N>] | simra pack init --pdk <name> [--adapter <name>] [--pdk-root <dir>] [--dir <dir>] [--inputs <json>] [--write] | simra pack check --pdk <name> [--adapter <name>] [--inputs <json>] | simra analytics <on|off|status>   [--root <dir>]",
 	);
 	throw new CliUsageError();
 }
@@ -314,6 +318,15 @@ async function main(argv: string[]): Promise<number> {
 		});
 		console.log(formatQuery(q));
 		return 0;
+	}
+	if (command === "adapters") {
+		if (!arg) {
+			console.log(adapterCatalog(adapterDirs(root), "short"));
+			return 0;
+		}
+		const help = operationHelp(adapterDirs(root), arg, args[2]);
+		(help.found ? console.log : console.error)(help.text);
+		return help.found ? 0 : 1;
 	}
 	if (command === "workarounds") {
 		console.log(formatWorkarounds(workaroundsFor({ simulators: options.simulator ? [options.simulator] : undefined, pdk: options.pdk ?? null })));
