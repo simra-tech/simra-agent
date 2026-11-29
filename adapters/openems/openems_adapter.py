@@ -71,6 +71,28 @@ def resolve(path, root):
     return path if os.path.isabs(path) else os.path.join(root, path)
 
 
+def same_name_elsewhere(path, limit=5, max_dirs=5000):
+    """A hint for a file that is not there: the files of the same name under the nearest directory of the path that
+    exists. A kit that moved its files between two revisions gives this case: the path of the older revision names a
+    file that is now in another directory. "" when there is none. The search stops after max_dirs directories."""
+    name, top = os.path.basename(path), os.path.dirname(path)
+    while top and not os.path.isdir(top) and os.path.dirname(top) != top:
+        top = os.path.dirname(top)
+    if not name or not os.path.isdir(top) or os.path.dirname(top) == top:
+        return ""
+    found, seen = [], 0
+    for folder, dirs, names in os.walk(top):
+        dirs.sort()
+        seen += 1
+        if name in names:
+            found.append(os.path.join(folder, name))
+        if seen >= max_dirs or len(found) >= limit:
+            break
+    if not found:
+        return ""
+    return ". A file of this name is at: %s (check that it is the file you mean)" % ", ".join(found)
+
+
 def measured(value, unit=None):
     return {"value": value, "unit": unit, "status": "measured"}
 
@@ -522,7 +544,7 @@ def simulate(request):
     gds, xml = resolve(inputs["gds"], root), resolve(inputs["stackup"], root)
     for p in (gds, xml):
         if not os.path.isfile(p):
-            return failure("file not found: %s" % p)
+            return failure("file not found: %s%s" % (p, same_name_elsewhere(p)))
     files = {"files": [file_entry(gds, root, "gds"), file_entry(xml, root, "stackup")], "complete": True}
     try:
         import numpy  # noqa: F401

@@ -338,6 +338,29 @@ class Simulate(unittest.TestCase):
         self.assertIn("'gds' is required", r["diagnostics"][0]["message"])
 
 
+    def test_a_stackup_path_of_another_kit_revision_names_where_the_file_is(self):
+        # A kit that moved its stackup files: the request has the path of the older revision.
+        with tempfile.TemporaryDirectory() as root:
+            root = os.path.realpath(root)
+            now = os.path.join(root, "kit", "openems", "XML_stackup", "legacy")
+            os.makedirs(now)
+            shutil.copy(os.path.join(FIX, "stackup-small.xml"), os.path.join(now, "stack.xml"))
+            shutil.copy(os.path.join(FIX, "line.gds"), os.path.join(root, "line.gds"))
+            def run(stackup):
+                return oa.simulate({"root": root, "work_dir": os.path.join(root, "work"),
+                                    "inputs": {"gds": "line.gds", "stackup": stackup, "dry_run": True}})
+            r = run("kit/openems/flow_a/workflow/stack.xml")
+            self.assertEqual(r["status"], "failed")
+            message = r["diagnostics"][0]["message"]
+            self.assertIn("file not found: " + os.path.join(root, "kit", "openems", "flow_a", "workflow", "stack.xml"), message)
+            self.assertIn("A file of this name is at: " + os.path.join(now, "stack.xml"), message)
+            # Controls: a name that is nowhere gives no hint, and the path of this revision is not refused as missing.
+            message = run("kit/openems/flow_a/workflow/other.xml")["diagnostics"][0]["message"]
+            self.assertTrue(message.endswith("other.xml"), message)
+            r = run("kit/openems/XML_stackup/legacy/stack.xml")
+            self.assertFalse(any("file not found" in d["message"] for d in r["diagnostics"]), r["diagnostics"])
+
+
 class Deembed(unittest.TestCase):
     def line(self, f, length_um, eps):
         b = 2 * math.pi * f * math.sqrt(eps) / oa.C0 * length_um * 1e-6

@@ -10,7 +10,11 @@ The kernel command `simra em` runs one `simulate` job per port and then `merge` 
 S-parameters"). The inputs, measurements and outputs are in [adapter.json](adapter.json).
 
 The adapter has no PDK facts. The stackup comes from the caller (input `stackup`; `$PDK_ROOT` is expanded). For IHP
-SG13G2 it is `$PDK_ROOT/ihp-sg13g2/libs.tech/openems/openems_ihp_sg13g2/workflow/SG13G2_200um.xml`.
+SG13G2 it is `$PDK_ROOT/ihp-sg13g2/libs.tech/openems/XML_stackup/legacy/SG13G2_200um.xml` (kit commit `63b8b4c4`, the
+kit of the environment image). An older revision of the kit has the file at
+`$PDK_ROOT/ihp-sg13g2/libs.tech/openems/openems_ihp_sg13g2/workflow/SG13G2_200um.xml`. When the file of the request
+does not exist, the run is failed before the solver starts, and the message names the files of the same name under the
+nearest directory of the path that exists.
 
 `simulate` needs Python 3 with numpy, gdstk, CSXCAD and openEMS (tested with openEMS 0.37 and gdstk 1.0.1). `merge`
 needs only the standard library.
