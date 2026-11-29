@@ -126,7 +126,11 @@ test("simra run and simra jobs take pass_rule from the spec", async (t) => {
 	assert.equal(json<ExperimentRecord>(root, jobs.jobs[0].id as string, "experiment.json").pass_rule?.key, "x");
 });
 
-test("a rule file that cannot be read stops the run; one that cannot be read after the run is flagged", async (t) => {
+// The test takes the read permission away. The root user reads such a file, so the case does not exist for root
+// (the tool image runs as root): the test is then skipped with this reason, not passed.
+const ROOT_USER = process.getuid?.() === 0 ? "the root user reads a file without read permission" : false;
+
+test("a rule file that cannot be read stops the run; one that cannot be read after the run is flagged", { skip: ROOT_USER }, async (t) => {
 	const root = designRoot(t);
 	writeFileSync(join(root, "rule.md"), "gain >= 40 dB\n");
 	chmodSync(join(root, "rule.md"), 0o000);
