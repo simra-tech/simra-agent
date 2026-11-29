@@ -207,9 +207,8 @@ async function main(argv: string[]): Promise<number> {
 		const status = options.status === "waiting" ? "waiting for owner" : options.status;
 		const { decisions: all, unreadable } = readDecisions(root);
 		const found = all.filter((d) => (!classes || classes.includes(d.class)) && (status === undefined || d.status === status) && (!since || Date.parse(d.created_at) >= since.getTime() || d.answers.some((a) => Date.parse(a.at) >= since.getTime())));
-		console.log(formatDecisionList(found));
 		// A record that cannot be read is named: it can be a decision that waits.
-		for (const file of unreadable) console.log(`DECISION RECORD NOT READ: ${file} cannot be read.`);
+		console.log(formatDecisionList(found, unreadable));
 		return 0;
 	}
 	if (command === "decision" && arg === "show") {

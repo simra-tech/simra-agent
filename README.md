@@ -759,7 +759,7 @@ The owner answers a decision:
    `--statement "<the statement of the owner>"`) and `reversed`. `--note <text>` adds a note. The id can be the 6
    characters at its end.
 2. In a pi session, type `/decision <id> confirmed|changed|reversed [text]`. `/decision` alone shows the decisions that
-   wait.
+   wait, and the record files that cannot be read.
 
 The answer is added to the record (`answers`: the answer, the time, the name, a note, and how it arrived). The status
 of the decision is its last answer. The statement of a `changed` answer holds until the owner changes it again. A
@@ -775,8 +775,12 @@ link that names its process). A lock is taken over only when its process is gone
 cannot be had in 5 seconds, the command stops with an error and writes nothing.
 
 A record that is not complete is not read: for example a record without its status, or with a status that does not
-follow from its class and its answers. `simra digest` and `simra decision list` name the file, and a run that cites
-the decision does not start.
+follow from its class and its answers. `simra digest`, `simra decision list`, `/decision` and the tool `decisions`
+name the file with the line `DECISION RECORD NOT READ`, and a run that cites the decision does not start. Such a
+record can be a class A decision that waits for the owner. So a list with this line does not say that no decision is
+recorded, and `/decision` says "no class A decision waits for the owner among the records that can be read". A
+command with the id of such a record says that the record cannot be read; it does not say that the decision is not in
+`simra/decisions`. Repair the record, or record the decision again.
 
 Other commands: `npx simra decision list [--class A,B] [--status waiting] [--since 24h]` and `npx simra decision show
 <id>` (the record, the evidence that changed after the decision, the results that rest on it now). In pi, the tools

@@ -108,6 +108,52 @@ test("/decision: changed takes the statement of the user; a wrong form is an err
 	assert.deepEqual(parseDecisionCommand(" abc123  reversed  not now "), { id: "abc123", answer: "reversed", text: "not now" });
 });
 
+test("a decision record that cannot be read is named by /decision and by the tool decisions; neither says that nothing waits", async (t) => {
+	const s = session(t);
+	const list = s.tools.get("decisions");
+	const all = async (params: unknown) => await list.execute("c1", params, undefined, undefined, s.ctx);
+	// Control: a class B decision and no damaged record. The texts are the texts without a problem.
+	const b = recordDecision(s.root, { ...longRun, class: "B" } as Parameters<typeof recordDecision>[1]);
+	await s.commands.get("decision").handler("", s.ctx);
+	assert.deepEqual(s.notified.at(-1), { message: "no class A decision waits for the owner", type: "info" });
+	assert.equal((await all({ waiting: true })).content[0].text, "no decision is recorded in simra/decisions");
+	assert.deepEqual((await all({})).details, { count: 1, waiting: 0, unreadable: 0 });
+	assert.doesNotMatch((await all({})).content[0].text, /NOT READ/);
+
+	// A class A decision waits, and its record is cut off (a full disk, a copy that stopped).
+	const a = recordDecision(s.root, longRun as Parameters<typeof recordDecision>[1]);
+	writeFileSync(join(s.root, "simra/decisions", `${a.id}.json`), "{");
+	const named = new RegExp(`^DECISION RECORD NOT READ: simra/decisions/${a.id}\\.json cannot be read\\.$`, "m");
+	const canWait = /^A record that cannot be read can be a class A decision that waits for the owner\. Repair the record, or record the decision again\.$/m;
+
+	await s.commands.get("decision").handler("", s.ctx);
+	const shown = s.notified.at(-1);
+	assert.equal(shown?.type, "warning");
+	assert.match(shown?.message ?? "", /^no class A decision waits for the owner among the records that can be read$/m);
+	assert.match(shown?.message ?? "", named);
+	assert.match(shown?.message ?? "", canWait);
+
+	for (const params of [{ waiting: true }, { class: ["A"] }, {}]) {
+		const result = await all(params);
+		const text = result.content[0].text as string;
+		assert.match(text, named, JSON.stringify(params));
+		assert.match(text, canWait, JSON.stringify(params));
+		assert.doesNotMatch(text, /no decision is recorded/, JSON.stringify(params));
+		assert.equal(result.details.unreadable, 1, JSON.stringify(params));
+	}
+	// The record that can be read is still in the list.
+	assert.match((await all({})).content[0].text, new RegExp(`^B ${b.id} adopted: `));
+
+	// The id of the damaged record: the record is there and cannot be read. It is not "not in simra/decisions".
+	const lost = new RegExp(`the record of decision ${a.id} cannot be read \\(simra/decisions/${a.id}\\.json\\)\\. It can be a class A decision that waits for the owner\\.`);
+	await assert.rejects(all({ id: a.id.slice(-6) }), lost);
+	await s.commands.get("decision").handler(`${a.id.slice(-6)} confirmed`, s.ctx);
+	assert.equal(s.notified.at(-1)?.type, "error");
+	assert.match(s.notified.at(-1)?.message ?? "", lost);
+	// Control: an id that no file has is not in simra/decisions.
+	await assert.rejects(all({ id: "zzzzzz" }), /decision "zzzzzz" is not in simra\/decisions/);
+});
+
 test("a decision of another session that waits is named one time in the next tool result; the own decision is not", async (t) => {
 	const s = session(t);
 	await call(s, "record_decision", longRun);

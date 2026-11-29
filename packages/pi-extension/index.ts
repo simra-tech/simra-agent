@@ -91,6 +91,8 @@ import {
 	recordDecision,
 	formatRecorded,
 	listDecisions,
+	readDecisions,
+	formatUnreadable,
 	findDecision,
 	formatDecision,
 	formatDecisionList,
@@ -980,7 +982,8 @@ export default function (pi: ExtensionAPI) {
 		description: [
 			"List the decision records of the design root (simra/decisions), or show one with its answers and the results that rest",
 			"on it. Use it to see if the owner answered a class A decision. A decision is found by its id, or by the start or end of",
-			"its id. The tool reads; it does not answer a decision.",
+			"its id. The tool reads; it does not answer a decision. A record file that cannot be read is named in the list with the",
+			"line DECISION RECORD NOT READ: it can be a class A decision that waits for the owner.",
 		].join("\n"),
 		promptSnippet: "list the recorded decisions, or show one with the answer of the owner",
 		parameters: Type.Object({
@@ -997,19 +1000,24 @@ export default function (pi: ExtensionAPI) {
 				ackAnswers(root, [decision]);
 				return { content: [{ type: "text", text }], details: { id: decision.id, class: decision.class, status: decision.status } };
 			}
-			const found = listDecisions(root).filter((d) => (!params.class || params.class.includes(d.class)) && (!params.waiting || waitsForOwner(d)));
-			return { content: [{ type: "text", text: formatDecisionList(found) }], details: { count: found.length, waiting: found.filter(waitsForOwner).length } };
+			// A record that cannot be read is named in every list: it can be a class A decision that waits.
+			const { decisions, unreadable } = readDecisions(root);
+			const found = decisions.filter((d) => (!params.class || params.class.includes(d.class)) && (!params.waiting || waitsForOwner(d)));
+			return { content: [{ type: "text", text: formatDecisionList(found, unreadable) }], details: { count: found.length, waiting: found.filter(waitsForOwner).length, unreadable: unreadable.length } };
 		},
 	});
 	// The answer of the owner comes from the user of the session, through a command: the model cannot call a command.
 	pi.registerCommand("decision", {
-		description: "Answer a decision: /decision <id> confirmed|changed|reversed [text]. Without arguments: the decisions that wait.",
+		description: "Answer a decision: /decision <id> confirmed|changed|reversed [text]. Without arguments: the decisions that wait, and the records that cannot be read.",
 		handler: async (args, ctx) => {
 			const root = findRoot(ctx.cwd) ?? ctx.cwd;
 			try {
 				if (!args.trim()) {
-					const waiting = listDecisions(root).filter(waitsForOwner);
-					ctx.ui.notify(waiting.length ? waiting.map((d) => formatDecision(root, d)).join("\n\n") : "no class A decision waits for the owner", "info");
+					// With a record that cannot be read, the screen does not say that nothing waits: the record is named.
+					const { decisions, unreadable } = readDecisions(root);
+					const waiting = decisions.filter(waitsForOwner);
+					const text = waiting.length ? waiting.map((d) => formatDecision(root, d)).join("\n\n") : unreadable.length ? "no class A decision waits for the owner among the records that can be read" : "no class A decision waits for the owner";
+					ctx.ui.notify([text, ...formatUnreadable(unreadable)].join("\n"), unreadable.length ? "warning" : "info");
 					return;
 				}
 				const { id, answer, text } = parseDecisionCommand(args);

@@ -300,12 +300,34 @@ export function listDecisions(root: string): DecisionRecord[] {
 	return readDecisions(root).decisions;
 }
 
+/** The record file of the list that a reference names: by the id, or by the start or the end of the id (at least 4 characters). */
+function damagedRecord(unreadable: string[], ref: string): string | null {
+	const part = ref.trim();
+	return (
+		unreadable.find((file) => {
+			const id = file.slice(file.lastIndexOf("/") + 1, -5);
+			return id === ref || (part.length >= 4 && (id.startsWith(part) || id.endsWith(part)));
+		}) ?? null
+	);
+}
+
+/**
+ * The lines for the record files that cannot be read: one `DECISION RECORD NOT READ:` line per file, and what it
+ * means. Such a record can be a class A decision that waits for the owner, so a list without it does not show that
+ * no decision waits. An empty list for no file.
+ */
+export function formatUnreadable(unreadable: string[]): string[] {
+	if (!unreadable.length) return [];
+	return [...unreadable.map((file) => `DECISION RECORD NOT READ: ${file} cannot be read.`), "A record that cannot be read can be a class A decision that waits for the owner. Repair the record, or record the decision again."];
+}
+
 /** The end of an id (the 6 characters after the time), as a short handle for a reader. */
 export const shortId = (id: string): string => id.slice(id.lastIndexOf("-") + 1);
 
 /**
  * One decision by its id, or by the start or the end of its id (at least 4 characters, for example the 6 characters
- * after the time). It throws when no decision or more than one decision matches.
+ * after the time). It throws when no decision or more than one decision matches. A record that is there and cannot be
+ * read is named as such, not as a decision that is not there.
  */
 export function findDecision(root: string, ref: string, decisions = listDecisions(root)): DecisionRecord {
 	const exact = decisions.find((d) => d.id === ref);
@@ -314,6 +336,8 @@ export function findDecision(root: string, ref: string, decisions = listDecision
 	const found = part.length >= 4 ? decisions.filter((d) => d.id.startsWith(part) || d.id.endsWith(part)) : [];
 	if (found.length === 1) return found[0];
 	if (found.length > 1) throw new Error(`decision "${ref}": ${found.length} decisions match (${found.map((d) => d.id).join(", ")}); give more of the id`);
+	const damaged = damagedRecord(readDecisions(root).unreadable, ref);
+	if (damaged) throw new Error(`the record of decision ${damaged.slice(damaged.lastIndexOf("/") + 1, -5)} cannot be read (${damaged}). It can be a class A decision that waits for the owner. Repair the record, or record the decision again.`);
 	throw new Error(`decision "${ref}" is not in simra/decisions${part.length < 4 ? " (give the id, or at least 4 characters of its start or end)" : ""}`);
 }
 
@@ -554,10 +578,7 @@ export function citeDecisions(root: string, refs: string[]): string[] {
 	const ids: string[] = [];
 	for (const ref of refs) {
 		// A record that cannot be read can be a class A decision that waits: the run does not start.
-		const damaged = unreadable.find((file) => {
-			const id = file.slice(file.lastIndexOf("/") + 1, -5);
-			return id === ref || (ref.trim().length >= 4 && (id.startsWith(ref.trim()) || id.endsWith(ref.trim())));
-		});
+		const damaged = damagedRecord(unreadable, ref);
 		if (damaged) throw new Error(`the run did not start: the record of decision ${damaged.slice(damaged.lastIndexOf("/") + 1, -5)} cannot be read (${damaged}). Repair the record, or record the decision again.`);
 		const d = findDecision(root, ref, all);
 		if (waitsForOwner(d)) {
@@ -811,8 +832,12 @@ export function formatRecorded(root: string, d: DecisionRecord): string {
 	return lines.join("\n");
 }
 
-/** One line per decision: `<class> <short id> <status>: <statement>`. */
-export function formatDecisionList(decisions: DecisionRecord[]): string {
-	if (!decisions.length) return "no decision is recorded in simra/decisions";
-	return decisions.map((d) => `${d.class} ${d.id} ${d.status}${d.answers.length ? ` (${lastAnswer(d)?.by})` : ""}: ${quote(currentStatement(d), 110)}`).join("\n");
+/**
+ * One line per decision: `<class> <short id> <status>: <statement>`. Then the record files that cannot be read
+ * (formatUnreadable): with such a file, the list does not say that no decision is recorded.
+ */
+export function formatDecisionList(decisions: DecisionRecord[], unreadable: string[] = []): string {
+	const lines = decisions.map((d) => `${d.class} ${d.id} ${d.status}${d.answers.length ? ` (${lastAnswer(d)?.by})` : ""}: ${quote(currentStatement(d), 110)}`);
+	if (!lines.length && !unreadable.length) return "no decision is recorded in simra/decisions";
+	return [...lines, ...formatUnreadable(unreadable)].join("\n");
 }
