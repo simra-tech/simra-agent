@@ -1298,15 +1298,17 @@ for the array of definitions and for the individual `run_experiment` definition.
 | full | 18 | 108389 | 76661 |
 | short | 19 | 41458 | 9094 |
 
-Measured (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
+Historical pilot reported in `d485106`. The repository does not record the model ID, run IDs or the
+harness and tool versions for these sessions.
+
+In the pilot (24 sessions, one model with prompt caching, 4 tasks: two digital timing tasks, an analog simulation task
 and a layout DRC task, 3 runs for each form; 3 runs are not a rate): the points are the same in both forms (152 of
 159). In each of the 12 sessions with the short list the agent called `adapter_help` before the first run of each
 built-in operation, so the description with the first result (item 3) was not needed. The first model call has
 about 8 100 input tokens in place of 20 500. Over all sessions the input tokens fall from 9.62 million to
 7.58 million (21 %), with 270 and 275 model calls. The input tokens that the provider did not take from its cache
-do not fall (1.44 million and 1.57 million): the tool definitions are the cached start of each call. The cost
-effect is therefore the price of cached input for a provider with a cache, and the full 12 400 tokens for each call
-without one.
+do not fall (1.44 million and 1.57 million): the tool definitions are the cached start of each call. The first-call difference was about 12 400 input tokens. Applying that difference to every call
+on an uncached provider is an extrapolation. An uncached comparison was not run in this pilot.
 
 ## Read an output
 
