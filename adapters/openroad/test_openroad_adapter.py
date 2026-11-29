@@ -1492,6 +1492,51 @@ class TimingAndSpefOperations(unittest.TestCase):
             self.assertEqual(response["tool"], {"name": "openroad", "version": None, "source": None})
             self.assertIn("tool version: not stated in the file", response["report"])
 
+    def test_an_input_error_has_a_response(self):
+        """A damaged .gz log and 'inputs' that are not an object are input errors: a failed response with the
+        reason, exit code 0 (run_files stops at another exit code)."""
+        import gzip
+        with tempfile.TemporaryDirectory() as work:
+            good = os.path.join(work, "good.log.gz")
+            with gzip.open(good, "wt") as f:
+                f.write(orlog.read_text(os.path.join(FIX, "sta_valid.log")) * 4)
+            with open(good, "rb") as f:
+                data = f.read()
+            with open(os.path.join(work, "cut.log.gz"), "wb") as f:
+                f.write(data[:len(data) // 2])
+            with open(os.path.join(work, "damaged.log.gz"), "wb") as f:
+                f.write(data[:40] + bytes(40) + data[80:])
+            for operation in ("parse", "timing"):
+                for name, kind in (("cut.log.gz", "EOFError"), ("damaged.log.gz", ""), ("text.log.gz", "BadGzipFile")):
+                    with self.subTest(operation=operation, name=name):
+                        response = run_files(work, operation, {"log": name}, {"text.log.gz": "worst slack max 0.5\n"})
+                        self.assertEqual(response["status"], "failed")
+                        message = response["diagnostics"][0]["message"]
+                        self.assertIn("the file {} cannot be read".format(name), message)
+                        self.assertIn(kind, message)
+                # Control: the whole .gz file is read.
+                self.assertEqual(run_files(work, operation, {"log": "good.log.gz"}, {})["status"], "completed")
+            for operation in ("parse", "timing", "spef"):
+                with self.subTest(operation=operation):
+                    for inputs, shape in ((["a.log"], "a list"), ("a.log", "a str"), (5, "a int")):
+                        response = run_files(work, operation, inputs, {})
+                        self.assertEqual(response["status"], "failed")
+                        self.assertIn("the 'inputs' of the request must be an object", response["diagnostics"][0]["message"])
+                        self.assertIn(shape, response["diagnostics"][0]["message"])
+            # A Liberty input: one file name is a list of one, a number is an input error, and a damaged file is a
+            # warning (its corner is not compared).
+            log = "Reading timing library for the 'nom_slow_1p08V_125C' corner at '/pdk/slow.lib'…\n"
+            files = {"x.log": log, "slow.lib": orlog.read_text(os.path.join(FIX, "slow.lib"))}
+            one = run_files(work, "parse", {"log": "x.log", "liberty": "slow.lib"}, files)
+            self.assertEqual((one["status"], one["measurements"]["corner_label_check"]["value"]), ("completed", 1))
+            self.assertIn("input 'liberty' must be", run_files(work, "parse", {"log": "x.log", "liberty": 5}, files)["diagnostics"][0]["message"])
+            with open(os.path.join(work, "slow.lib.gz"), "wb") as f:
+                f.write(data[:len(data) // 2])
+            bad = run_files(work, "parse", {"log": "x.log", "liberty": ["slow.lib.gz"]}, files)
+            self.assertEqual((bad["status"], bad["input_files"]["complete"], bad["measurements"]["corner_label_check"]["status"]),
+                             ("completed", False, "missing"))
+            self.assertIn("the Liberty file slow.lib.gz cannot be read", bad["diagnostics"][0]["message"])
+
     def test_spef_cut_inside_a_net(self):
         text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))
         with tempfile.TemporaryDirectory() as work:

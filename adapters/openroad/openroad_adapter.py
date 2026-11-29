@@ -66,6 +66,11 @@ is then failed with the net and its line: a sum without that net is not a capaci
 nets_unclosed, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_bad_nets, cap_total_pf.
 The response status is "failed" for an invalid file.
 
+An input error has a response: the adapter writes a failed response with the reason and ends with exit code 0 for a
+file that is not there or cannot be read (also a .gz file that is damaged or cut), for 'inputs' that are not an
+object, and for an input with a wrong type or value. Exit code 2 is for a request that the adapter cannot answer (no
+request file, another contract).
+
 The tool of a response is the tool that wrote the input file, as the file states it: the start line of a log
 ('OpenSTA 3.2.0 4e6ff54479 Copyright ...', 'OpenROAD <version>'), or the *PROGRAM and *VERSION lines of a SPEF file,
 with the line as tool.source. A file that does not state it (a step log of a flow) has the name "openroad", the
@@ -81,6 +86,7 @@ import json
 import math
 import os
 import sys
+import zlib
 
 import openroad_log as orlog
 import openroad_spef as orspef
@@ -122,6 +128,15 @@ def tool_of_spef(counts, shown):
             "tool: {} {} (*PROGRAM and *VERSION of the file)".format(counts["program"], counts["version"]))
 
 
+# What a file that cannot be read raises: a file that is not there any more, a .gz file that is not gzip data
+# (OSError), a .gz file that ends too early (EOFError), a damaged gzip block (zlib.error).
+READ_ERRORS = (OSError, EOFError, zlib.error)
+
+
+def read_problem(name, error):
+    return "the file {} cannot be read ({}: {})".format(name, type(error).__name__, error)
+
+
 def failure(message):
     return {"contract": CONTRACT, "status": "failed", "tool": dict(NO_TOOL), "input_files": None,
             "outputs": [], "measurements": {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
@@ -136,7 +151,14 @@ def parse(request):
     path = name if os.path.isabs(name) else os.path.join(root, name)
     if not os.path.isfile(path):
         return failure("the log {} is not there".format(name))
-    text = orlog.read_text(path)
+    liberty = inputs.get("liberty")
+    liberty = [liberty] if isinstance(liberty, str) else liberty
+    if liberty is not None and (not isinstance(liberty, list) or not all(isinstance(lib, str) and lib for lib in liberty)):
+        return failure("input 'liberty' must be a Liberty file or a list of Liberty files")
+    try:
+        text = orlog.read_text(path)
+    except READ_ERRORS as e:
+        return failure(read_problem(name, e))
     shown = display(path, root)
     found = orlog.messages(text)
     measurements = {"errors": measured(sum(m["count"] for m in found if m["severity"] in ("error", "critical")), "", shown),
@@ -188,13 +210,19 @@ def parse(request):
     files = [{"path": shown, "sha256": digest, "bytes": os.path.getsize(path), "role": "log"}]
     complete = True
     headers = {}
-    for lib in inputs.get("liberty") or []:
+    for lib in liberty or []:
         lib_path = lib if os.path.isabs(lib) else os.path.join(root, lib)
         if not os.path.isfile(lib_path):
             complete = False
             diagnostics.append({"severity": "warning", "message": "the Liberty file {} is not there".format(lib), "source": "adapter"})
             continue
-        header = orlog.liberty_conditions(lib_path)
+        try:
+            header = orlog.liberty_conditions(lib_path)
+        except READ_ERRORS as e:
+            # A library that cannot be read is not compared: its corner is 'not checked'.
+            complete = False
+            diagnostics.append({"severity": "warning", "message": "the Liberty " + read_problem(lib, e)[4:], "source": "adapter"})
+            continue
         headers[library_file_name(lib_path)] = header
         files.append(hashed(lib_path, display(lib_path, root), "liberty")["files"][0])
         report.append("liberty {}: library {} voltage {} V temperature {} C process {}".format(
@@ -310,12 +338,15 @@ def timing(request):
             library_shown = display(first, request["root"])
             try:
                 library_unit = orlog.liberty_time_unit(first)
-            except (OSError, EOFError, ValueError) as e:
+            except READ_ERRORS + (ValueError,) as e:
                 library_problem = "the Liberty file {} cannot be read ({})".format(liberty[0], type(e).__name__)
             else:
                 if library_unit is None:
                     library_problem = "the header of the Liberty file {} has no time_unit line with a factor of 1".format(liberty[0])
-    text = orlog.read_text(path)
+    try:
+        text = orlog.read_text(path)
+    except READ_ERRORS as e:
+        return failure(read_problem(shown, e))
     report = orlog.timing_report(text, unit_in, library_unit)
     assumed = report["time_unit_source"] == "assumed"
     # A slack in ns from a log with an assumed unit: the source of the measurement says so.
@@ -548,7 +579,19 @@ def main(argv):
         sys.stderr.write("unsupported contract: {}\n".format(request.get("contract")))
         return 2
     operation = OPERATIONS.get(request.get("operation"))
-    response = operation(request) if operation else failure("unknown operation: {}".format(request.get("operation")))
+    if not operation:
+        response = failure("unknown operation: {}".format(request.get("operation")))
+    elif not isinstance(request.get("root"), str) or not request["root"]:
+        response = failure("the request has no 'root' (the directory of the design, a string)")
+    elif request.get("inputs") is not None and not isinstance(request["inputs"], dict):
+        # A request with a wrong form is an input error with a response, not a failure of the adapter.
+        response = failure("the 'inputs' of the request must be an object with the inputs of the operation; it is {}".format(
+            "a list" if isinstance(request["inputs"], list) else "a {}".format(type(request["inputs"]).__name__)))
+    else:
+        try:
+            response = operation(request)
+        except READ_ERRORS as e:
+            response = failure("an input file cannot be read ({}: {})".format(type(e).__name__, e))
     response = strict(response)
     try:
         text = json.dumps(response, indent=1, allow_nan=False)

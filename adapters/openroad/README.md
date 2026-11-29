@@ -151,6 +151,11 @@ adapter uses them too. `repair_tables` gives the repair tables only; `iteration_
 iteration column, with `repair` False for the table of another tool. `label_check` gives the three results of the label check for one corner name and one header;
 `label_mismatch` gives only the differences, so an empty list from it is not a pass.
 
+An input error has a response. For a file that is not there or cannot be read (also a `.gz` file that is damaged
+or cut), for `inputs` that are not an object, and for an input with a wrong type or value, the adapter writes a
+`failed` response with the reason and ends with exit code 0. A Liberty file of `parse` that cannot be read is a
+warning: its corner is `not checked`, and `input_files.complete` is `false`.
+
 The `tool` of a response is the tool that wrote the input file, as the file states it: the start line of a log
 (`OpenSTA 3.2.0 4e6ff54479 Copyright ...`, `OpenROAD <version>`; the last one of a log that a script appends to),
 or the `*PROGRAM` and `*VERSION` lines of a SPEF file. `tool.source` is the line. A file that does not state its
