@@ -118,6 +118,7 @@ import pkg from "./package.json" with { type: "json" };
 import { telemetry } from "@simra-tech/kernel/telemetry";
 import { registerAnalytics } from "./src/analytics.ts";
 import { registerRedTeam } from "./src/redteam.ts";
+import { registerLedger } from "./src/ledger.ts";
 
 /** The versions that /simra-version and the header show. */
 const versions = { simra: pkg.version, pi: PI_VERSION };
@@ -1084,6 +1085,9 @@ export default function (pi: ExtensionAPI) {
 			}
 		},
 	});
+
+	// The knowledge ledger: ledger_find, ledger_add and ledger_check (src/ledger.ts).
+	registerLedger(pi);
 
 	pi.registerTool({
 		name: "run_experiment",

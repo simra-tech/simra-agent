@@ -71,6 +71,7 @@
 //                             --write (or a yes in a terminal), write the pack to <dir>/<pdk>/technology.json
 //   simra pack check --pdk <name> [--adapter <name>] [--inputs <json>]
 //                             run the adapter operation pack_check on the pack; print pass, fail or not run per item
+//   simra ledger <command>    the knowledge ledger of the design (simra/ledger): see ledgercli.ts
 //
 // Option: --root <dir> (default: the nearest directory upward with simra.config.json, else the current directory)
 
@@ -101,6 +102,7 @@ import { runDetachedWorker, runExperiment } from "./runner.ts";
 import { formatAssumptionUses, formatOutcome, formatStarted, formatVerdict, formatWait } from "./summary.ts";
 import { reconcileRun, reconcileRuns, waitExperiments } from "./wait.ts";
 import { formatQuery, queryRecords } from "./query.ts";
+import { LEDGER_USAGE, ledgerCommand, LedgerUsageError } from "./ledgercli.ts";
 
 class CliUsageError extends Error {}
 
@@ -116,6 +118,17 @@ const VALUE_OPTIONS = ["--cpus", "--environment", "--file", "--only", "--conditi
 const FLAG_OPTIONS = ["--root", "--detach", "--json", "--write", "--detached-worker"];
 
 async function main(argv: string[]): Promise<number> {
+	// The ledger commands have their own options (ledgercli.ts).
+	if (argv[0] === "ledger") {
+		cliCommand = "ledger";
+		try {
+			return ledgerCommand(argv.slice(1));
+		} catch (e) {
+			if (!(e instanceof LedgerUsageError)) throw e;
+			console.error(`usage: ${LEDGER_USAGE}   [--root <dir>]`);
+			throw new CliUsageError();
+		}
+	}
 	let root: string | null = null;
 	const args: string[] = [];
 	const options: Record<string, string> = {};
