@@ -1,0 +1,12 @@
+Max. number of timesteps: 200000 ( --> 15.4273 * Excitation signal length)
+Create FDTD engine (compressed SSE + multi-threading)
+Setting up processing...
+Warning: Unused primitive (type: Box) detected in property: Passive!
+Setup time: 0.140128 s
+Running FDTD engine... this may take a while... grab a cup of coffee?!?
+Evaluating the end criteria every 1131 timestep(s) during the first 60 s, with the progress report after that
+Multithreaded engine using 2 threads. Utilization: (26;26)
+[@        4s] Timestep:         8178 || Speed:  150.1 MC/s ( 2017 TS/s) || Energy: ~5.19e-21 (-14.39dB)
+RunFDTD: end-criteria of -40dB reached after 13572 timesteps (-40.59dB)
+Time for 13572 iterations with 74412 cells : 6.41568 sec
+Speed: 157.414 MCells/s 

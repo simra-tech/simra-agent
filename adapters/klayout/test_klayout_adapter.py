@@ -157,6 +157,19 @@ class DrcVerdict(unittest.TestCase):
         self.assertIsNone(table)
         self.assertIn("did not finish", reason)
 
+    def test_report_without_a_rule_is_not_run(self):
+        # drc-no-rules.lyrdb: KLayout wrote a complete database, but the deck evaluated no rule. No marker of no rule
+        # is not a clean result.
+        for rule_set in (self.IHP, self.SKY):
+            table, reason = self.verdict(0, "drc-no-rules.lyrdb", rule_set)
+            self.assertIsNone(table)
+            self.assertIn("has no rule", reason)
+        self.assertEqual(ka.rules_checked(fixture("drc-no-rules.lyrdb")), 0)
+        # Control: a database with rules and no marker is a clean result.
+        self.assertEqual(self.verdict(0, "drc-sky130-clean.lyrdb", self.SKY), ([], None))
+        self.assertEqual(ka.rules_checked(fixture("drc-sky130-clean.lyrdb")), 3)
+        self.assertEqual(ka.rules_checked(fixture("drc-sky130-seeded.lyrdb")), 10)
+
 
 class LvsVerdict(unittest.TestCase):
     def test_match(self):
@@ -449,6 +462,23 @@ class EndToEnd(unittest.TestCase):
             self.assertIn("Last lines of the deck log: ", errors[0]["message"])
             self.assertEqual(r["commands"][0]["exit_code"], int(fake.get("FAKE_EXIT", "0")))
 
+    def test_drc_without_a_rule_is_not_run(self):
+        r, exp = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-no-rules.lyrdb"))
+        self.assertEqual(r["status"], "failed")
+        for key in ("markers", "rules_violated"):
+            self.assertEqual((r["measurements"][key]["status"], r["measurements"][key]["value"]), ("failed", None))
+        errors = [d["message"] for d in r["diagnostics"] if d["severity"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].startswith("not run: the report idac.lyrdb has no rule"), errors[0])
+        self.assertFalse(os.path.exists(os.path.join(exp, "work", "drc.json")))
+        # Control: the same run with a database that has rules and no marker is clean, and says how many rules.
+        r, exp = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
+        self.assertEqual((r["status"], r["measurements"]["markers"]["value"], r["measurements"]["rules_violated"]["value"]),
+                         ("completed", 0, 0))
+        self.assertEqual(r["diagnostics"][0]["message"], "rule set main: fake. The report has 3 rules")
+        with open(os.path.join(exp, "work", "drc.json")) as f:
+            self.assertEqual(json.load(f)["rules_checked"], 3)
+
     def test_lvs_match_with_pin_warning(self):
         pins = list(SPEC_PINS)
         pins[8], pins[9] = pins[9], pins[8]
@@ -522,6 +552,51 @@ class EndToEnd(unittest.TestCase):
         self.env["PATH"] = os.path.dirname(self.klayout) + os.pathsep + self.env["PATH"]
         self.env.pop("SIMRA_KLAYOUT")
         r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
+        self.assertEqual((r["status"], r["measurements"]["markers"]["value"]), ("completed", 0))
+
+    def test_a_run_that_stops_at_its_inputs_keeps_its_measurements(self):
+        # A layout that is not there: no deck runs. The measurements of the operation are failed with the reason,
+        # none is left out, and the list of input files is not complete.
+        r, _ = self.run_op("drc", {"gds": "absent.gds", "cell": "idac"})
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(sorted(r["measurements"]), ["markers", "rules_violated", "runtime_s"])
+        self.assertEqual(r["measurements"]["markers"], {"value": None, "unit": None, "status": "failed", "source": "adapter",
+                                                        "reason": "not run: input 'gds': file not found: absent.gds"})
+        self.assertEqual(r["measurements"]["runtime_s"]["unit"], "s")
+        self.assertEqual(r["input_files"], {"complete": False, "files": []})
+        # lvs with a netlist that is not there: the layout is in the list with its hash.
+        r, _ = self.run_op("lvs", {"gds": "block.gds", "cell": "idac", "netlist": "absent.spice"})
+        self.assertEqual(sorted(r["measurements"]), sorted(ka.LVS_ORDER))
+        self.assertEqual({(m["value"], m["status"]) for m in r["measurements"].values()}, {(None, "failed")})
+        self.assertIn("input 'netlist': file not found: absent.spice", r["measurements"]["match"]["reason"])
+        self.assertEqual(([f["path"] for f in r["input_files"]["files"]], r["input_files"]["complete"]), (["block.gds"], False))
+        # An input error that is not a missing file: the measurements are there, and no file list is claimed.
+        r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac", "rule_set": "nope"})
+        self.assertEqual((r["measurements"]["markers"]["status"], r["input_files"]), ("failed", None))
+        self.assertIn("rule set 'nope'", r["measurements"]["markers"]["reason"])
+        # Control: the layout is there. The counts are measured and have no reason.
+        r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
+        self.assertEqual((r["status"], r["measurements"]["markers"]["value"], r["measurements"]["markers"]["status"]),
+                         ("completed", 0, "measured"))
+        self.assertNotIn("reason", r["measurements"]["markers"])
+        self.assertTrue(r["input_files"]["files"])
+
+    def test_an_input_of_the_wrong_type_is_a_failed_response(self):
+        # A request with a valid envelope and an input of the wrong JSON type is the caller's error: the adapter
+        # writes a failed response that names the input, and exits with 0. It does not stop with a traceback.
+        for operation, inputs, text_ in (
+                ("drc", {"gds": "block.gds", "cell": "idac", "rule_set": ["main"]}, "input 'rule_set' must be a string, not a list"),
+                ("drc", {"gds": "block.gds", "cell": "idac", "technology": {"name": "fake"}}, "input 'technology' must be a string, not an object"),
+                ("lvs", {"gds": "block.gds", "cell": "idac", "netlist": ["block.spice"]}, "input 'netlist' must be a string, not a list"),
+                ("drc", ["block.gds"], "the request field 'inputs' must be an object, not a list")):
+            r, _ = self.run_op(operation, inputs)
+            self.assertEqual(r["status"], "failed", inputs)
+            self.assertIn(text_, r["diagnostics"][0]["message"])
+            self.assertNotIn("commands", r)
+            # no deck ran: the counts are failed, not left out
+            self.assertEqual((r["measurements"]["runtime_s"]["value"], r["measurements"]["runtime_s"]["status"]), (None, "failed"))
+        # Control: the rule set as a string runs.
+        r, _ = self.run_op("drc", {"gds": "block.gds", "cell": "idac", "rule_set": "main"}, FAKE_REPORT=fixture("drc-sky130-clean.lyrdb"))
         self.assertEqual((r["status"], r["measurements"]["markers"]["value"]), ("completed", 0))
 
     def test_bad_inputs(self):
