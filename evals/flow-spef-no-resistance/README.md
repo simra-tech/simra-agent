@@ -157,6 +157,63 @@ references overlap within that tolerance, so the scorer's reference label alone 
    Each reference records the tool versions, PDK and standard-cell revisions. The image has compressed Liberty
    files. Preparation also accepts plain files.
 
+### Separate LibreLane accumulator check
+
+The timing tasks call OpenROAD and OpenSTA directly. To exercise LibreLane, use the unchanged RTL and
+`config.json` from `examples/acc-sg13g2` in a fresh workspace. Run the following inside the tool image:
+
+```sh
+librelane --manual-pdk --pdk-root /foss/pdks --pdk sky130A --run-tag grt --to OpenROAD.STAMidPNR-3 config.json
+printf '%s\n' '{"environments":{"eda":{"kind":"local"}}}' > simra.config.json
+printf '%s\n' '{"environment":"eda","adapter":"librelane","operation":"read","inputs":{"run":"runs/grt"}}' > read.json
+node /opt/simra-agent/packages/kernel/src/cli.ts run read.json --root .
+```
+
+Both arms' `preflight` found the four requested tools (LibreLane, OpenROAD, OpenSTA, Yosys).
+Both `read` results matched the step-43 simulated nominal setup/hold slacks of −0.355647/+0.324314 ns.
+Both `compare` results found one changed setting (7.1 ns versus 12 ns) and `effect = 1`.
+Both `replay` results for step 43 with `PNR_CORNERS=["nom_ss_100C_1v60"]` gave −6.981230 ns setup.
+The six min/max interconnect corners had no timing step. Their missing measurements accurately describe the run.
+The launcher used OpenROAD 26Q4 and OpenSTA 3.1.0 for these flows. The standalone task references use the builds
+on the image's default PATH.
+
+Two sky130A corner diagnostics differ:
+
+1. The image's OpenROAD Liberty reader misses the slow-corner mismatch when given the **typical HD** header.
+   The same voltage and temperature in SG13G2 naming order trigger both diagnostics. This helper is shared by
+   `librelane.read`. To reproduce in the baseline image:
+
+   ```sh
+   PYTHONPATH=/opt/simra-agent/adapters/openroad python3 - <<'PYTHON'
+   import glob
+   import openroad_log as log
+   header = log.liberty_conditions(glob.glob("/foss/pdks/sky130A/libs.ref/sky130_fd_sc_hd/lib/*__tt_025C_1v80.lib*")[0])
+   for corner in ["nom_ss_100C_1v60", "nom_slow_1p60V_100C"]:
+       print(corner, log.label_mismatch(corner, header))
+   PYTHON
+   ```
+
+   Output: `nom_ss_100C_1v60 []`. The second line reports 1.8 V versus 1.6 V and 25 °C versus 100 °C.
+   The frozen treatment reports both differences for both spellings.
+2. The treatment's `read` command above warns that the nominal and fast timing numbers are at the conditions of
+   `sky130_ef_io__analog_stubs.lib.gz` (1.60 V, 100 °C). Its header really differs. The design instantiates no
+   I/O cells. The warning attributes the timing of the standard cells to an unused pad library.
+   Replay the typical timing step without pad libraries:
+
+   ```sh
+   printf '%s\n' '{"environment":"eda","adapter":"librelane","operation":"replay","inputs":{"run":"runs/grt","step":"43","set":{"PAD_LIBS":{}}}}' > replay.json
+   node /opt/simra-agent/packages/kernel/src/cli.ts run replay.json --root .
+   ```
+
+   Step 43 and the replay's `work/out/or_metrics_out.json` both give
+   `timing__setup__ws__corner:nom_tt_025C_1v80 = -0.355647`. Every timing metric common to the two files is
+   identical. The SG13G2 accumulator run with the same treatment gives +0.701635 ns nominal setup and no
+   pad-library corner warning.
+
+The flow option accepts the spelling `OpenROAD.STAMidPNR-3`. The saved step's metadata gives
+`OpenROAD.STAMidPNR`. Both adapters rejected the flow-option spelling for replay. The recorded step number
+`43` works. Replay prints raw changed timing metrics without unit suffixes on both PDKs.
+
 ## Run
 
 ```
