@@ -1382,7 +1382,7 @@ class TimingAndSpefOperations(unittest.TestCase):
             with open(request["response_path"]) as f:
                 response = json.load(f)
         self.assertEqual(response["status"], "failed")
-        self.assertEqual(response["report"], ["spef check: not run"])
+        self.assertEqual(response["report"], ["spef check: not run", "tool version: not known (the file cannot be read)"])
         self.assertTrue(response["measurements"]["spef_check"]["reason"].startswith("not run: the file x.spef.gz cannot be read"))
 
     def test_spef(self):
@@ -1457,6 +1457,40 @@ class TimingAndSpefOperations(unittest.TestCase):
             # Control: the same log with a slack in range.
             timing = run_files(work, "timing", {"log": "x.log"}, {"x.log": "Startpoint: a\nEndpoint: b\n   1e3   slack (MET)\n"})
             self.assertEqual((timing["status"], timing["measurements"]["worst_slack_ns"]["value"]), ("completed", 1000.0))
+
+    def test_the_tool_and_its_version_come_from_the_file(self):
+        """The tool of a response is the tool that wrote the input file, when the file states it."""
+        # A SPEF file of an extraction: *PROGRAM "OpenROAD", *VERSION "26Q4" (lines 5 and 6).
+        response = self.run_op("spef", {"spef": "acc_lef_res.spef"})
+        self.assertEqual(response["tool"], {"name": "OpenROAD", "version": "26Q4", "source": "acc_lef_res.spef:6"})
+        self.assertIn("tool: OpenROAD 26Q4 (*PROGRAM and *VERSION of the file)", response["report"])
+        # The logs of two builds of OpenSTA: the start line has the version and the commit.
+        for name, version in (("sta_format_end.log", "3.2.0 4e6ff54479"), ("sta_two_corners_slew.log", "3.1.0 e983e15b2c")):
+            for operation in ("timing", "parse"):
+                with self.subTest(name=name, operation=operation):
+                    response = self.run_op(operation, {"log": name})
+                    self.assertEqual(response["tool"], {"name": "OpenSTA", "version": version, "source": name + ":1"})
+                    self.assertIn("tool: OpenSTA {} (line 1)".format(version), response["report"])
+        with tempfile.TemporaryDirectory() as work:
+            # The start line of OpenROAD, and a log that a script appends to: the last start line counts.
+            log = "OpenROAD v2.0-17598-ga008522d8 \nFeatures included (+) or not (-): +GPU +GUI +Python\nwns max 0.10\nworst slack max 0.10\n"
+            response = run_files(work, "timing", {"log": "x.log"}, {"x.log": log})
+            self.assertEqual(response["tool"], {"name": "OpenROAD", "version": "v2.0-17598-ga008522d8", "source": "x.log:1"})
+            response = run_files(work, "timing", {"log": "x.log"}, {"x.log": log + "OpenSTA 3.2.0 4e6ff54479 Copyright (c) 2026\nworst slack max 0.20\n"})
+            self.assertEqual((response["tool"]["name"], response["tool"]["version"], response["tool"]["source"]), ("OpenSTA", "3.2.0 4e6ff54479", "x.log:5"))
+            # Control: a line that only starts with the name of the tool is no start line.
+            response = run_files(work, "timing", {"log": "x.log"}, {"x.log": "OpenROAD will use 16 threads\nOpenSTA is a timing tool\nworst slack max 0.10\n"})
+            self.assertEqual(response["tool"], {"name": "openroad", "version": None, "source": None})
+            # A SPEF file without a *VERSION line: the program is named, the version is not known.
+            spef = run_files(work, "spef", {"spef": "x.spef"}, {"x.spef": SPEF_HEAD.replace("*T_UNIT", '*PROGRAM "extractor"\n*T_UNIT') + SPEF_NET.format(name="n1", cap="0.5", res="3")})
+            self.assertEqual(spef["tool"], {"name": "extractor", "version": None, "source": None})
+            self.assertIn("tool version: not stated in the file (*PROGRAM extractor, no *VERSION line)", spef["report"])
+        # Control: a step log of a flow and a log without a start line do not state the tool. The version is not
+        # known, and the report says so.
+        for operation, name in (("parse", "hold_closed.log"), ("timing", "sta_valid.log")):
+            response = self.run_op(operation, {"log": name})
+            self.assertEqual(response["tool"], {"name": "openroad", "version": None, "source": None})
+            self.assertIn("tool version: not stated in the file", response["report"])
 
     def test_spef_cut_inside_a_net(self):
         text = orlog.read_text(os.path.join(FIX, "acc_lef_res.spef"))

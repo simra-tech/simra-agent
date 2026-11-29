@@ -52,7 +52,10 @@ def read_spef(path, examples=5):
     res_zero_segments, res_negative_segments, res_bad_rows, res_total_ohm, cap_total_pf, zero_nets (the first nets
     whose segments are all 0 ohm), nets_without_res (the first nets with no segment), nets_all_zero, bad_rows (the
     first rows of a *RES section that are not a resistance), res_zero_fraction, nets_unclosed, unclosed_nets, cut,
-    cap_bad_nets, bad_cap_nets, range_errors}.
+    cap_bad_nets, bad_cap_nets, range_errors, program, version, program_line, version_line}.
+
+    program and version: the values of the *PROGRAM and *VERSION lines of the header (the tool that wrote the file),
+    or None.
 
     Each number of the result is finite. A value that is beyond the range of a 64-bit float (as written, as
     '1e309', or after the unit of the file is applied) is not a value: the row is counted in res_bad_rows, the net in
@@ -80,7 +83,7 @@ def read_spef(path, examples=5):
            "res_zero_segments": 0, "res_negative_segments": 0, "res_bad_rows": 0, "res_total_ohm": 0.0, "cap_total_pf": 0.0,
            "zero_nets": [], "nets_without_res": [], "nets_all_zero": 0, "bad_rows": [], "res_zero_by_corner": [0, 0, 0],
            "triplets": 0, "nets_unclosed": 0, "unclosed_nets": [], "cut": None, "cap_bad_nets": 0, "bad_cap_nets": [],
-           "range_errors": []}
+           "range_errors": [], "program": None, "version": None, "program_line": None, "version_line": None}
     r_scale, c_scale = 1.0, 1.0
     names = {}
     section = None
@@ -135,6 +138,13 @@ def read_spef(path, examples=5):
                 if word == "*END":
                     close(True)
                     net, section = None, None
+                    continue
+                if word in ("*PROGRAM", "*VERSION") and net is None:
+                    # The program that wrote the file and its version, as the header states them.
+                    m = re.match(r'\*\w+\s+"?([^"]*)"?', line)
+                    out[word[1:].lower()] = (m.group(1).strip() or None) if m else None
+                    if out[word[1:].lower()]:
+                        out[word[1:].lower() + "_line"] = number
                     continue
                 if word == "*DESIGN":
                     m = re.match(r'\*DESIGN\s+"?([^"]+)"?', line)

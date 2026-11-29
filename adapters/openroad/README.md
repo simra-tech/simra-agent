@@ -151,6 +151,12 @@ adapter uses them too. `repair_tables` gives the repair tables only; `iteration_
 iteration column, with `repair` False for the table of another tool. `label_check` gives the three results of the label check for one corner name and one header;
 `label_mismatch` gives only the differences, so an empty list from it is not a pass.
 
+The `tool` of a response is the tool that wrote the input file, as the file states it: the start line of a log
+(`OpenSTA 3.2.0 4e6ff54479 Copyright ...`, `OpenROAD <version>`; the last one of a log that a script appends to),
+or the `*PROGRAM` and `*VERSION` lines of a SPEF file. `tool.source` is the line. A file that does not state its
+tool, as a step log of a flow, has the name `openroad`, the version `null`, and the report line `tool version: not
+stated in the file`: take the version of such a run from the flow (operation `preflight` of the librelane adapter).
+
 A response is strict JSON: each number in it is finite. A number of an input file that is beyond the range of a
 64-bit float (`1e309`, `1e999`) is not a value. In a SPEF file, such a resistance is a row that is not a resistance,
 such a net capacitance is a net without a capacitance value, and a sum that leaves the range makes the file

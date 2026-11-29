@@ -64,6 +64,28 @@ def messages(text):
     return list(found.values())
 
 
+# The first line that a tool prints when it starts: 'OpenSTA 3.2.0 4e6ff54479 Copyright (c) ...' and
+# 'OpenROAD v2.0-17598-ga008522d8' or 'OpenROAD 26Q4' (the version alone after the name).
+STA_BANNER = re.compile(r"^OpenSTA (\d\S*)(?: ([0-9a-f]{7,40}))? Copyright\b")
+OPENROAD_BANNER = re.compile(r"^OpenROAD (v?\d\S*)\s*$")
+
+
+def tool_banner(text):
+    """The tool that wrote a log, as its start line states it: {name, version, line}, or None when the log has no
+    such line (a step log of a flow has none). The version of OpenSTA has the commit after the number, as the line
+    prints it. A log with more than one start line (a log that a script appends to) gives the last one."""
+    found = None
+    for number, line in enumerate(text.splitlines(), 1):
+        m = STA_BANNER.match(line)
+        if m:
+            found = {"name": "OpenSTA", "version": " ".join(g for g in m.groups() if g), "line": number}
+            continue
+        m = OPENROAD_BANNER.match(line)
+        if m:
+            found = {"name": "OpenROAD", "version": m.group(1), "line": number}
+    return found
+
+
 def _cells(line):
     return [c.strip() for c in line.split("|")]
 

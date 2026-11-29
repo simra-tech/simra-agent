@@ -66,6 +66,11 @@ is then failed with the net and its line: a sum without that net is not a capaci
 nets_unclosed, res_segments, res_zero_segments, res_zero_fraction, res_total_ohm, cap_bad_nets, cap_total_pf.
 The response status is "failed" for an invalid file.
 
+The tool of a response is the tool that wrote the input file, as the file states it: the start line of a log
+('OpenSTA 3.2.0 4e6ff54479 Copyright ...', 'OpenROAD <version>'), or the *PROGRAM and *VERSION lines of a SPEF file,
+with the line as tool.source. A file that does not state it (a step log of a flow) has the name "openroad", the
+version null and the report line 'tool version: not stated in the file'.
+
 Each response is strict JSON. A number of an input that is beyond the range of a 64-bit float ('1e309') is not a
 value: a measurement that is not finite is failed with the reason, a check of the same response is not a pass, and
 the status is "failed".
@@ -92,8 +97,33 @@ def measured(value, unit, source):
     return {"value": value, "unit": unit, "status": "measured", "source": source}
 
 
+# The tool of a response is the tool that wrote the input file, as the file states it. A file that does not state
+# it has this entry: the version is not known, and the report says so.
+NO_TOOL = {"name": "openroad", "version": None, "source": None}
+NO_TOOL_LINE = "tool version: not stated in the file"
+
+
+def tool_of_log(text, shown):
+    """(tool, report line) of a log: the tool and version of its start line (OpenSTA, OpenROAD), with the line as
+    the source; else the entry without a version."""
+    banner = orlog.tool_banner(text)
+    if not banner:
+        return dict(NO_TOOL), NO_TOOL_LINE
+    return ({"name": banner["name"], "version": banner["version"], "source": "{}:{}".format(shown, banner["line"])},
+            "tool: {} {} (line {})".format(banner["name"], banner["version"], banner["line"]))
+
+
+def tool_of_spef(counts, shown):
+    """(tool, report line) of a SPEF file: the values of its *PROGRAM and *VERSION lines."""
+    if not counts["program"] or not counts["version"]:
+        return (dict(NO_TOOL, name=counts["program"] or NO_TOOL["name"]),
+                NO_TOOL_LINE + (" (*PROGRAM {}, no *VERSION line)".format(counts["program"]) if counts["program"] else ""))
+    return ({"name": counts["program"], "version": counts["version"], "source": "{}:{}".format(shown, counts["version_line"])},
+            "tool: {} {} (*PROGRAM and *VERSION of the file)".format(counts["program"], counts["version"]))
+
+
 def failure(message):
-    return {"contract": CONTRACT, "status": "failed", "tool": {"name": "openroad", "version": None}, "input_files": None,
+    return {"contract": CONTRACT, "status": "failed", "tool": dict(NO_TOOL), "input_files": None,
             "outputs": [], "measurements": {}, "diagnostics": [{"severity": "error", "message": message, "source": "adapter"}]}
 
 
@@ -174,7 +204,9 @@ def parse(request):
         measurements["corner_label_check"] = label["measurement"] or measured(1, "", shown)
         report += label["report"]
         diagnostics += [{"severity": "warning", "message": message, "source": shown} for message in label["warnings"]]
-    return {"contract": CONTRACT, "status": "completed", "tool": {"name": "openroad", "version": None},
+    tool, tool_line = tool_of_log(text, shown)
+    report.append(tool_line)
+    return {"contract": CONTRACT, "status": "completed", "tool": tool,
             "input_files": {"complete": complete, "files": files}, "outputs": [], "measurements": measurements,
             "diagnostics": diagnostics, "report": report}
 
@@ -410,7 +442,9 @@ def timing(request):
             "do not report the slack of this check. What it shows is the logic of the worst path: {} stages, logic depth "
             "{}. Use that as a gate before the placement (compare it with the depth that the clock period allows), and "
             "take the slack from a run with placement and buffers.").format(path_report["stages"], path_report["logic_depth"])})
-    return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": {"name": "openroad", "version": None},
+    tool, tool_line = tool_of_log(text, shown)
+    lines.append(tool_line)
+    return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": tool,
             "input_files": hashed(path, shown, "log"), "outputs": [], "measurements": measurements,
             "diagnostics": diagnostics, "report": lines}
 
@@ -429,10 +463,10 @@ def spef(request):
     except (OSError, EOFError, ValueError) as e:
         # A file that cannot be read (for example a .gz file that is not gzip data): the check did not run.
         message = "not run: the file {} cannot be read ({}: {})".format(shown, type(e).__name__, e)
-        return {"contract": CONTRACT, "status": "failed", "tool": {"name": "openroad", "version": None},
+        return {"contract": CONTRACT, "status": "failed", "tool": dict(NO_TOOL),
                 "input_files": hashed(path, shown, "spef"), "outputs": [],
                 "measurements": {"spef_check": not_measured("missing", "", message)},
-                "diagnostics": [{"severity": "error", "source": shown, "message": message}], "report": ["spef check: not run"]}
+                "diagnostics": [{"severity": "error", "source": shown, "message": message}], "report": ["spef check: not run", "tool version: not known (the file cannot be read)"]}
     status, reason = orspef.check_spef(counts, limit)
     measurements = {"spef_check": measured(1, "", shown) if status == "valid" else not_measured("failed", "", "invalid: " + reason)}
     scaled = not counts["unit_errors"]
@@ -471,7 +505,9 @@ def spef(request):
                   "LEF with extract_parasitics -lef_res), and check that this source has resistance values.")
         diagnostics.append({"severity": "error", "source": shown, "message": "invalid: " + reason + advice + (
             " Do not report timing with this file as timing with extracted wires.")})
-    return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": {"name": "openroad", "version": None},
+    tool, tool_line = tool_of_spef(counts, shown)
+    lines.append(tool_line)
+    return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": tool,
             "input_files": hashed(path, shown, "spef"), "outputs": [], "measurements": measurements,
             "diagnostics": diagnostics, "report": lines}
 
