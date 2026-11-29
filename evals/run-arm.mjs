@@ -3,7 +3,7 @@
 // A task is a directory with task.json:
 //   { "name", "prompt": "task.md", "score": "score.mjs", "environment": "eda",
 //     "files": { "<name in the workspace>": "<path relative to the task directory>" } }
-// A file that does not exist is not copied (for example simra.local.json). A task file that is too large to commit
+// Every mapped input is required except the site override at workspace path simra.local.json. A file too large to commit
 // is in "generated": { "<path>": { "sha256", "command" } }; the run stops if it is missing or has another hash.
 // A task can have a companion: "companion": { "script": "<path>", "files": { "<name>": "<path>" } }. The run copies
 // the script and the files to companion/ in the run directory, mounts it read-only at /companion, and starts the
@@ -223,7 +223,10 @@ export function makeWorkspace(taskDir, task, ws, cpus = null) {
 	mkdirSync(ws, { recursive: true });
 	for (const [name, src] of Object.entries(task.files)) {
 		const from = resolve(taskDir, src);
-		if (!existsSync(from)) continue;
+		if (!existsSync(from)) {
+			if (name === "simra.local.json") continue;
+			throw new Error(`missing task file ${src} for workspace path ${name}`);
+		}
 		mkdirSync(dirname(join(ws, name)), { recursive: true });
 		copyFileSync(from, join(ws, name));
 	}

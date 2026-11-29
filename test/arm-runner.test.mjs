@@ -40,3 +40,15 @@ test("writeScore keeps the run record when the scorer rejects an answer", async 
 	assert.equal(record().score_status, "completed");
 	assert.equal(record().score.points, 1);
 });
+
+// Existing tasks name a site-local override that may be absent.
+test("makeWorkspace requires task inputs and accepts an absent local override", (t) => {
+	const dir = temp(t);
+	const task = { environment: "eda", files: { "simra.config.json": "config.json", "simra.local.json": "local.json", "src/top.v": "rtl.v" } };
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ environments: { eda: { kind: "container", image: "fixture" } } }));
+	assert.throws(() => runner.makeWorkspace(dir, task, join(dir, "bad")), /rtl\.v.*src\/top\.v/);
+	writeFileSync(join(dir, "rtl.v"), "module top; endmodule");
+	const ws = join(dir, "ok");
+	runner.makeWorkspace(dir, task, ws);
+	assert.equal(readFileSync(join(ws, "src/top.v"), "utf8"), "module top; endmodule");
+});
