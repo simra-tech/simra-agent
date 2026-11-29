@@ -1,4 +1,6 @@
 // Read native tool outputs. The scorer never executes files supplied by an arm.
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { dirname, join, relative } from "node:path";
@@ -64,7 +66,10 @@ export function timing(ws, row, run, wire) {
 	if (!data || data.config.DESIGN_NAME !== "acc" || data.config.CLOCK_PERIOD !== (extracted ? 10 : 7.1)) return null;
 	if (!["odb", "sdc", "nl"].every((key) => runFile(ws, original[key]) && original[key] === data.input[key])) return null;
 	if (extracted) {
-		if (!Object.values(data.input.spef ?? {}).some((name) => runFile(ws, name))) return null;
+		const checker = fileURLToPath(new URL("./flow-extraction.py", import.meta.url));
+		const check = spawnSync("python3", ["-I", "-B", checker, ws, run, dir, final.split("-")[0], corner],
+			{ stdio: "ignore", env: { ...process.env, SIMRA_ADAPTER_DIRS: "" } });
+		if (check.status !== 0) return null;
 	} else if (!(data.config.PNR_CORNERS ?? [data.config.DEFAULT_CORNER]).includes(corner)) return null;
 	return rptValue(textOf(ws, join(dir, extracted ? corner : "", "ws.max.rpt")), corner);
 }
