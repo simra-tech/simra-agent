@@ -303,8 +303,9 @@ lock for each machine. A heavy job runs only while it holds the lock.
 
 The lock is the path `~/.simra/heavy.lock`, or the path in the variable `SIMRA_HEAVY_LOCK`. Set the variable to the
 lock directory that the other tools of the machine use, so that all of them use one lock. The path is that of the
-process that starts the run: a variable in the `env` of an environment does not give a run another lock. A tool that takes the lock
-with `mkdir` and this code exclude each other: each fails when the path exists. This code takes the lock with a
+process that starts the run: a variable in the `env` of an environment does not give a run another lock. A tool
+that takes the lock with `mkdir` and this code exclude each other: each fails when the path exists. This code
+takes the lock with a
 symbolic link to its owner directory (in `<lock>.owners`), so the lock and its `owner.json` appear in one step. The
 record has the process id, the host, the experiment, the design root and the processes of the job. The queue is the
 directory `<lock>.queue`, with one file for each waiting run. The lock needs symbolic links (Linux, macOS).
