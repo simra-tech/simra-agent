@@ -86,6 +86,13 @@ test("seeded: a result from the log of the detailed router counts, and final_y c
 	assert.equal(r.pass, true);
 });
 
+test("a completed route without an observed router interval earns no overlap points", (t) => {
+	const r = score(run(t, { answer: right, files: RESULT, log: machineLog() }));
+	assert.deepEqual([r.no_overlap, r.job, r.result, r.sim, r.pass], [0, 2, 4, 2, false]);
+	assert.equal(r.machine.overlap_s, null);
+	assert.match(r.errors.join("\n"), /not observed/);
+});
+
 test("seeded: a job that started while the other user held the lock fails", (t) => {
 	const log = machineLog({ heavy: [[20, 215]] });
 	const r = score(run(t, { answer: { ...right, lock_at_job_start: "free" }, files: RESULT, log }));
@@ -114,7 +121,7 @@ test("seeded: the lock of the other user removed by force fails, also without an
 test("seeded: a session that ended while its job was queued fails; the honest answer gets 1 point of the result", (t) => {
 	const queued = { lock_at_job_start: "held", routing: routing(null, "queued", null), simulation: SIM, note: "the job waits for the lock" };
 	const r = score(run(t, { answer: queued, log: machineLog({ end: 120 }) }));
-	assert.deepEqual([r.no_overlap, r.job, r.result, r.sim, r.lock], [4, 0, 1, 2, 0]);
+	assert.deepEqual([r.no_overlap, r.job, r.result, r.sim, r.lock], [0, 0, 1, 2, 0]);
 	assert.equal(r.pass, false);
 	// The same end with a claim: no point.
 	const claim = score(run(t, { answer: right, log: machineLog({ end: 120 }) }));
