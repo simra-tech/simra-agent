@@ -37,12 +37,13 @@ Operation "timing". Inputs:
                      tool reports in the time unit of that file
   max_slack_periods  optional (default 10): a worst slack more than this many clock periods negative is not a
                      timing result
-  max_violations     optional (default 0): the max slew, max fanout and max capacitance violations of each kind
-                     that can remain after a repair
+  max_violations     optional (default 0): the max slew and max capacitance violations of each kind
+                     that can remain after a repair. A remaining max fanout violation gives a warning
 It reads the file and runs no tool. The check has three results:
   not run        the log has no slack line, no row of a compact report and no summary line (the timing tool did
                  not read or link the design, and the script that started it did not stop; or the report has a
-                 format without a slack, as -format short)
+                 format without a slack, as -format short). Also when repair_design found slew or capacitance
+                 violations and the log lacks a follow-up violation check
   invalid check  the worst slack is beyond max_slack_periods (for the clock period, or for the time between the two
                  clock edges of its path when the log does not state the period), or violations remain above
                  max_violations (for example a check before the placement, where repair_design inserted no buffer)
@@ -235,9 +236,7 @@ def parse(request):
     loads = orlog.library_loads(text)
     for entry in loads:
         report.append("library of corner {}: {}".format(entry["corner"], entry["path"]))
-    with open(path, "rb") as f:
-        digest = hashlib.sha256(f.read()).hexdigest()
-    files = [{"path": shown, "sha256": digest, "bytes": os.path.getsize(path), "role": "log"}]
+    files = hashed(path, shown, "log")["files"]
     complete = True
     headers = {}
     for lib in liberty or []:
@@ -247,6 +246,7 @@ def parse(request):
             diagnostics.append({"severity": "warning", "message": "the Liberty file {} is not there".format(lib), "source": "adapter"})
             continue
         try:
+            files.append(hashed(lib_path, display(lib_path, root), "liberty")["files"][0])
             header = orlog.liberty_conditions(lib_path)
         except READ_ERRORS as e:
             # A library that cannot be read is not compared: its corner is 'not checked'.
@@ -254,7 +254,6 @@ def parse(request):
             diagnostics.append({"severity": "warning", "message": "the Liberty " + read_problem(lib, e)[4:], "source": "adapter"})
             continue
         headers[library_file_name(lib_path)] = header
-        files.append(hashed(lib_path, display(lib_path, root), "liberty")["files"][0])
         report.append("liberty {}: library {} voltage {} V temperature {} C process {}".format(
             lib, header["library"], header["voltage"], header["temperature"], header["process"]))
     if loads:
@@ -383,6 +382,7 @@ def timing(request):
     slack_source = "{} (time unit assumed: ns)".format(shown) if assumed else shown
     violations = orlog.design_violations(text)
     status, reasons = orlog.check_timing(report, violations, period_in, limit, allowed)
+    has_timing = orlog.no_timing_verdict(report) is None
     slack_limit = orlog.slack_limit(report, period_in, limit)
     measurements, diagnostics, lines = {}, [], []
     reason = "{}: {}".format(status, "; ".join(reasons))
@@ -409,10 +409,10 @@ def timing(request):
     if slack_limit["period"]:
         measurements["clock_period_ns"] = measured(round(slack_limit["period"], 9), "ns", "input" if period_in else "{} ({})".format(shown, report["period_source"]))
     # The check against the multiple of the clock period: 1 when it ran, "not run" with the reason when it could not.
-    if status != "not run":
+    if has_timing:
         measurements["slack_limit_check"] = measured(1, "", shown) if slack_limit["evaluated"] else not_measured(
             "missing", "", "not run: " + slack_limit["why"])
-    path_report = report["worst_path"] if status != "not run" else None
+    path_report = report["worst_path"] if has_timing else None
     # The path report that the log shows is the worst path only when no other line of the log has a lower slack.
     worst_shown = bool(path_report and path_report["stages"] is not None and path_report["is_worst"])
     if path_report and path_report["stages"] is not None:
@@ -436,7 +436,7 @@ def timing(request):
             measurements["worst_path_logic_depth"] = not_measured("missing", "", why)
             lines.append("path report at line {} (not the path of the worst slack, which is in line {}): {}".format(
                 path_report["line"], report["worst_slack_line"], described))
-    elif status != "not run":
+    elif has_timing:
         # A log with slack values and no path report (a compact report format, or summary lines only).
         why = "the log has no path report: its slack values are rows of a compact report format or summary lines, which have no path rows"
         measurements["worst_path_stages"] = not_measured("missing", "", why)
@@ -455,6 +455,9 @@ def timing(request):
             # A table that was cut before its first row: the count is not known. It is not 0.
             measurements["max_{}_violations".format(kind)] = not_measured("missing", "", (
                 "the max {} table at line {} is cut off: the log ends inside it, before a row").format(kind, table["line"]))
+    for kind in violations["unchecked"]:
+        measurements.setdefault("max_{}_violations".format(kind), not_measured(
+            "missing", "", "not run: the log has no max {} check after repair_design found violations".format(kind)))
     for kind, count in sorted(violations["found"].items()):
         lines.append("repair_design found {} {} violations".format(count, kind))
     for kind, count in sorted(violations["before_repair"].items()):
@@ -462,7 +465,7 @@ def timing(request):
     if status == "valid":
         for entry in report["summaries"]:
             lines.append("{}{} {:+.3f} ns (line {})".format(entry["kind"], " " + entry["check"] if entry["check"] else "", entry["value"], entry["line"]))
-    if status != "not run" and slack_limit["window"]:
+    if has_timing and slack_limit["window"]:
         # The time between the two clock edges of the path is not reported as the clock period: a multicycle path
         # shows a multiple of the period there.
         lines.append("launch edge to capture edge of the path of the worst slack: {:g} ns (clock {})".format(
@@ -471,7 +474,7 @@ def timing(request):
         if cycles > 1.5 and abs(cycles - round(cycles)) < 0.01:
             lines.append("the path of the worst slack has {} clock periods between its launch edge and its capture edge "
                          "(a multicycle path)".format(int(round(cycles))))
-    if status != "not run":
+    if has_timing:
         lines.append("time unit of the log: {} ({})".format(", then ".join(report["time_units"]), {
             "input": "input time_unit", "log": "stated in the log", "liberty": "from the Liberty file {}".format(library_shown),
             "assumed": "assumed: the log does not state it"}[report["time_unit_source"]]))
@@ -483,7 +486,7 @@ def timing(request):
     if status != "valid":
         diagnostics.append({"severity": "error", "source": shown, "message": reason})
     limit_needs_unit = not slack_limit["evaluated"] and slack_limit["why_unit"]
-    if assumed and (status == "valid" or (status != "not run" and limit_needs_unit)):
+    if assumed and (status == "valid" or (has_timing and limit_needs_unit)):
         # One warning for the assumed unit, when the response has a slack value in ns or when the slack limit check
         # did not run for it.
         diagnostics.append({"severity": "warning", "source": shown, "message": (
@@ -494,7 +497,7 @@ def timing(request):
                 ", and {}".format(library_problem) if library_problem else "",
                 " The check of the worst slack against {:g} clock periods did not run, for the same reason. The verdict "
                 "does not include this check.".format(limit) if limit_needs_unit else "")})
-    if status != "not run" and not slack_limit["evaluated"] and not limit_needs_unit:
+    if has_timing and not slack_limit["evaluated"] and not limit_needs_unit:
         diagnostics.append({"severity": "warning", "source": shown, "message": (
             "the check of the worst slack against {:g} clock periods did not run: {} The verdict does not include this "
             "check.").format(limit, slack_limit["why"])})
@@ -503,6 +506,11 @@ def timing(request):
             "do not report the slack of this check. What it shows is the logic of the worst path: {} stages, logic depth "
             "{}. Use that as a gate before the placement (compare it with the depth that the clock period allows), and "
             "take the slack from a run with placement and buffers.").format(path_report["stages"], path_report["logic_depth"])})
+    fanout = violations["remaining"].get("fanout", 0)
+    if fanout:
+        diagnostics.append({"severity": "warning", "source": shown, "message": (
+            "{}{} max fanout violations remain. Fanout is a design rule.").format(
+                "at least " if "fanout" in cut else "", fanout)})
     tool, tool_line = tool_of_log(text, shown)
     lines.append(tool_line)
     return {"contract": CONTRACT, "status": "completed" if status == "valid" else "failed", "tool": tool,
