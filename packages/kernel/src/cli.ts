@@ -79,7 +79,7 @@ import { checkTable, connectionGate, formatConnectionRows, loadConnectionTable }
 import { formatJobs, runJobs } from "./jobs.ts";
 import { formatHeavyQueue, formatHolder, heavyQueue } from "./heavy.ts";
 import { ackInbox, formatDecisionInbox, formatInbox, readInbox } from "./inbox.ts";
-import { ackAnswers, answerDecision, DECISION_CLASSES, decisionInbox, findDecision, formatDecision, formatDecisionList, formatRecorded, OWNER_ANSWERS, type OwnerAnswer, readDecisions, recordDecision, waitsForOwner } from "./decisions.ts";
+import { ackAnswers, answerDecision, DECISION_CLASSES, decisionInbox, findDecision, formatDecision, formatDecisionList, formatRecorded, OWNER_ANSWERS, type OwnerAnswer, readDecisions, recordDecision, verdictDecisionFlags, waitsForOwner } from "./decisions.ts";
 import { buildDigest, formatDigest, parseSince } from "./digest.ts";
 import { assumptionUses, latestVerdict, loadRequirements, requirementsFlags, runCheck } from "./requirements.ts";
 import { runtimeEstimate } from "./estimate.ts";
@@ -257,8 +257,10 @@ async function main(argv: string[]): Promise<number> {
 			parallel: options.parallel === undefined ? undefined : positive(options.parallel),
 		});
 		console.log(formatVerdict(root, verdict));
-		// A pass of a requirements file that changed during the check is not a pass of the file as it is now.
-		return verdict.status === "pass" && !requirementsFlags(root, verdict).length ? 0 : 1;
+		// A pass of a requirements file that changed during the check is not a pass of the file as it is now. A pass
+		// with a decision line (the owner did not confirm, or changed or reversed the decision during the check) is not
+		// a pass that a script can take.
+		return verdict.status === "pass" && !requirementsFlags(root, verdict).length && !verdictDecisionFlags(root, verdict).length ? 0 : 1;
 	}
 	if (command === "assumptions") {
 		const { file, path, sha256 } = loadRequirements(root, options.file);

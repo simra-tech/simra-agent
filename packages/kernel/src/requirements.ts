@@ -274,7 +274,14 @@ export interface VerdictRow {
 export interface VerdictRecord {
 	schema: typeof VERDICT_SCHEMA;
 	id: string;
+	/** The time when the verdict was written, at the end of the check. */
 	created_at: string;
+	/**
+	 * The time when the check started, before it read the requirements file. An answer of the owner after this time is
+	 * an answer during the check (decisions.ts verdictDecisionFlags). Absent in a verdict of an earlier version: the
+	 * second of the id is then the start.
+	 */
+	started_at?: string;
 	/** "pass" only when every row of every requirement passes. A partial check is never "pass". */
 	status: "pass" | "fail" | "incomplete";
 	counts: Record<RowStatus, number>;
@@ -1288,6 +1295,7 @@ export function requirementsFlags(root: string, verdict: Pick<VerdictRecord, "re
 /** Run the experiments that the selected rows need, a few at a time (opts.parallel), and write the verdict. */
 export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: string; verdict: VerdictRecord }> {
 	const root = resolve(opts.root);
+	const startedAt = new Date().toISOString();
 	// The hash of the bytes that were parsed: the verdict names the file that gave its limits.
 	const { path, file, sha256: requirementsSha256 } = loadRequirements(root, opts.file);
 	// The design file at the start of the check: an answer is consistent only with a check of the final file.
@@ -1535,6 +1543,7 @@ export async function runCheck(opts: CheckOptions): Promise<{ id: string; dir: s
 		schema: VERDICT_SCHEMA,
 		id,
 		created_at: new Date().toISOString(),
+		started_at: startedAt,
 		status: counts.fail > 0 ? "fail" : counts.pass === rows.length && !partial ? "pass" : "incomplete",
 		counts,
 		requirements_file: { path: relative(root, path), sha256: requirementsSha256 },

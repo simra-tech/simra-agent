@@ -760,6 +760,12 @@ DECISION REVERSED: the owner (owner) reversed decision 20261128-101530-3fa2c1 on
 DECISION CHANGED: the owner (owner) changed decision 20261128-101530-3fa2c1 on 2026-11-28T11:02:00.000Z: now "...". This result depended on the earlier statement. Judge it again, or run again.
 ```
 
+An answer that comes while a check runs marks the check too. The verdict is not there at that time, so the list of
+the answer (`marked`) cannot have the check. The summary decides from the records: a check that started before a
+`changed` or `reversed` answer (`started_at`) and that depends on the decision has the line, through a run that it
+used, a requirement, an assumption or a file. A check that starts after the answer has no line. `npx simra check`
+exits with 1 when the summary of its check has a decision line, also when the status is `pass`.
+
 A line is a statement, as `PASS RULE CHANGED` is. It does not change the status of a run or of a check. A later
 answer does not take a line away: a result that a `changed` answer marked keeps `DECISION CHANGED` after the owner
 confirms the new statement, and the line then ends with the last answer. A run that
@@ -1202,12 +1208,17 @@ Example:
 
 1. Write `requirements.json` in the design root.
 2. Run `npx simra check`. To check a part, add `--only <id,...>` or `--conditions <name,...>`.
-3. Read the verdict. The command exits with 0 only when the status is `pass`.
+3. Read the verdict. The command exits with 0 only when the status is `pass` and the summary has no line
+   `REQUIREMENTS CHANGED`, `UNCONFIRMED DECISION`, `DECISION CHANGED` or `DECISION REVERSED`.
 
 The check reads `requirements.json` one time, when it starts. `requirements_file.sha256` of `verdict.json` is the hash
 of the bytes that the check parsed. When the file changes after the start of the check, the summary of the check has
 the line `REQUIREMENTS CHANGED:` with both hashes. The rows then use the limits of the start, and the check is not a
 check of the file as it is now: `npx simra check` exits with 1, also when the status is `pass`. Run the check again.
+
+`verdict.json` has two times: `started_at` (the start of the check, before it read the requirements file) and
+`created_at` (the end, when the verdict was written). A verdict of an earlier version has no `started_at`; the second
+in its id is then its start.
 
 The check runs 4 experiments at the same time. To change this number, add `--parallel <n>`. With
 `--parallel 1`, the experiments run one at a time.

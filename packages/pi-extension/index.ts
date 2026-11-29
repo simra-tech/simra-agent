@@ -66,6 +66,7 @@ import {
 	listChecks,
 	loadRequirements,
 	requirementsFlags,
+	verdictDecisionFlags,
 	sha256File,
 	formatDiagnostic,
 	formatJobs,
@@ -1370,6 +1371,8 @@ export default function (pi: ExtensionAPI) {
 			"have it: they are not run, with the decision as the reason, and a run that only such rows read does not start. The",
 			"other rows run. When such a decision names a file that the check reads (the requirements file, the design file, an",
 			"input of an experiment), the check does not start. Do not work around a row that waits: name the decision in your report.",
+			"When the owner changes or reverses a decision while the check runs, the summary has the line DECISION CHANGED or",
+			"DECISION REVERSED, also when the status is pass: the check started on the earlier statement. Run it again.",
 			"",
 			"Format of requirements.json:",
 			"- schema: \"simra.requirements/0\".",
@@ -1451,7 +1454,7 @@ export default function (pi: ExtensionAPI) {
 			});
 			return {
 				content: [{ type: "text", text: formatVerdict(root, verdict) + checkHints(id, verdict.rows) }],
-				details: { id, status: verdict.status, counts: verdict.counts, requirements_changed: requirementsFlags(root, verdict).length > 0 },
+				details: { id, status: verdict.status, counts: verdict.counts, requirements_changed: requirementsFlags(root, verdict).length > 0, decision_lines: verdictDecisionFlags(root, verdict).length },
 			};
 		},
 	});

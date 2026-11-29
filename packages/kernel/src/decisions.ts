@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpat
 import { hostname } from "node:os";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { ackDecisionInbox, type DecisionMarker, INBOX_SCHEMA, readDecisionInbox, writeDecisionMarker } from "./inbox.ts";
-import { compareRecordTime, experimentDir, experimentsDir, type ExperimentRecord, newExperimentId, readJson, type ResultRecord, writeJsonAtomic } from "./records.ts";
+import { compareRecordTime, idTime, experimentDir, experimentsDir, type ExperimentRecord, newExperimentId, readJson, type ResultRecord, writeJsonAtomic } from "./records.ts";
 import type { VerdictRecord } from "./requirements.ts";
 
 // The directory of the checks (requirements.ts checksDir). It is repeated here: requirements.ts imports the runner,
@@ -567,23 +567,51 @@ export function experimentDecisionFlags(root: string, experiment: ExperimentReco
 	return out;
 }
 
-/** The decision lines of one check (see experimentDecisionFlags). A check rests on a decision when one of its experiments does. */
+/** The start of a check in ms: started_at of the verdict, else the second of its id (a verdict of an earlier version). */
+function checkStart(verdict: VerdictRecord): number {
+	const at = typeof verdict.started_at === "string" ? Date.parse(verdict.started_at) : Number.NaN;
+	return Number.isNaN(at) ? idTime(String(verdict.id)) : at;
+}
+
+/**
+ * The decision lines of one check (see experimentDecisionFlags). A check rests on a decision when one of its experiments
+ * does.
+ *
+ * An answer of the owner lists the results that depend on the decision at that time. A check that was under way has
+ * no verdict then, so the list cannot have it. Such a check is marked all the same: it started before a "changed" or
+ * "reversed" answer, and it depends on the decision (through an experiment that it used, a requirement, an assumption
+ * or a file). A check that starts after the answer is not marked.
+ */
 export function verdictDecisionFlags(root: string, verdict: VerdictRecord, decisions = listDecisions(root)): string[] {
 	const out: string[] = [];
 	const wanted = decisions.filter(flagged);
 	if (!wanted.length) return out;
-	const experiments: DecisionExperiment[] = [];
-	if (wanted.some(waitsForOwner)) {
+	let loaded: DecisionExperiment[] | null = null;
+	const experiments = (): DecisionExperiment[] => {
+		if (loaded) return loaded;
+		loaded = [];
 		for (const x of verdict.experiments ?? []) {
 			try {
 				const dir = experimentDir(root, x.id);
 				const result = existsSync(join(dir, "result.json")) ? readJson<ResultRecord>(join(dir, "result.json")) : null;
-				experiments.push({ id: x.id, experiment: readJson<ExperimentRecord>(join(dir, "experiment.json")), result });
+				loaded.push({ id: x.id, experiment: readJson<ExperimentRecord>(join(dir, "experiment.json")), result });
 			} catch {}
 		}
-	}
+		return loaded;
+	};
+	const started = checkStart(verdict);
 	for (const d of wanted) {
-		const line = flagLine(d, markOf(d, "check", verdict.id), waitsForOwner(d) && verdictDependsOn(root, d, verdict, experiments) !== null);
+		let depends: boolean | null = null;
+		const dependsNow = () => (depends ??= verdictDependsOn(root, d, verdict, experiments()) !== null);
+		let mark = markOf(d, "check", verdict.id);
+		// The last answer that came after the start of the check and that does not list it.
+		for (let i = d.answers.length - 1; i >= 0 && (!mark || d.answers[i] !== mark.answer); i--) {
+			const a = d.answers[i];
+			if (a.answer === "confirmed" || !(Date.parse(a.at) > started) || !dependsNow()) continue;
+			mark = { answer: a, later: i < d.answers.length - 1 ? d.answers[d.answers.length - 1] : null };
+			break;
+		}
+		const line = flagLine(d, mark, waitsForOwner(d) && dependsNow());
 		if (line) out.push(line.replace("this result rests", "this check rests").replace("This result depended", "This check depended"));
 	}
 	return out;
