@@ -15,9 +15,9 @@
 // It replaces pi's coding-assistant preamble with a chip-design preamble (SIMRA_PREAMBLE) and leaves out pi's own
 // documentation section; the tool list and the rules stay, and a rule for PDFs is added (see chipDesignPrompt).
 // Context mode (SIMRA_CONTEXT, default "lean"): before each model call, the reasoning of every assistant message but
-// the last is left out, and the arguments of every state_note call but the last are shortened. The state_note tool
-// keeps a short running note that the agent writes itself (simra/state_note.md). SIMRA_CONTEXT=full sends the whole
-// transcript, as before.
+// the last is left out. Earlier state_note calls stay as they were sent: a change to an earlier message makes the
+// provider read the conversation after it again as new input. The state_note tool keeps a short running note that
+// the agent writes itself (simra/state_note.md). SIMRA_CONTEXT=full sends the whole transcript, as before.
 // End guard (SIMRA_DELIVERABLES, a JSON list of file paths): when the agent ends its work and a deliverable is
 // missing, or the last check has runs that did not complete, or the checked design changed after the last check,
 // the session gets one more turn with the missing items named. It happens once per session, and the event is
@@ -429,35 +429,20 @@ type Block = { type: string; [k: string]: unknown };
 type Msg = { role?: string; content?: unknown; [k: string]: unknown };
 
 /**
- * The lean context: the messages with the thinking blocks of every assistant message but the last removed, and the
- * arguments of every state_note call but the last replaced by a short marker. The input is not changed.
+ * The lean context: the messages with the thinking blocks of every assistant message but the last removed. Nothing
+ * else of an earlier message is changed (the provider cache holds a conversation only up to its first changed
+ * message). The input is not changed.
  */
 export function leanContext<T extends Msg>(messages: T[]): T[] {
 	let lastAssistant = -1;
-	let lastNote = -1;
 	messages.forEach((m, i) => {
-		if (m.role !== "assistant" || !Array.isArray(m.content)) return;
-		lastAssistant = i;
-		if ((m.content as Block[]).some((b) => b.type === "toolCall" && b.name === "state_note")) lastNote = i;
+		if (m.role === "assistant" && Array.isArray(m.content)) lastAssistant = i;
 	});
 	return messages.map((m, i) => {
-		if (m.role !== "assistant" || !Array.isArray(m.content) || i === lastAssistant && i === lastNote) return m;
+		if (m.role !== "assistant" || !Array.isArray(m.content) || i === lastAssistant) return m;
 		const blocks = m.content as Block[];
-		let changed = false;
-		const out: Block[] = [];
-		for (const b of blocks) {
-			if (b.type === "thinking" && i !== lastAssistant) {
-				changed = true;
-				continue;
-			}
-			if (b.type === "toolCall" && b.name === "state_note" && i !== lastNote) {
-				changed = true;
-				out.push({ ...b, arguments: { note: "(an earlier state note; the latest state_note call holds the current one)" } });
-				continue;
-			}
-			out.push(b);
-		}
-		return changed ? { ...m, content: out } : m;
+		const out = blocks.filter((b) => b.type !== "thinking");
+		return out.length === blocks.length ? m : { ...m, content: out };
 	});
 }
 
