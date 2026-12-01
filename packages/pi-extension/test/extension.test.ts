@@ -401,7 +401,7 @@ test("checkHints names the query of the check and the stability diagnosis of a f
 	assert.doesNotMatch(checkHints("c2", [rows[1]]), /stability_diagnosis/);
 });
 
-test("leanContext leaves out earlier reasoning and earlier state notes, and keeps the last ones", () => {
+test("leanContext leaves out earlier reasoning and changes nothing else of an earlier message", () => {
 	const a = (blocks: unknown[]) => ({ role: "assistant", content: blocks });
 	const msgs = [
 		{ role: "user", content: "task" },
@@ -413,7 +413,7 @@ test("leanContext leaves out earlier reasoning and earlier state notes, and keep
 	];
 	const out = leanContext(msgs as any) as any[];
 	assert.deepEqual(out[1].content.map((b: any) => b.type), ["toolCall"]);
-	assert.match(out[1].content[0].arguments.note, /earlier state note/);
+	assert.equal(out[1].content[0], (msgs[1] as any).content[1], "an earlier state note stays as it was sent");
 	assert.deepEqual(out[3].content.map((b: any) => b.type), ["toolCall"]);
 	assert.equal(out[5], msgs[5]);
 	assert.equal((msgs[1] as any).content.length, 2, "the input is not changed");
