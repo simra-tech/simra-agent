@@ -129,8 +129,9 @@ test("a broken download, an unpack failure or another version inside change noth
 });
 
 test("simra update: the release result stands whatever the bundle does; --connectors alone; the grant", async (t) => {
-	const { state, serve, login } = await setup(t);
-	assert.equal(await selfUpdate(["--connectors"]), 0);
+	const { state, serve, login, base } = await setup(t);
+	// --connectors without a login is an error; a plain update without one says nothing.
+	assert.equal(await selfUpdate(["--connectors"]), 1);
 	assert.equal(installedConnectors(), undefined);
 	login(Date.now() + 600_000);
 	// A failed release update does not skip the bundle, and its status stays the result.
@@ -148,6 +149,8 @@ test("simra update: the release result stands whatever the bundle does; --connec
 	state.connectors = false;
 	assert.equal(await selfUpdate(["--connectors"]), 0);
 	assert.equal(installedConnectors(), "1.0.0");
+	rmSync(join(base, "connectors"));
+	assert.equal(await selfUpdate(["--connectors"]), 1);
 	assert.equal(await selfUpdate(["--other"]), 2);
 });
 

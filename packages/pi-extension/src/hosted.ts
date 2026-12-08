@@ -75,6 +75,7 @@ let registered = false;
 export const simraOAuth = {
 	name: "Sign in with Simra",
 	async login(callbacks: OAuthLoginCallbacks) {
+		connectorNotice = undefined;
 		const email = (await callbacks.onPrompt({ message: "Invited email" })).trim();
 		if (!email) throw Error("Simra login cancelled");
 		const device = await call("/device", undefined, { email }, callbacks.signal);

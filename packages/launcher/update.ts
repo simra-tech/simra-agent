@@ -102,11 +102,15 @@ export async function connectorAccess(agentDir: string): Promise<string | undefi
 async function updateConnectors(only: boolean): Promise<string | undefined> {
 	const agentDir = process.env.SIMRA_CODING_AGENT_DIR;
 	const access = agentDir ? await connectorAccess(agentDir) : undefined;
-	if (!access) return only ? "no Simra login. Sign in with /login simra." : undefined;
+	if (!access) {
+		if (only) throw Error("no Simra login. Sign in with /login simra.");
+		return undefined;
+	}
 	if ((await call("/grants", access)).connectors) return installConnectors(access);
 	const installed = installedConnectors();
 	if (installed) return `no connector grant: the installed Simra connectors ${installed} stay.`;
-	return only ? "this Simra login has no connector grant." : undefined;
+	if (only) throw Error("this Simra login has no connector grant.");
+	return undefined;
 }
 
 /** Run the latest install.sh, in the SIMRA_HOME of this installation. */
