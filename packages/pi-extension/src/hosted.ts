@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Model, OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { installConnectors } from "./connectors.ts";
 
 const DEFAULT_ORIGIN = "https://chipoai--flowfoundry-server-server-serve.modal.run";
 const PROVIDER = "simra";
@@ -12,7 +13,7 @@ const NOTICE =
 	"Simra pays for this model. Prompts and tool outputs go to Simra and can go to its model provider. Commercial tools can return licensed foundry rules, layer names or limits. Use hosted inference only when you are authorized to share all of that material. Simra retains hosted requests and responses, including the tool results sent to the model, for staff review and evaluation creation with no automatic expiry. For confidential work, select your own inference. You can request removal of a trace and its linked evaluations. Project instructions and files read in this work directory can enter the model context.";
 const START = "Run simra hosted to start a fresh recorded session in an authorized work directory.";
 
-function service() {
+export function service() {
 	const url = new URL(process.env.SIMRA_FLOW_URL || DEFAULT_ORIGIN);
 	if (
 		(url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) ||
@@ -26,7 +27,7 @@ function service() {
 	return url.origin + "/pilot";
 }
 
-async function call(path: string, token?: string, data?: object, signal?: AbortSignal) {
+export async function call(path: string, token?: string, data?: object, signal?: AbortSignal) {
 	const response = await fetch(service() + path, {
 		method: data ? "POST" : "GET",
 		redirect: "error",
@@ -66,9 +67,15 @@ function checkIssuer(credentials: OAuthCredentials) {
 	if (credentials.service !== service()) throw Error("Simra service changed. Sign in again.");
 }
 
+/** The result of the connector install at sign-in, until a session shows it. */
+let connectorNotice: string | undefined;
+/** true once the tools are registered: connectors installed later need a restart. */
+let registered = false;
+
 export const simraOAuth = {
 	name: "Sign in with Simra",
 	async login(callbacks: OAuthLoginCallbacks) {
+		connectorNotice = undefined;
 		const email = (await callbacks.onPrompt({ message: "Invited email" })).trim();
 		if (!email) throw Error("Simra login cancelled");
 		const device = await call("/device", undefined, { email }, callbacks.signal);
@@ -83,7 +90,19 @@ export const simraOAuth = {
 			await sleep(device.interval * 1000, undefined, { signal });
 			const token = await call("/token", undefined, { credential: device.device_code }, signal);
 			if (token.status === "pending") continue;
-			return stored(token);
+			const credentials = stored(token);
+			// An account with the connector grant gets its connector bundle at sign-in. The login dialog closes at once, so
+			// the line is shown again when the session starts or at the next prompt.
+			try {
+				if ((await call("/grants", credentials.access, undefined, callbacks.signal)).connectors) {
+					const done = await installConnectors(credentials.access, callbacks.signal);
+					connectorNotice = registered ? `${done} Restart simra so that the agent sees them.` : done;
+				}
+			} catch (error) {
+				connectorNotice = `The Simra connectors were not installed: ${(error as Error).message} Run simra update --connectors.`;
+			}
+			if (connectorNotice) callbacks.onProgress?.(connectorNotice);
+			return credentials;
 		}
 	},
 	async refreshToken(credentials: OAuthCredentials, signal: AbortSignal) {
@@ -97,6 +116,12 @@ export const simraOAuth = {
 };
 
 export function registerHosted(pi: ExtensionAPI, freshId?: string) {
+	registered = true;
+	const showNotice = (ctx: ExtensionContext) => {
+		if (connectorNotice && ctx.hasUI) ctx.ui.notify(connectorNotice, "info");
+		connectorNotice = undefined;
+	};
+	pi.on("before_agent_start", (_event, ctx) => showNotice(ctx));
 	let active: string | undefined;
 	let generation = 0;
 	let resolvingAccount = false;
@@ -168,6 +193,7 @@ export function registerHosted(pi: ExtensionAPI, freshId?: string) {
 		},
 	});
 	pi.on("session_start", async (event, ctx) => {
+		showNotice(ctx);
 		clear(ctx);
 		const candidate = freshId;
 		const startingGeneration = generation;
