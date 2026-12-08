@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +16,28 @@ import simra, { endGuardItems, endGuardMessage, END_GUARD_TYPE, checkHints, lean
 const extension = (api: Parameters<typeof simra>[0]) => simra(Object.assign({ registerProvider: () => {} }, api));
 
 const fakeAdapters = new URL("../../kernel/test/fixtures/adapters", import.meta.url).pathname;
+
+test("the adapter list of run_experiment has the adapters of the user's directory", (t) => {
+	const data = mkdtempSync(join(tmpdir(), "simra-ext-data-"));
+	const saved = process.env.XDG_DATA_HOME;
+	t.after(() => {
+		if (saved === undefined) delete process.env.XDG_DATA_HOME;
+		else process.env.XDG_DATA_HOME = saved;
+		rmSync(data, { recursive: true, force: true });
+	});
+	process.env.XDG_DATA_HOME = data;
+	const description = () => {
+		const tools = new Map<string, any>();
+		extension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {}, on: () => {} } as any);
+		return tools.get("run_experiment").description as string;
+	};
+	assert.doesNotMatch(description(), /adapter "fake"/);
+	cpSync(join(fakeAdapters, "fake"), join(data, "simra", "adapters", "fake"), { recursive: true });
+	mkdirSync(join(data, "simra", "adapters", "broken"));
+	writeFileSync(join(data, "simra", "adapters", "broken", "adapter.json"), "{}");
+	assert.match(description(), /adapter "fake", operation "run"/);
+	assert.match(description(), /adapter "ngspice", operation "simulate"/);
+});
 
 test("run_experiment runs the adapter and names the records", async (t) => {
 	const tools = new Map<string, any>();
