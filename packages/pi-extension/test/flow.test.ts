@@ -37,7 +37,7 @@ function makeRun(design: string, tag: string, midCorners: string[]): string {
 
 function hooks() {
 	const handlers = new Map<string, any[]>();
-	extension({ registerTool: () => {}, registerCommand: () => {}, on: (name: string, h: any) => handlers.set(name, [...(handlers.get(name) ?? []), h]) } as any);
+	extension({ registerTool: () => {}, registerCommand: () => {}, registerProvider: () => {}, on: (name: string, h: any) => handlers.set(name, [...(handlers.get(name) ?? []), h]) } as any);
 	return async (name: string, event: any, ctx: any) => {
 		let last;
 		for (const h of handlers.get(name) ?? []) last = (await h(event, ctx)) ?? last;
