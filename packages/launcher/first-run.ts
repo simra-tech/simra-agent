@@ -65,7 +65,7 @@ export async function firstRun(agentDir: string): Promise<boolean> {
 			telemetry.capture("setup_completed", { outcome: "configured", provider: "simra" });
 			console.error(cred.inference
 				? "Signed in. Run simra hosted in a directory you may share with Simra to start a Simra-funded session."
-				: "Signed in. Use /simra-account to see your installer grant.");
+				: "Signed in. /simra-account shows your grants.");
 			return cred.inference === true;
 		}
 		const key = (await showStartupInput(settings, `${choice.label}. Paste an API key from ${choice.keys}:`))?.trim();

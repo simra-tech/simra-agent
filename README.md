@@ -217,7 +217,7 @@ welcome.
 ### Invited accounts
 
 1. Choose **Sign in with Simra** on first run, or enter `/login simra`. Enter your invited email. Open the verification URL on any device, enter the terminal code and authorize it with the emailed code.
-2. Use `/simra-account` to see your grants. An installer-only invitation works independently of hosted inference.
+2. Use `/simra-account` to see your grants. A connector-only invitation works without hosted inference.
 3. In a directory authorized for sharing, run `simra hosted`. Read and accept the hosted-use notice before the first prompt. Simra records prompts, responses and tool outputs sent to the model. Project instructions and files read here can enter the model context.
 4. After acceptance, use `simra hosted -p "prompt"` for a fresh print-mode session. Resume private work with your own provider. Select your own provider explicitly if funding runs out.
 5. Use `/logout` and select Simra to remove the local login. Ask the operator to revoke a lost terminal. Usage analytics keeps its separate opt-in.
