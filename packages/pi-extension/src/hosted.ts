@@ -240,7 +240,7 @@ export function registerHosted(pi: ExtensionAPI, freshId?: string) {
 			if (!key) return ctx.ui.notify("Use /login simra", "info");
 			const g = await call("/grants", key);
 			ctx.ui.notify(
-				`Hosted inference: ${g.inference ? "granted. " + START : "off"}. Private installer: ${g.connectors ? "granted" : "off"}.`,
+				`Hosted inference: ${g.inference ? "granted. " + START : "off"}. Connectors: ${g.connectors ? "granted" : "off"}.`,
 				"info",
 			);
 		},
