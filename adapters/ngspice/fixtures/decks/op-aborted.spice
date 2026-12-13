@@ -1,0 +1,9 @@
+* two ideal voltage sources on one node: no operating point. "quit" ends ngspice with exit code 0
+V1 a 0 1
+V2 a 0 2
+R1 a 0 1k
+.control
+op
+print v(a)
+quit
+.endc

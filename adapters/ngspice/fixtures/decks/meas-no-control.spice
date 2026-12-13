@@ -1,0 +1,6 @@
+* a deck without a control block: one .meas has a value, one has no crossing
+V1 x 0 1
+R1 x 0 1k
+.tran 0.1u 1u
+.meas tran vend find v(x) at=0.5u
+.meas tran tcross when v(x)=2

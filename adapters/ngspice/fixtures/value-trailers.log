@@ -1,0 +1,38 @@
+
+Note: No compatibility mode selected!
+
+
+Circuit: * simra ngspice adapter: top level for experiment value-trailers
+
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+
+No. of Data Rows : 1
+v_mv = 2 mV
+v_text = 2 (millivolt)
+v_unit = 0.002 V
+v(a) = 2.000000e-03
+Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
+
+Using SPARSE 1.3 as Direct Linear Solver
+
+Initial Transient Solution
+--------------------------
+
+Node                                   Voltage
+----                                   -------
+a                                        0.002
+in                                           0
+out                                          0
+vs#branch                                    0
+v1#branch                               -2e-06
+
+
+No. of Data Rows : 1016
+vmax                =  9.99955e-01 at=  1.00000e-05
+vavg                =  8.99955e-01 from=  0.00000e+00 to=  1.00000e-05
+trise               =  2.19721e-06 targ=  2.30308e-06 trig=  1.05866e-07
+t50                 =  6.93653e-07
+vend                =  9.99877e-01
+Note: Simulation executed from .control section 

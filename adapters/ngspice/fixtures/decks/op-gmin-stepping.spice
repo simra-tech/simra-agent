@@ -1,0 +1,9 @@
+* an exponential source without limiting: Newton fails from zero, dynamic gmin stepping finds the operating point
+V1 in 0 5
+R1 in a 1
+B1 a 0 I = 1e-14*(exp(v(a)/0.02585)-1)
+.control
+op
+print v(a)
+quit
+.endc
