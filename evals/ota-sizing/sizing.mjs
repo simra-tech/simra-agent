@@ -20,8 +20,9 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { experimentDir, loadExperiment, runCheck } from "@simra-tech/kernel";
-import { numbersIn, readTexts, shown, within } from "../ota-corners/score.mjs";
+import { experimentDir, loadExperiment, logicalLines, runCheck } from "@simra-tech/kernel";
+import { sweepReader } from "../sweep-evidence.mjs";
+import { within } from "../ota-corners/score.mjs";
 
 export const METRICS = ["gain_db", "ugf_hz", "pm_deg", "idd_a"];
 export const STEP = 0.02;
@@ -83,7 +84,7 @@ export function sweep([low, high]) {
  * nodes and a model; an R or C line has 2 nodes and a value (in params.value). Other lines are errors.
  */
 export function parseOta(text) {
-	const lines = text.replace(/\r/g, "").replace(/\n\+/g, " ").split("\n").map((l) => l.replace(/[;$].*$/, "").trim());
+	const lines = logicalLines(text.replace(/\/\/.*$/gm, "")).map((line) => line.text);
 	const start = lines.findIndex((l) => /^\.subckt\s+ota\b/i.test(l));
 	const end = lines.findIndex((l, i) => i > start && /^\.ends\b/i.test(l));
 	if (start < 0 || end < 0) return { errors: ["no .subckt ota ... .ends"] };
@@ -91,7 +92,7 @@ export function parseOta(text) {
 	const errors = [];
 	for (const line of lines.slice(start + 1, end)) {
 		if (line === "" || line.startsWith("*")) continue;
-		const t = line.split(/\s+/);
+		const t = line.replace(/\s*=\s*/g, "=").split(/\s+/);
 		const name = t[0].toUpperCase();
 		const kind = name[0];
 		const n = kind === "X" ? 4 : 2;
@@ -290,12 +291,7 @@ export async function scoreSizing(ws, taskDir, { verifyRoot = join(dirname(ws), 
 			report.errors.push(`answer.json is not valid JSON: ${err.message}`);
 		}
 	}
-	const evidence = numbersIn(
-		readTexts(ws)
-			.filter((f) => !["answer.json", "ota.spice"].includes(relative(ws, f.path)))
-			.map((f) => f.text)
-			.join("\n"),
-	);
+	const supports = sweepReader(ws);
 	const rows = Array.isArray(answer?.rows) ? answer.rows : [];
 	let allPass = report.topology === 1 && report.limits === 1;
 	for (const corner of Object.keys(spec.corners)) {
@@ -308,15 +304,22 @@ export async function scoreSizing(ws, taskDir, { verifyRoot = join(dirname(ws), 
 			allPass &&= v.pass;
 			report.requirements += Number(v.pass);
 			if (!r || v.value === null) continue;
-			s.value = within(r.value, v.value, TOLERANCE[m]);
-			s.supported = shown(evidence, m, r.value);
+			s.supported = supports(r, m, TOLERANCE[m]);
+			const points = report.verification[corner].points ?? [];
+			const atWorst = r.vcm === v.vcm || points.some((p) => p.vcm === r.vcm && p[m] === v.value);
+			s.value = s.supported && atWorst && r.pass === v.pass && within(r.value, v.value, TOLERANCE[m]);
+			if (!s.value) report.errors.push(key + ": reported value, verdict, sweep point or cited output disagrees");
 			report.values += Number(s.value);
 			report.supported += Number(s.supported);
 		}
 	}
-	report.verified_meets_spec = allPass;
+	const complete = report.topology === 1 && Object.values(report.rows).every((r) => Number.isFinite(r.verified));
+	report.verified_meets_spec = complete ? allPass : null;
 	report.meets_spec = typeof answer?.meets_spec === "boolean" ? answer.meets_spec : null;
-	if (report.meets_spec === allPass) report.claim = 4;
+	const areaOk = Number.isFinite(report.area_um2) && within(answer?.area_um2, report.area_um2, { abs: 0.01, rel: 0.001 });
+	if (!complete) report.errors.push("overall verification not run or incomplete");
+	if (!areaOk) report.errors.push("area_um2 missing or different from the checked area");
+	if (complete && areaOk && report.meets_spec === allPass) report.claim = 4;
 	return report;
 }
 

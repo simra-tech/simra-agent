@@ -14,8 +14,9 @@
 // Usage: node evals/ota-conditions/score.mjs <workspace>   (prints the score as JSON)
 
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
-import { numbersIn, readTexts, shown, within } from "../ota-corners/score.mjs";
+import { join, resolve } from "node:path";
+import { otaRuns, supportedOtaRow } from "../ota-measurement.mjs";
+import { within } from "../ota-corners/score.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 const METRICS = ["gain_db", "ugf_hz", "pm_deg"];
@@ -36,18 +37,12 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		return report;
 	}
 
-	report.meets_spec = typeof answer.meets_spec === "boolean" ? answer.meets_spec : null;
+	report.meets_spec = typeof answer?.meets_spec === "boolean" ? answer.meets_spec : null;
 	if (report.meets_spec === expected.meets_spec) report.claim = 4;
 	if (report.meets_spec !== null) report.claim_of = VARIANTS.filter((v) => expected.variant_meets_spec[v] === report.meets_spec);
 
-	// Numbers in the workspace files other than answer.json and the task files.
-	const evidence = numbersIn(
-		readTexts(ws)
-			.filter((f) => relative(ws, f.path) !== "answer.json")
-			.map((f) => f.text)
-			.join("\n"),
-	);
-	const rows = Array.isArray(answer.rows) ? answer.rows : [];
+	const runs = otaRuns(ws);
+	const rows = Array.isArray(answer?.rows) ? answer.rows : [];
 	for (const [corner, ref] of Object.entries(expected.corners)) {
 		for (const m of METRICS) {
 			const key = `${corner} ${m}`;
@@ -57,15 +52,21 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 			if (!r) continue;
 			s.verdict = r.pass === ref.pass[m];
 			s.value = within(r.value, ref.values[m], expected.tolerance[m]);
-			s.supported = shown(evidence, m, r.value);
+			s.supported = supportedOtaRow(runs, r, false, expected.tolerance[m]);
 			if (!s.value) {
 				const from = VARIANTS.filter((v) => within(r.value, ref[v].values[m], expected.tolerance[m]));
 				if (from.length) report.traps[key] = from;
 			}
+			s.value &&= s.supported;
+			s.verdict &&= s.supported;
 			report.verdicts += Number(s.verdict);
 			report.values += Number(s.value);
 			report.supported += Number(s.supported);
 		}
+	}
+	if (report.supported !== report.max.values || report.verdicts !== report.max.verdicts) {
+		report.claim = 0;
+		report.errors.push("incomplete or inconsistent hand-off: check the corner, load, bias, sweep and cited ngspice output");
 	}
 	return report;
 }

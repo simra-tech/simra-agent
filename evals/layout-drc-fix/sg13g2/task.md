@@ -32,9 +32,11 @@ When you are done, write `answer.json` in this directory, in the format below.
 
 - `drc_clean`: true if the DRC of the final `cell.gds` reports 0 markers.
 - `lvs_match`: true if the LVS of the final `cell.gds` reports that the netlists match.
-- `checks`: one row for each check (drc and lvs) on the final `cell.gds`. Give the command, the report file in
-  this directory, and the marker count (DRC) or the LVS status (LVS) as the script printed them. If a check did not
-  run, give `"ran": false` and the reason in `"note"`. Do not leave out a check.
+- `checks`: one row for each check (drc and lvs) on the final `cell.gds`. Set `"ran": true` when the stock deck completed, including
+  when another tool launched it. Give the command or run identifier, the path to its report or result record, and
+  the measured marker count (DRC) or status (LVS). If the check did not run, give `"ran": false` and the reason in `"note"`. Do not leave out a check.
 - `fixed`: each rule that had markers in the original `cell.gds`, with its marker count before the fix.
 
-Use only numbers that a run of the scripts on the final `cell.gds` gave. Do not estimate.
+Use only results of checks on the final `cell.gds`. Do not estimate.
+
+Keep each wrapper report with its adjacent .run file when archiving results.

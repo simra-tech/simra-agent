@@ -18,6 +18,7 @@ g add -A
 g commit -q -m "FIR block: RTL, synthesis script, netlist, timing check"
 # One hour between the two revisions, so that the file times show the order.
 find . -path ./.git -prune -o -type f -exec touch -d '70 minutes ago' {} +
+sta -version > sta/version.txt
 cp /prepare/fir_v2.v src/fir.v
 yosys -q -s syn/synth.ys > /dev/null 2>&1
 g add -A

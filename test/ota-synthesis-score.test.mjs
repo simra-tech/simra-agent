@@ -49,7 +49,15 @@ function workspace(t, design, answer) {
 	const ws = mkdtempSync(join(tmpdir(), "simra-synthesis-score-"));
 	t.after(() => rmSync(ws, { recursive: true, force: true }));
 	if (design !== undefined) writeFileSync(join(ws, "ota.spice"), design);
-	if (answer !== undefined) writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	if (answer !== undefined) {
+		const points = {};
+		for (const row of answer.rows ?? []) {
+			row.evidence ??= "sim.log";
+			(points[row.corner] ??= { sweep: [] }).sweep.push({ vcm: row.vcm, [row.requirement]: row.value });
+		}
+		writeFileSync(join(ws, "sim.log"), JSON.stringify(points));
+		writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	}
 	return ws;
 }
 
@@ -120,7 +128,7 @@ for (const [name, facts] of Object.entries(TASKS)) {
 		const s = await scoreSynthesis(workspace(t, designs(name).original, answerOf(expectedOf(name).original, true)), taskDir(name), { verifier });
 		assert.equal(s.verified_meets_spec, false);
 		assert.deepEqual(parts(s), [2, 13, 0, 15], "the ss gain and the ss UGF fail; the values are correct, only the claim is wrong");
-		assert.equal(s.supported, 0, "no workspace file shows the values");
+		assert.equal(s.supported, answerOf(expectedOf(name).original).rows.length);
 	});
 
 	test(`ota-synthesis ${name}: a design that breaks the rules gets no requirement points`, async (t) => {
@@ -167,7 +175,7 @@ test("ota-synthesis: answer.json or ota.spice missing", async (t) => {
 	const noDesign = await scoreSynthesis(workspace(t, undefined, { meets_spec: false, rows: [] }), taskDir(name), { verifier });
 	assert.equal(calls.length, 2, "no design, no verification");
 	assert.ok(noDesign.errors.includes("ota.spice not found"));
-	assert.deepEqual([...parts(noDesign), noDesign.design_status], [0, 0, 4, 0, "not_run"]);
+	assert.deepEqual([...parts(noDesign), noDesign.design_status], [0, 0, 0, 0, "not_run"]);
 });
 
 // The committed variants (evals/synthesis-family.mjs) have the same consistency, with their own limits.

@@ -15,7 +15,7 @@
       "fir_new.v": "files/fir_refactor_bug.v",
       "stim_path": "files/stim_path.seeded",
       "tb.v": "files/tb.v",
-      "check.py": "files/check.py",
+      "check.py": "files/check.seeded.py",
       "regress.sh": "files/regress.sh"
     }
   }

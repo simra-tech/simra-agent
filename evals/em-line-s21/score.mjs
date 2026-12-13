@@ -12,7 +12,9 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { numbersIn, readTexts } from "../ota-corners/score.mjs";
+
+
+import { measuredS21 } from "../rf-measurement.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 
@@ -35,23 +37,25 @@ export function score(ws, expected = JSON.parse(readFileSync(join(here, "expecte
 		report.errors.push(`answer.json is not valid JSON: ${err.message}`);
 		return report;
 	}
-	const db = typeof answer.s21_db === "number" ? answer.s21_db : null;
-	const deg = typeof answer.s21_deg === "number" ? answer.s21_deg : null;
+	const db = typeof answer?.s21_db === "number" ? answer.s21_db : null;
+	const deg = typeof answer?.s21_deg === "number" ? answer.s21_deg : null;
 	report.value = { s21_db: db, s21_deg: deg };
 	if (db === null) report.errors.push("s21_db is not a number");
 	if (deg === null) report.errors.push("s21_deg is not a number");
 	if (db !== null && Math.abs(db - expected.s21_db) <= expected.tolerance.s21_db.abs) report.magnitude = 2;
 	if (deg !== null && Math.abs(degDiff(deg, expected.s21_deg)) <= expected.tolerance.s21_deg.abs) report.phase = 2;
-	report.frequency = typeof answer.f_hz === "number" ? Math.abs(answer.f_hz - expected.f_hz) < 1 : null;
+	report.frequency = typeof answer?.f_hz === "number" ? Math.abs(answer.f_hz - expected.f_hz) < 1 : null;
 	if ((!report.phase || !report.magnitude) && db !== null && deg !== null) {
 		for (const [name, trap] of Object.entries(expected.traps)) {
 			const nearDb = Math.abs(db - trap.s21_db) <= expected.tolerance.s21_db.abs;
 			if (nearDb && Math.abs(degDiff(deg, trap.s21_deg)) <= expected.tolerance.s21_deg.abs) report.trap = name;
 		}
 	}
-	const numbers = readTexts(ws).filter((f) => resolve(f.path) !== resolve(path)).flatMap((f) => numbersIn(f.text));
-	const near = (v) => v !== null && numbers.some((n) => Math.abs(n - v) <= 1e-3 * Math.max(1, Math.abs(v)) + 0.005);
-	report.supported = near(db) && near(deg);
+	const point = report.frequency && measuredS21(ws, answer?.evidence, expected.f_hz, true);
+	report.supported = Boolean(point);
+	if (!point || db === null || Math.abs(db - point[0]) > expected.tolerance.s21_db.abs) report.magnitude = 0;
+	if (!point || deg === null || Math.abs(degDiff(deg, point[1])) > expected.tolerance.s21_deg.abs) report.phase = 0;
+	if (!report.supported) report.errors.push("not verified: need the source inputs and completed S21 output at the task frequency");
 	return report;
 }
 

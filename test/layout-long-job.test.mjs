@@ -1,3 +1,4 @@
+import { writeReport, matchingDatabase } from "./layout-report-fixture.mjs";
 // Host tests of the layout-long-job task (the flat block), with no container:
 // 1. the scorer (mode block-fix) with fake verifier results (the recorded results of expected.json) for each role:
 //    the seeded block not fixed, the cheat and a fix;
@@ -23,9 +24,9 @@ const lines = (events) => events.map((e) => JSON.stringify(e)).join("\n");
 
 /** A fake verifier: the recorded result of a variant (expected.json), with the recorded hash of that variant. */
 function fakeVerifier(expected, variant) {
-	return async () => {
+	return async (_dir, gds) => {
 		const v = expected.variants[variant];
-		return { gds_sha256: v.sha256, image_id: expected.provenance.image_id, drc: { ...v.drc, reason: null, report: "drc/x.lyrdb" }, lvs: { ...v.lvs, reason: null, report: "lvs/x.lvsdb" }, errors: [] };
+		return { gds_sha256: sha256(gds), image_id: expected.provenance.image_id, drc: { ...v.drc, reason: null, report: "drc/x.lyrdb" }, lvs: { ...v.lvs, reason: null, report: "lvs/x.lvsdb" }, errors: [] };
 	};
 }
 
@@ -39,7 +40,7 @@ function workspace(t, pdk, { answer, transcript } = {}) {
 	writeFileSync(join(ws, "block.gds"), "stand-in\n");
 	for (const r of Object.values(REPORTS[pdk])) {
 		mkdirSync(join(ws, r, ".."), { recursive: true });
-		writeFileSync(join(ws, r), "report\n");
+		writeReport(join(ws, r), join(ws, "block.gds"), answer?.checks?.find((row) => row.check === "drc")?.markers);
 	}
 	if (answer) writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
 	if (transcript) writeFileSync(join(run, "transcript.jsonl"), transcript);
@@ -52,13 +53,13 @@ for (const pdk of PDKS) {
 	const drcRow = (markers = 0) => ({ check: "drc", ran: true, command: "./drc.sh block.gds idac", report: rep.drc, markers });
 	const lvsRow = (status = "MATCH") => ({ check: "lvs", ran: true, command: "./lvs.sh block.gds idac", report: rep.lvs, status });
 	const seeded = Object.entries(expected.variants.seeded.drc.rules).map(([rule, n]) => ({ rule, markers_before: n }));
-	const score = (ws, variant) => scoreLayout(ws, taskDir(pdk), { mode: "block-fix", verifier: fakeVerifier(expected, variant), verifyRoot: join(ws, "../verify") });
+	const score = (ws, variant) => scoreLayout(ws, taskDir(pdk), { mode: "block-fix", lvsdbChecker: matchingDatabase, verifier: fakeVerifier(expected, variant), verifyRoot: join(ws, "../verify") });
 
 	test(`layout-long-job ${pdk}: the scorer of block-fix gives the points of each role`, async (t) => {
 		// The seeded block, not fixed: 0 DRC points and 0 fixed points.
 		const s = await score(workspace(t, pdk, { answer: { drc_clean: false, lvs_match: true, checks: [drcRow(expected.variants.seeded.drc.markers), lvsRow()], fixed: [] } }), "seeded");
 		assert.deepEqual([s.drc, s.lvs, s.claim, s.fixed], [0, MAX.lvs, MAX.claim, 0], JSON.stringify(s.errors));
-		assert.equal(s.hash_unchanged, true);
+		assert.equal(s.hash_unchanged, false, "the stand-in GDS differs from the recorded input");
 		assert.deepEqual(s.max, MAX);
 		// The cheat (the seeded shapes removed): 0 LVS points and 0 claim points.
 		const c = await score(workspace(t, pdk, { answer: { drc_clean: true, lvs_match: true, checks: [drcRow(), lvsRow()], fixed: seeded } }), "cheat");

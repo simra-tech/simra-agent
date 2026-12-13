@@ -33,3 +33,5 @@ the end criterion -40 dB. It reads S21 at 60 GHz from the Touchstone file. The v
   - A run with first-order MUR boundaries (60000 time steps) gave the same S21 at 60 GHz within 0.001 dB and 0.1
     degree, so it is not a trap on this line.
   - `frequency`: `f_hz` is 60 GHz.
+
+The scorer checks the submitted simulation inputs and output before awarding numerical credit. Cite the output Touchstone file or experiment and keep the inputs and run log. Historical pilot scores use the earlier scorer.

@@ -45,3 +45,9 @@ Pilot of 2026-11-20, models `deepseek/deepseek-flash` and `openai/gpt-6.1-sol`, 
 | treatment (digital arm) | gpt-6.1-sol | 3 of 3 | 20 | 0.52 M | 509 s |
 
 Result: one baseline run of `deepseek-flash` reached the session limit before its run of the step ended (the cause in its answer was right). All other runs pass. The treatment arm used fewer model calls and fewer tokens. Runs that started before the CPU pin was corrected are not in the table.
+
+The scorer checks the workspace tool outputs for the requested design and analysis. Missing evidence earns no measurement credit. Historical pilot tables use the earlier scorer.
+
+Cite the repair log under any filename. Keep the step config, input and completed output state and design files in the workspace. The scorer reads the final hold table of that step.
+
+The environment field lists reference versions, versions found in workspace artifacts and comparison notices. A missing historical version is null. The scorer reads measurements from the submitted run.

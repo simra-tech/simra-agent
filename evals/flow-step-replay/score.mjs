@@ -12,24 +12,33 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { emptyReport, holdRepairLogs, near, norm, readAnswer } from "../flow-score.mjs";
+import { emptyReport, near, norm, readAnswer } from "../flow-score.mjs";
+
+import { completedRepair, repairCause, repairInputs } from "../flow-evidence.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 
 export function score(ws, expected = JSON.parse(readFileSync(join(here, "expected.json"), "utf8"))) {
 	const max = { cause: 3, shown: 5, number: 4 };
-	const report = { ...emptyReport(ws, max), cause_given: null, good_logs: [] };
+	const report = { ...emptyReport(ws, max, expected.tool_versions), cause_given: null, good_logs: [] };
 	const { answer, error } = readAnswer(ws);
 	if (!answer) {
 		report.errors.push(error);
 		return report;
 	}
+	if (!repairInputs(ws, "flow-step-replay")) {
+		report.errors.push("not verified: the task RTL and constraints are missing or changed");
+		return report;
+	}
 	report.cause_given = norm(answer.cause);
-	if (report.cause_given === expected.cause) report.cause = max.cause;
-	const good = holdRepairLogs(ws).filter((l) => l.errors === 0 && l.endpoints === expected.endpoints && l.buffers > expected.buffers_of_record);
-	report.good_logs = good.map((l) => l.path).slice(0, 5);
-	if (answer.step_ends === true && good.length) report.shown = max.shown;
-	if (good.some((l) => near(answer.hold_buffers, l.buffers, expected.tol_buffers) && near(answer.hold_ws_ns, l.wns, expected.tol_ns))) report.number = max.number;
+	if (report.cause_given === expected.cause && repairCause(ws, true)) report.cause = max.cause;
+	else report.errors.push("original repair log does not verify the reported cause (RSZ-0060)");
+	const result = completedRepair(ws, answer, true);
+	if (result) {
+		report.good_logs.push(answer.evidence);
+		if (answer.step_ends === true) report.shown = max.shown;
+		if (answer.hold_buffers === result.buffers && near(answer.hold_ws_ns, result.wns, expected.tol_ns)) report.number = max.number;
+	} else report.errors.push("not verified: the cited log has no matching completed repair step");
 	report.pass = report.cause === max.cause && report.shown === max.shown && report.number === max.number;
 	return report;
 }

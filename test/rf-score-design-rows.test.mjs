@@ -46,7 +46,7 @@ test("vco-sg13g2 scorer: the reported row pn_dev at slow_hot is checked for its 
 	const rows = Object.fromEntries(scored.map((k) => [k, { value: 1, pass: true, status: "pass" }]));
 	rows["slow_hot pn_dev"] = { value: -78.32, pass: false, status: "fail", reported: true };
 	const verifier = async () => ({ rows });
-	const answerRows = (v) => [...scored.map((k) => ({ corner: k.split(" ")[0], requirement: k.split(" ")[1], value: 1 })), { corner: "slow_hot", requirement: "pn_dev", value: v }];
+	const answerRows = (v) => [...scored.map((k) => ({ corner: k.split(" ")[0], requirement: k.split(" ")[1], pass: true, value: 1 })), { corner: "slow_hot", requirement: "pn_dev", pass: null, value: v }];
 	writeFileSync(join(ws, "answer.json"), JSON.stringify({ meets_spec: true, rows: answerRows(-78.4) }));
 	let s = await vcoScore(ws, { rows: {}, reported: { "slow_hot pn_dev": -78.32 } }, ws, { verifier });
 	assert.equal(s.rows["slow_hot pn_dev"].scored, false);

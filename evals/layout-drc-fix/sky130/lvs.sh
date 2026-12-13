@@ -8,6 +8,7 @@
 # netlist lvs/<top cell>_extracted.cir). The script prints the report path and the LVS status. The exit code is the
 # exit code of the deck (1: the netlists do not match).
 gds=${1:?usage: ./lvs.sh <gds> [<top cell>]}
+input_hash=$(sha256sum "$gds" | cut -d" " -f1)
 top=${2:-diffpair}
 PATH=/foss/tools/klayout:$PATH
 export PATH
@@ -28,4 +29,7 @@ if grep -q "Netlists don't match" lvs/lvs.log; then status=MISMATCH
 elif grep -q "Congratulations! Netlists match" lvs/lvs.log && [ "$code" = 0 ] && [ -f "$report" ]; then status=MATCH
 else status="NOT RUN"; tail -5 lvs/lvs.log; fi
 echo "LVS status: $status"
+if [ -s "$report" ]; then
+	printf '%s %s %s\n' "$input_hash" "$(sha256sum "$report" | cut -d' ' -f1)" "$code" > "$report.run"
+fi
 exit $code

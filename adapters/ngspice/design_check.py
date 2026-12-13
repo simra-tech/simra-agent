@@ -6,7 +6,7 @@ default is all three), devices (the allowed devices of the technology pack; the 
 the maximum value of one R or C) and technology (optional, the name of a technology pack or a PDK name in its
 "pdks"; the default is the pack whose "pdks" has $PDK). The technology pack gives the MOS devices, their terminals, their parameters, the minimum sizes and
 the size unit (ngspice.devices, ngspice.size_unit_m), and for each PDK the area of the ideal R and C
-(ngspice.passives). The file holds only .subckt blocks. In a block, an X line instantiates a device of the pack or
+(ngspice.passives). The file holds only .subckt blocks. A semicolon, dollar sign or // starts an end-of-line comment. In a block, an X line instantiates a device of the pack or
 another block of the file, and R and C lines are ideal elements with a plain value. Each other line (sources, .model,
 .include, .param, expressions, ...) is an error. The response has status "completed" also when the design has errors:
 each error is a diagnostic with severity "error" and the file and line. The measurements are gate_area_um2 (W x L x m
@@ -42,7 +42,7 @@ def logical_lines(text):
         line = raw.strip()
         if line.startswith("*"):
             continue
-        line = re.split(r"[;$]", line, 1)[0].strip()
+        line = re.split(r"[;$]|//", line, 1)[0].strip()
         if not line:
             continue
         if line.startswith("+") and out:

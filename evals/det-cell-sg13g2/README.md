@@ -111,3 +111,5 @@ limit). This is a harness failure, not a design result:
    devices.
 2. To find the technology files, the agent ran `find /` and a recursive glob over `/` in the container. The command
    did not end, and the bash tool had no time limit, so the session waited 2 h 50 min until the run limit.
+
+Value credit requires the reported row verdict to agree with verification. An unavailable overall verdict is null and earns no claim points. Historical pilot scores use the earlier scorer.

@@ -60,6 +60,13 @@ class CheckDesignTest(unittest.TestCase):
             text = text.replace(old, new, 1)
         return text
 
+    def test_slash_comment_before_continued_size(self):
+        for suffix in ("", " // transistor width"):
+            design = self.ota(old="w=2u l=1u", new="w=2u" + suffix + "\n+ l=1u")
+            result = self.check(design)
+            self.assertEqual(self.errors(result), [])
+            self.assertEqual(result["measurements"]["gate_area_um2"]["value"], 30)
+
     def test_ihp_ota_passes(self):
         r = self.check(self.ota(), limits={"c_f": 2e-12})
         self.assertEqual(self.errors(r), [])

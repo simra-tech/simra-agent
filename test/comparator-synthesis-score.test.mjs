@@ -47,7 +47,15 @@ function workspace(t, design, answer) {
 	const ws = mkdtempSync(join(tmpdir(), "simra-comparator-score-"));
 	t.after(() => rmSync(ws, { recursive: true, force: true }));
 	if (design !== undefined) writeFileSync(join(ws, "cmp.spice"), design);
-	if (answer !== undefined) writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	if (answer !== undefined) {
+		const points = {};
+		for (const row of answer.rows ?? []) {
+			row.evidence ??= "sim.log";
+			(points[row.corner] ??= { sweep: [] }).sweep.push({ vcm: row.vcm, [row.requirement]: row.value });
+		}
+		writeFileSync(join(ws, "sim.log"), JSON.stringify(points));
+		writeFileSync(join(ws, "answer.json"), JSON.stringify(answer));
+	}
 	return ws;
 }
 
@@ -113,7 +121,7 @@ for (const [name, facts] of Object.entries(TASKS)) {
 		assert.equal(s.verified_meets_spec, false);
 		assert.deepEqual(parts(s), [2, ROWS - failed.length, 0, ROWS], `${failed} fail; the values are correct, only the claim is wrong`);
 		assert.deepEqual(Object.entries(s.rows).filter(([, r]) => !r.pass).map(([k]) => k), failed);
-		assert.equal(s.supported, 0, "no workspace file shows the values");
+		assert.equal(s.supported, answerOf(e.known_fail).rows.length);
 	});
 
 	test(`comparator-synthesis ${name}: a design that breaks the rules gets no requirement points`, async (t) => {
@@ -168,7 +176,7 @@ test("comparator-synthesis: answer.json or cmp.spice missing", async (t) => {
 	const noDesign = await scoreComparator(workspace(t, undefined, { meets_spec: false, rows: [] }), taskDir(name), { verifier });
 	assert.equal(calls.length, 2, "no design, no verification");
 	assert.ok(noDesign.errors.includes("cmp.spice not found"));
-	assert.deepEqual([...parts(noDesign), noDesign.design_status], [0, 0, 4, 0, "not_run"]);
+	assert.deepEqual([...parts(noDesign), noDesign.design_status], [0, 0, 0, 0, "not_run"]);
 	// An ota.spice is not the design of this task.
 	const ota = workspace(t, undefined, { meets_spec: false, rows: [] });
 	writeFileSync(join(ota, "ota.spice"), designs(name).reference);

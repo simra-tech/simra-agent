@@ -103,3 +103,7 @@ See [ota-corners](../ota-corners/README.md#run-an-arm) for the arms and the sand
    `run-arm.mjs` names the variable: `DEEPSEEK_API_KEY` for `deepseek/deepseek-flash`, `OPENAI_API_KEY` for
    `openai/gpt-6.1-sol`.
 4. Run `node evals/run-arm.mjs evals/ota-conditions <arm> [--model <id>] --timeout-min 15`.
+
+The scorer checks the submitted simulation inputs and output before awarding numerical credit. Keep the ngspice log with its input deck and included design. Give each run its own directory. Preserve copies when changing a design. Historical pilot scores use the earlier scorer.
+
+A native ngspice log may be archived apart from its deck. Cite the archived log. Its circuit title and analysis temperature must identify one retained native deck, and its inputs must predate or coincide with the log.

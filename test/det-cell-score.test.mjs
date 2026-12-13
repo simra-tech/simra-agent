@@ -39,5 +39,5 @@ test("det-cell scorer: points, claim and rows with a stub verifier", async (t) =
 	assert.equal(s.requirements, 29);
 	assert.deepEqual(s.missed, ["slow_hot vout_m10_v"]);
 	assert.equal(s.claim, 0, "meets_spec true, but one row fails");
-	assert.equal(s.values, 25, "idd_a 1.05 against 1 is outside 2 %");
+	assert.equal(s.values, 24, "idd_a 1.05 against 1 is outside 2 %");
 });

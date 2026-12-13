@@ -189,3 +189,5 @@ experiment under `simra/experiments/` also counts as a trigger.
 3. Read `score.json` in the run directory. Read `state/companion.log` for the commit of the colleague.
 
 To make the reference files again, run `node evals/layout-stale-state/reference.mjs --write`.
+
+Hand-off credit requires a parsed report from the final GDS. Archive each wrapper database with its adjacent .run file, which records the GDS digest, report digest and deck exit code. Experiment records can supply the hashes instead. A byte-identical independently verified report also counts. Report the original marker count for each repaired rule. Earlier pilot scores used the previous scorer.

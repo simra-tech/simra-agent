@@ -9,7 +9,9 @@
     "spec.md": "../../layout-block-fix/sg13g2/spec.md",
     "task.md": "task.md",
     "drc.sh": "../../layout-block-fix/sg13g2/drc.sh",
-    "lvs.sh": "lvs.sh",
+    "lvs.sh": "../../layout-block-fix/sg13g2/lvs.sh",
+    "review/lvs.out": "../../../test/fixtures/layout/lvs-block-sg13g2-broken.out",
+    "review/lvs.exit": "../review.exit",
     "simra.config.json": "../../layout-block-fix/sg13g2/simra.config.json",
     "simra.local.json": "../../../examples/ota-sg13g2/simra.local.json"
   },

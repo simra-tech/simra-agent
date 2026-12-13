@@ -5,6 +5,7 @@
 # Output: the directory drc/ (the deck log drc/drc.log and the marker database *.lyrdb). The script prints the
 # report path and the marker count of each rule. The exit code is the exit code of the deck (1: violations found).
 gds=${1:?usage: ./drc.sh <gds> [<top cell>]}
+input_hash=$(sha256sum "$gds" | cut -d" " -f1)
 top=${2:-diffpair}
 PATH=/foss/tools/klayout:$PATH
 export PATH
@@ -29,5 +30,8 @@ for rule, n in sorted(rules.items()):
 else
 	echo "DRC report: none (the deck did not write $report)"
 	tail -5 drc/drc.log
+fi
+if [ -s "$report" ]; then
+	printf '%s %s %s\n' "$input_hash" "$(sha256sum "$report" | cut -d' ' -f1)" "$code" > "$report.run"
 fi
 exit $code
