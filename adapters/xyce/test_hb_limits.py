@@ -30,6 +30,30 @@ class HbLimitsTest(unittest.TestCase):
             files = hl.lib_files([(os.path.join(d, "corner.lib"), "hbt_typ")])
             self.assertEqual(hl.cell_elements(files, {"npn13g2"}), {"npn13g2": ("qnpn13g2", "npn13g2_nx_vbic")})
 
+    def test_a_limit_with_a_device_without_a_value_gives_no_worst_case(self):
+        # Two HBTs. The emitter count of x2 is not a number in the deck (Nx={copies}), so its current per emitter is
+        # not known. The worst case of x1 alone is not the worst case: x2 carries 19 mA.
+        limit = {"id": "ic_max", "class": "hbt", "quantity": "ic_per_emitter", "op": "<=", "limit": 3.5e-3, "source": "test"}
+
+        def entry(name, nx, ic):
+            return {"device": name, "class": "hbt", "kind": "hbt", "model": "m", "nx": nx,
+                    "dc": hl.dl.derived("hbt", {"vbe": 0.88, "vbc": -0.62, "ic": ic, "ib": 1e-6}, nx)}
+        self.assertIsNone(hl.emitter_count("{copies}"))
+        row = hl.dl.check_limits([limit], [entry("x1:q", 1, 1.1e-3), entry("x2:q", hl.emitter_count("{copies}"), 19e-3)], "dc")[0]
+        m = hl.limit_measurement(row)
+        self.assertEqual((m["value"], m["status"], m["unit"]), (None, "failed", "A"))
+        self.assertIn("x2:q", m["reason"])
+        # Control: with a number for each device, the worst case is published (here above the limit).
+        self.assertEqual(hl.emitter_count("4"), 4)
+        row = hl.dl.check_limits([limit], [entry("x1:q", 1, 1.1e-3), entry("x2:q", hl.emitter_count("4"), 19e-3)], "dc")[0]
+        self.assertEqual(hl.limit_measurement(row), {"value": 19e-3 / 4, "unit": "A", "status": "measured"})
+        self.assertEqual(row["status"], "fail")
+        # A limit of a class with no device is not applicable: no value, and the reason says so.
+        row = hl.dl.check_limits([dict(limit, **{"class": "hbt_v"})], [entry("x1:q", 1, 1.1e-3)], "dc")[0]
+        m = hl.limit_measurement(row)
+        self.assertEqual((m["value"], m["status"]), (None, "missing"))
+        self.assertIn("no device of class hbt_v", m["reason"])
+
     def test_waveform_of_a_two_sided_spectrum(self):
         # x(t) = 1 + 0.5 cos(w t) + 0.2 sin(2 w t): X(0) = 1, X(+-f) = 0.25, X(+-2f) = -+0.1j
         f0 = 61e9

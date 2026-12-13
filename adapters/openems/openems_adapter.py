@@ -9,7 +9,9 @@ per excited port), and a Touchstone file when every port is excited in the run. 
 process (python3 with CSXCAD and openEMS); its output goes to work/openems_<k>.log.
 
 Operation "merge": the column files of several "simulate" runs (one excited port each) in; one Touchstone file out.
-The kernel runs one "simulate" job per port with "run N jobs and wait", then "merge" (simra em).
+The kernel runs one "simulate" job per port with "run N jobs and wait", then "merge" (simra em). Each column file has
+the fingerprint of its model; "merge" refuses files with different fingerprints (runs of different layouts, stackups,
+ports or meshes) and files without one.
 
 Convergence: openEMS stops at the end criterion (the field energy falls by end_criteria_db) or at max_timesteps. A
 run that stops at max_timesteps did not converge: its S-parameters can be wrong. The adapter reports it as failed
@@ -18,7 +20,8 @@ run that stops at max_timesteps did not converge: its S-parameters can be wrong.
 Method (see README.md): metals are conducting sheets at the bottom face (Zmin) of the layer, with the conductivity
 and the thickness of the stackup; vias are solid conductors from the sheet of the metal below to the top of the via;
 dielectrics are boxes over the whole domain; a lumped port is a z-directed current source with a resistance, from
-the sheet of one layer (or the bottom of the domain, "bottom") to the sheet of another. Default boundaries: PML_8 on
+the sheet of one layer (or the bottom of the domain, "bottom") to the sheet of another; the order "from", "to" is the
+polarity of the port. Default boundaries: PML_8 on
 the four sides and on the top, PEC at the bottom. First-order MUR boundaries do not absorb the quasi-static field of
 an on-chip line: the energy stays at a plateau and the end criterion is never reached.
 
@@ -68,6 +71,28 @@ def resolve(path, root):
     return path if os.path.isabs(path) else os.path.join(root, path)
 
 
+def same_name_elsewhere(path, limit=5, max_dirs=5000):
+    """A hint for a file that is not there: the files of the same name under the nearest directory of the path that
+    exists. A kit that moved its files between two revisions gives this case: the path of the older revision names a
+    file that is now in another directory. "" when there is none. The search stops after max_dirs directories."""
+    name, top = os.path.basename(path), os.path.dirname(path)
+    while top and not os.path.isdir(top) and os.path.dirname(top) != top:
+        top = os.path.dirname(top)
+    if not name or not os.path.isdir(top) or os.path.dirname(top) == top:
+        return ""
+    found, seen = [], 0
+    for folder, dirs, names in os.walk(top):
+        dirs.sort()
+        seen += 1
+        if name in names:
+            found.append(os.path.join(folder, name))
+        if seen >= max_dirs or len(found) >= limit:
+            break
+    if not found:
+        return ""
+    return ". A file of this name is at: %s (check that it is the file you mean)" % ", ".join(found)
+
+
 def measured(value, unit=None):
     return {"value": value, "unit": unit, "status": "measured"}
 
@@ -77,6 +102,63 @@ def failed_m(unit=None, reason=None):
     if reason:
         m["reason"] = reason
     return m
+
+
+JSON_TYPES = {"string": (str,), "number": (int, float), "integer": (int,), "boolean": (bool,), "list": (list,), "object": (dict,)}
+JSON_NAMES = {str: "a string", int: "a number", float: "a number", bool: "a boolean", list: "a list", dict: "an object"}
+
+
+def input_error(inputs, types):
+    """The message for the first input of the wrong JSON type, or None. types: {input name: "string" | "number" |
+    "integer" | "boolean" | "list" | "object", or a tuple of these}. An input that is null or not in the table is
+    not checked here. A request with such an input gets a failed response that names the input; it is the caller's
+    error, not a fault of the adapter."""
+    if not isinstance(inputs, dict):
+        return "the request field 'inputs' must be an object, not {}".format(JSON_NAMES.get(type(inputs), "null"))
+    for name in sorted(types):
+        value = inputs.get(name)
+        if value is None:
+            continue
+        kinds = (types[name],) if isinstance(types[name], str) else types[name]
+        ok = any(isinstance(value, JSON_TYPES[k]) and (k == "boolean" or not isinstance(value, bool)) for k in kinds)
+        if ok and isinstance(value, float) and not math.isfinite(value):
+            ok = False
+        if not ok:
+            return "input '{}' must be {}, not {}".format(name, " or ".join(JSON_NAMES[JSON_TYPES[k][0]] if k != "integer" else "an integer" for k in kinds),
+                                                         JSON_NAMES.get(type(value), "this value"))
+    return None
+
+
+# The JSON types of the inputs of simulate and merge. The operations check the values.
+INPUT_TYPES = {"gds": "string", "stackup": "string", "cell": "string", "layers": "list", "ports": "list", "band_hz": "list",
+               "points": "integer", "excite": "list", "boundaries": "list", "max_timesteps": "integer",
+               "end_criteria_db": "number", "margin_um": "number", "mesh_scale": "number", "fine_um": "number",
+               "max_cell_um": "number", "min_cell_um": "number", "dielectric_snap_um": "number", "merge_um": "number",
+               "excite_f0_hz": "number", "excite_fc_hz": "number", "solve_timeout_s": "number", "max_cells": "integer",
+               "via_fill": "object", "faces": "object", "slabs": "list", "cut": "object", "dry_run": "boolean",
+               "allow_unconverged": "boolean", "allow_no_fingerprint": "boolean", "columns": "list"}
+
+# The fields of a column file (schema simra.openems_columns/0) that merge reads, with their JSON types.
+COLUMN_FIELDS = {"cell": "string", "ports": "list", "r_ohm": "list", "f_hz": "list", "boundaries": "list", "columns": "object",
+                 "convergence": "object"}
+
+
+def column_file_error(doc):
+    """The message for a column file that merge cannot read, or None: a field of COLUMN_FIELDS that is missing or of
+    the wrong type, a column without "re" and "im", or an excited port without its convergence record."""
+    for name in sorted(COLUMN_FIELDS):
+        if doc.get(name) is None:
+            return "the field '%s' is missing" % name
+        error = input_error(doc, {name: COLUMN_FIELDS[name]})
+        if error:
+            return error.replace("input '", "the field '", 1)
+    for k, col in doc["columns"].items():
+        if not (isinstance(col, dict) and isinstance(col.get("re"), list) and isinstance(col.get("im"), list)):
+            return "the column of port %s has no lists 're' and 'im'" % k
+        conv = doc["convergence"].get(k)
+        if not (isinstance(conv, dict) and isinstance(conv.get("end_criteria_reached"), bool)):
+            return "the column of port %s has no convergence record with 'end_criteria_reached'" % k
+    return None
 
 
 def failure(message, measurements=None, input_files=None, outputs=None):
@@ -222,8 +304,9 @@ def build_plan(inputs, stackup, polygons, sigma_scale=None):
         if abs(z1 - z0) < 1e-9:
             raise ValueError("port %d: 'from' and 'to' are at the same height" % k)
         (x0, x1), (y0, y1) = span(p.get("x"), "port %d: x" % k), span(p.get("y"), "port %d: y" % k)
+        # z0 is the height of "from" and z1 the height of "to", in this order: the order is the polarity of the port
         plan_ports.append({"name": p.get("name", "p%d" % k), "x": [x0, x1], "y": [y0, y1],
-                           "z0": min(z0, z1), "z1": max(z0, z1), "r_ohm": float(p.get("r_ohm", 50.0))})
+                           "z0": z0, "z1": z1, "r_ohm": float(p.get("r_ohm", 50.0))})
     if not any(polygons.values()):
         raise ValueError("the cell has no polygons on the selected layers")
     xs = [pt[0] for polys in polygons.values() for poly in polys for pt in poly] + [x for p in plan_ports for x in p["x"]]
@@ -322,6 +405,23 @@ def build_plan(inputs, stackup, polygons, sigma_scale=None):
     return plan
 
 
+FINGERPRINT_KEYS = ("dielectrics", "metals", "slabs", "ports", "boundaries", "mesh", "f_hz", "f0_hz", "fc_hz", "end_criteria_db")
+
+
+def model_fingerprint(plan):
+    """sha256 of what makes two port runs columns of one S-matrix: the materials and their boxes, the metal polygons
+    with their heights, the slabs, the ports, the boundaries, the mesh, the frequencies, the excitation pulse and the
+    end criterion. Not in it: the excited port, max_timesteps and the paths of the run."""
+    text = json.dumps({k: plan[k] for k in FINGERPRINT_KEYS}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def port_ends(port):
+    """(start, stop) of a lumped port for the solver, in um: start at the height of "from", stop at the height of
+    "to". The solver takes the port voltage from start to stop, so the order sets the sign of the port voltage."""
+    return [port["x"][0], port["y"][0], port["z0"]], [port["x"][1], port["y"][1], port["z1"]]
+
+
 def check_cut(cut):
     """The input cut: {layer name: [GDS datatype, ...]}; raises ValueError."""
     if cut is None:
@@ -373,28 +473,77 @@ def read_polygons(gds, cell_name, stackup, layer_names, merge_um=None, cut=None)
 
 # --------------------------------------------------------------------------------------------------------- logs
 ENERGY = re.compile(r"Timestep:\s*(\d+).*Energy:\s*~?\s*([0-9.eE+-]+)\s*\(\s*(-?)\s*([0-9.]+)\s*dB\)")
+ENDED = re.compile(r"end-criteria of\s*-?[0-9.]+\s*dB reached after\s*(\d+)\s*timesteps\s*\(\s*(-?)\s*([0-9.]+)\s*dB\)")
 MAXTS = "Max. number of timesteps was reached"
 TIMEFOR = re.compile(r"Time for (\d+) iterations with ([0-9.]+) cells\s*:\s*([0-9.]+) sec")
 
 
 def read_log(text, end_criteria_db):
-    """Convergence of one openEMS run from its log: {timesteps, cells, energy_end_db, end_criteria_reached, solve_s}."""
-    out = {"timesteps": None, "cells": None, "energy_end_db": None, "end_criteria_reached": False, "solve_s": None}
+    """Convergence of one openEMS run from its log: {timesteps, cells, energy_end_db, energy_timestep,
+    end_criteria_reached, solve_s}. energy_timestep is the timestep that energy_end_db belongs to.
+
+    A solver that reached the criterion says so in one line, "end-criteria of -40dB reached after N timesteps (E dB)":
+    E is the energy at the last timestep, and this line decides. The progress lines come at intervals of wall time, so
+    the last one can be far before the end. A log without the line (an older openEMS, or a run that did not reach the
+    criterion) gives the energy of the last progress line with the timestep of that line; such a run counts as
+    converged only when it did not stop at max_timesteps and this energy is not far above the criterion."""
+    out = {"timesteps": None, "cells": None, "energy_end_db": None, "energy_timestep": None, "end_criteria_reached": False,
+           "solve_s": None}
     last = None
     for m in ENERGY.finditer(text):
         last = m
     if last:
-        out["timesteps"], out["energy_end_db"] = int(last.group(1)), float(last.group(3) + last.group(4))
+        out["timesteps"] = out["energy_timestep"] = int(last.group(1))
+        out["energy_end_db"] = float(last.group(3) + last.group(4))
     t = None
     for m in TIMEFOR.finditer(text):
         t = m
     if t:
         out["timesteps"], out["cells"], out["solve_s"] = int(t.group(1)), int(float(t.group(2))), float(t.group(3))
+    ended = None
+    for m in ENDED.finditer(text):
+        ended = m
+    if ended:
+        out["energy_timestep"], out["energy_end_db"] = int(ended.group(1)), float(ended.group(2) + ended.group(3))
+        if not t:
+            out["timesteps"] = out["energy_timestep"]
+        out["end_criteria_reached"] = MAXTS not in text
+        return out
     out["end_criteria_reached"] = bool(t) and MAXTS not in text
     if out["end_criteria_reached"] and out["energy_end_db"] is not None and out["energy_end_db"] > end_criteria_db + 3:
-        # the last energy line comes before the final step; a value far above the criterion is a contradiction
+        # no statement of the solver, and the last progress line is far above the criterion: not shown as converged
         out["end_criteria_reached"] = False
     return out
+
+
+SOLVER_VERSION = re.compile(r"openEMS\s+\S+\s+--\s+version\s+(\S+)")
+CSXCAD_VERSION = re.compile(r"CSXCAD\s+--\s+Version:\s+(\S+)")
+
+
+def solver_versions(text):
+    """{"openems": version, "csxcad": version} from the banner of an openEMS log. None: the log does not give it."""
+    a, b = SOLVER_VERSION.search(text), CSXCAD_VERSION.search(text)
+    return {"openems": a.group(1) if a else None, "csxcad": b.group(1) if b else None}
+
+
+def run_solver(cmd, log, timeout):
+    """Run the solver child process with its output in the file log. Returns (exit code, or None after a timeout; the
+    command record of the contract: argv, exit_code, runtime_s)."""
+    t0 = time.time()
+    with open(log, "w") as fh:
+        try:
+            rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            rc = None
+    return rc, {"argv": list(cmd), "exit_code": rc, "runtime_s": round(time.time() - t0, 3)}
+
+
+def energy_text(c):
+    """"energy E dB after N timesteps", or with the timestep of E when E is of a progress line before the end."""
+    if c.get("energy_timestep") in (None, c.get("timesteps")):
+        return "energy %s dB after %s timesteps" % (c.get("energy_end_db"), c.get("timesteps"))
+    return "energy %s dB at timestep %s (the last progress line of the log, not the final energy), %s timesteps" % (
+        c.get("energy_end_db"), c["energy_timestep"], c.get("timesteps"))
 
 
 # ---------------------------------------------------------------------------------------------------- Touchstone
@@ -435,6 +584,9 @@ def column_measurements(conv, allow):
         for name, unit in (("energy_end_db", "dB"), ("timesteps", None), ("cells", None), ("solve_s", "s")):
             v = c.get(name)
             m["%s_p%s" % (name, k)] = measured(v, unit) if v is not None else failed_m(unit, "not in the openEMS log")
+        if c.get("energy_end_db") is not None and c.get("energy_timestep") is not None:
+            # the timestep of the energy value: the last timestep, or an earlier one when the log has no final energy
+            m["energy_end_db_p%s" % k]["at"] = {"timestep": c["energy_timestep"]}
     return m
 
 
@@ -449,7 +601,9 @@ def simulate(request):
     gds, xml = resolve(inputs["gds"], root), resolve(inputs["stackup"], root)
     for p in (gds, xml):
         if not os.path.isfile(p):
-            return failure("file not found: %s" % p)
+            # the list of input files is not complete: it has the file that exists, and the diagnostic names the other
+            found = [file_entry(q, root, role) for q, role in ((gds, "gds"), (xml, "stackup")) if os.path.isfile(q)]
+            return failure("file not found: %s%s" % (p, same_name_elsewhere(p)), input_files={"files": found, "complete": False})
     files = {"files": [file_entry(gds, root, "gds"), file_entry(xml, root, "stackup")], "complete": True}
     try:
         import numpy  # noqa: F401
@@ -477,6 +631,8 @@ def simulate(request):
                        input_files=files)
     allow = bool(inputs.get("allow_unconverged", False))
     outputs, diagnostics, conv, columns, commands = [], [], {}, {}, []
+    # The solver and its version come from the banner of the solver log. Without a solver run they are not known.
+    tool = dict(TOOL, openems=None, csxcad=None)
     plan_path = os.path.join(work, "plan.json")
     if inputs.get("dry_run"):
         with open(plan_path, "w") as fh:
@@ -487,7 +643,7 @@ def simulate(request):
             m["min_cell_%s_um" % a] = measured(round(min(b - c for c, b in zip(plan["mesh"][a], plan["mesh"][a][1:])), 4), "um")
         for name, f in sorted(sigma_scale.items()):
             m["via_fill_%s" % name] = measured(round(f, 6))
-        return {"contract": CONTRACT, "status": "completed", "tool": dict(TOOL), "input_files": files,
+        return {"contract": CONTRACT, "status": "completed", "tool": tool, "input_files": files,
                 "outputs": [file_entry(plan_path, root, "plan")], "measurements": m, "diagnostics": [],
                 "report": ["dry run: cell %s, %d cells %s, no solver run" % (cell, plan["cells"], [len(plan["mesh"][a]) for a in "xyz"])]}
     timeout = float(inputs.get("solve_timeout_s", 3000))
@@ -499,15 +655,12 @@ def simulate(request):
             json.dump(one, fh)
         log = os.path.join(work, "openems_p%d.log" % k)
         cmd = [sys.executable, os.path.abspath(__file__), "--solve", plan_path]
-        commands.append(" ".join(cmd))
-        with open(log, "w") as fh:
-            try:
-                rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout).returncode
-            except subprocess.TimeoutExpired:
-                rc = None
+        rc, command = run_solver(cmd, log, timeout)
+        commands.append(command)
         outputs.append(file_entry(log, root, "log"))
         with open(log, errors="replace") as fh:
             text = fh.read()
+        tool.update({name: v for name, v in solver_versions(text).items() if v})
         conv[str(k)] = read_log(text, plan["end_criteria_db"])
         if rc != 0 or not os.path.isfile(one["out"]):
             why = "timeout after %g s" % timeout if rc is None else "exit code %s" % rc
@@ -520,13 +673,19 @@ def simulate(request):
         c = conv[str(k)]
         if not c["end_criteria_reached"]:
             diagnostics.append({"severity": "warning" if allow else "error", "source": "openems",
-                                "message": "port %d: the end criterion %g dB was not reached (energy %s dB after %s timesteps); the "
+                                "message": "port %d: the end criterion %g dB was not reached (%s); the "
                                            "S-parameters can be wrong. Check the boundaries (MUR does not absorb the static field; "
-                                           "use PML_8) and max_timesteps" % (k, plan["end_criteria_db"], c["energy_end_db"], c["timesteps"])})
+                                           "use PML_8) and max_timesteps" % (k, plan["end_criteria_db"], energy_text(c))})
+        elif c["energy_timestep"] != c["timesteps"]:
+            diagnostics.append({"severity": "info", "source": "openems", "message": (
+                "port %d: the log has no final energy; energy_end_db_p%d is the last progress line, timestep %s of %s"
+                % (k, k, c["energy_timestep"], c["timesteps"]))})
     n = len(plan["ports"])
     doc = {"schema": COLUMNS_SCHEMA, "cell": cell, "ports": [p["name"] for p in plan["ports"]],
            "r_ohm": [p["r_ohm"] for p in plan["ports"]], "f_hz": plan["f_hz"], "columns": columns, "convergence": conv,
-           "cells": plan["cells"], "boundaries": plan["boundaries"], "end_criteria_db": plan["end_criteria_db"]}
+           "cells": plan["cells"], "boundaries": plan["boundaries"], "end_criteria_db": plan["end_criteria_db"],
+           "model": {"sha256": model_fingerprint(plan), "gds_sha256": files["files"][0]["sha256"],
+                     "stackup_sha256": files["files"][1]["sha256"]}, "tool": tool}
     col_path = os.path.join(work, "columns.json")
     with open(col_path, "w") as fh:
         json.dump(doc, fh)
@@ -543,11 +702,11 @@ def simulate(request):
         outputs.append(file_entry(ts, root, "touchstone"))
     elif len(columns) == n:
         diagnostics.append({"severity": "info", "source": "adapter", "message": "no Touchstone file: a run did not converge"})
-    return {"contract": CONTRACT, "status": "failed" if errors else "completed", "tool": dict(TOOL), "input_files": files,
+    return {"contract": CONTRACT, "status": "failed" if errors else "completed", "tool": tool, "input_files": files,
             "outputs": outputs, "measurements": measurements, "diagnostics": diagnostics, "commands": commands,
             "report": ["openEMS: cell %s, %d ports, excited %s, %d cells" % (cell, n, ",".join(str(k) for k in plan["excite"]), plan["cells"])]
-            + ["port %s: %s, energy %s dB after %s timesteps, %s s" % (k, "converged" if c["end_criteria_reached"] else "NOT converged",
-                                                                     c["energy_end_db"], c["timesteps"], c["solve_s"]) for k, c in conv.items()]}
+            + ["port %s: %s, %s, %s s" % (k, "converged" if c["end_criteria_reached"] else "NOT converged", energy_text(c),
+                                        c["solve_s"]) for k, c in conv.items()]}
 
 
 def check_deembed(deembed, n):
@@ -607,6 +766,43 @@ def write_from_columns(doc, work, cell, deembed=None):
 
 
 # ---------------------------------------------------------------------------------------------------------- merge
+def same_model(paths, docs, allow_no_fingerprint, diagnostics):
+    """None when the column files are runs of one model, or the reason why they are not (or cannot be shown to be).
+    Each file has the fingerprint of its model (model_fingerprint). Equal port names, frequencies and boundaries do
+    not show it: two layouts can share them. A file without a fingerprint (from an adapter before this check) is
+    refused, or with allow_no_fingerprint accepted with a warning; the number of mesh cells must then be equal."""
+    def fingerprint(d):
+        m = d.get("model")
+        return m.get("sha256") if isinstance(m, dict) and isinstance(m.get("sha256"), str) else None
+    without = [p for p, d in zip(paths, docs) if fingerprint(d) is None]
+    if without:
+        if not allow_no_fingerprint:
+            return ("%s has no model fingerprint (it is from an adapter version before this check), so the files cannot be "
+                    "shown to be runs of the same layout, stackup, ports and mesh. Run simulate again, or set "
+                    "allow_no_fingerprint when you know that they are" % ", ".join(without))
+        for d in docs[1:]:
+            if d.get("cells") != docs[0].get("cells"):
+                return "the column files differ in cells (the number of mesh cells): they are not runs of the same model"
+        diagnostics.append({"severity": "warning", "source": "adapter", "message": (
+            "%s has no model fingerprint: that the files are runs of the same layout, stackup, ports and mesh is not checked "
+            "(allow_no_fingerprint)" % ", ".join(without))})
+        return None
+    for p, d in zip(paths[1:], docs[1:]):
+        if fingerprint(d) != fingerprint(docs[0]):
+            a, b = docs[0]["model"], d["model"]
+            names = (("gds_sha256", "the GDS file"), ("stackup_sha256", "the stackup file"))
+            what = [name for key, name in names if a.get(key) != b.get(key)]
+            if what:
+                why = " and ".join(what) + (" differs" if len(what) == 1 else " differ")
+            elif all(a.get(key) for key, _ in names):
+                why = "the GDS file and the stackup file are the same, so the ports, the layers, the mesh or a setting differ"
+            else:
+                why = "the model fingerprints differ"
+            return ("%s and %s are not runs of the same model: %s. The columns of one S-matrix come from runs that differ only "
+                    "in the excited port (and max_timesteps)" % (paths[0], p, why))
+    return None
+
+
 def merge(request):
     root, work = request["root"], request["work_dir"]
     inputs = request.get("inputs") or {}
@@ -618,12 +814,18 @@ def merge(request):
     for p in paths:
         full = resolve(p, root)
         if not os.path.isfile(full):
-            return failure("file not found: %s" % p)
+            return failure("file not found: %s" % p, input_files={"files": files, "complete": False})
         files.append(file_entry(full, root, "sparameter_columns"))
-        with open(full) as fh:
-            d = json.load(fh)
-        if d.get("schema") != COLUMNS_SCHEMA:
-            return failure("%s is not a %s file" % (p, COLUMNS_SCHEMA))
+        try:
+            with open(full) as fh:
+                d = json.load(fh)
+        except ValueError as e:
+            return failure("%s is not a JSON file: %s" % (p, e), input_files={"files": files, "complete": True})
+        if not isinstance(d, dict) or d.get("schema") != COLUMNS_SCHEMA:
+            return failure("%s is not a %s file" % (p, COLUMNS_SCHEMA), input_files={"files": files, "complete": True})
+        error = column_file_error(d)
+        if error:
+            return failure("%s is not a complete %s file: %s" % (p, COLUMNS_SCHEMA, error), input_files={"files": files, "complete": True})
         docs.append(d)
     files = {"files": files, "complete": True}
     first = docs[0]
@@ -631,6 +833,10 @@ def merge(request):
         for key in ("ports", "r_ohm", "f_hz", "cell", "boundaries"):
             if d[key] != first[key]:
                 return failure("the column files differ in %s" % key, input_files=files)
+    diagnostics = []
+    error = same_model(paths, docs, bool(inputs.get("allow_no_fingerprint", False)), diagnostics)
+    if error:
+        return failure(error, input_files=files)
     n = len(first["ports"])
     columns, conv = {}, {}
     for d in docs:
@@ -645,20 +851,56 @@ def merge(request):
         return failure("no column for port(s) %s" % ", ".join(missing), measurements, files)
     bad = [k for k, c in conv.items() if not c["end_criteria_reached"]]
     allow = bool(inputs.get("allow_unconverged", False))
-    diagnostics = []
     if bad:
-        diagnostics.append({"severity": "warning" if allow else "error", "source": "adapter",
-                            "message": "the run of port(s) %s did not reach the end criterion" % ", ".join(sorted(bad))})
+        message = "the run of port(s) %s did not reach the end criterion" % ", ".join(sorted(bad))
+        diagnostics.append({"severity": "warning" if allow else "error", "source": "adapter", "message": message})
         if not allow:
-            return dict(failure(diagnostics[0]["message"], measurements, files))
+            return dict(failure(message, measurements, files))
     doc = dict(first, columns=columns, convergence=conv)
     try:
         ts = write_from_columns(doc, work, first["cell"], inputs.get("deembed"))
     except ValueError as e:
         return failure(str(e), measurements, files)
-    return {"contract": CONTRACT, "status": "completed", "tool": dict(TOOL), "input_files": files,
+    # merge runs no solver: the solver version is the one of the column files (None for files that do not give it)
+    tool = dict(TOOL)
+    for name in ("openems", "csxcad"):
+        versions = sorted({str((d.get("tool") or {}).get(name)) for d in docs})
+        tool[name] = (docs[0].get("tool") or {}).get(name) if len(versions) == 1 else None
+        if len(versions) > 1:
+            diagnostics.append({"severity": "warning", "source": "adapter", "message": (
+                "the column files come from different %s versions: %s" % (name, ", ".join(versions)))})
+    return {"contract": CONTRACT, "status": "completed", "tool": tool, "input_files": files,
             "outputs": [file_entry(ts, root, "touchstone")], "measurements": measurements, "diagnostics": diagnostics,
             "report": ["merged %d columns of cell %s into %s" % (n, first["cell"], os.path.basename(ts))]}
+
+
+def requested_measurements(operation, inputs):
+    """[(name, unit)]: the measurements of simulate that the request fixes by name, from its ports and "excite". A run
+    that fails before the solver gives them reports each one as failed with the reason. [] when the request does not
+    fix the names: no list of ports, or merge (its ports are in the column files)."""
+    ports = inputs.get("ports")
+    if operation != "simulate" or not (isinstance(ports, list) and ports):
+        return []
+    if inputs.get("dry_run"):
+        return [("mesh_cells", None)] + [("mesh_lines_%s" % a, None) for a in "xyz"] + [("min_cell_%s_um" % a, "um") for a in "xyz"]
+    excite = inputs.get("excite", list(range(1, len(ports) + 1)))
+    if not (isinstance(excite, list) and all(isinstance(k, int) and not isinstance(k, bool) for k in excite)):
+        return []
+    names = []
+    for k in excite:
+        names += [("end_criteria_reached_p%d" % k, None), ("energy_end_db_p%d" % k, "dB"), ("timesteps_p%d" % k, None),
+                  ("cells_p%d" % k, None), ("solve_s_p%d" % k, "s")]
+    return names + [("mesh_cells", None), ("runtime_s", "s")]
+
+
+def add_requested(response, operation, inputs):
+    """A failed response without measurements gets the requested ones: value null, the unit, failed, the reason."""
+    if response.get("status") != "failed" or response.get("measurements"):
+        return response
+    errors = [d["message"] for d in response.get("diagnostics") or [] if d.get("severity") == "error"]
+    reason = "not run: " + (errors[0] if errors else "the run failed before the solver gave a value")
+    response["measurements"] = {name: failed_m(unit, reason) for name, unit in requested_measurements(operation, inputs)}
+    return response
 
 
 # ---------------------------------------------------------------------------------------------------------- solver
@@ -699,8 +941,8 @@ def solve(plan_path):
             prop.AddBox(b[:3], b[3:], priority=sl["priority"])
     ports = []
     for k, p in enumerate(plan["ports"], 1):
-        ports.append(fdtd.AddLumpedPort(k, p["r_ohm"], [p["x"][0], p["y"][0], p["z0"]], [p["x"][1], p["y"][1], p["z1"]], "z",
-                                        excite=1 if k == exc else 0, priority=150))
+        start, stop = port_ends(p)
+        ports.append(fdtd.AddLumpedPort(k, p["r_ohm"], start, stop, "z", excite=1 if k == exc else 0, priority=150))
     for axis in "xyz":
         grid.SetLines(axis, plan["mesh"][axis])
     try:
@@ -731,10 +973,14 @@ def main(argv):
         sys.stderr.write("unsupported contract: {}\n".format(request.get("contract")))
         return 2
     operation = {"simulate": simulate, "merge": merge}.get(request.get("operation"))
+    inputs = request.get("inputs") or {}
+    error = input_error(inputs, INPUT_TYPES)
     try:
-        response = operation(request) if operation else failure("unknown operation: {}".format(request.get("operation")))
+        response = failure(error) if error else operation(request) if operation else failure(
+            "unknown operation: {}".format(request.get("operation")))
     except ValueError as e:
         response = failure(str(e))
+    response = add_requested(response, request.get("operation"), inputs if isinstance(inputs, dict) else {})
     tmp = request["response_path"] + ".tmp"
     with open(tmp, "w") as f:
         json.dump(response, f, indent=2)

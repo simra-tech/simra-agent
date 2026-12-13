@@ -1,0 +1,5 @@
+* a 1 GHz tone on node in; node out has no path to it
+.param pin_dbm=-10
+vin in 0 sin(0 {sqrt(8*50*1e-3*10**(pin_dbm/10))} 1e9)
+rs in 0 50
+rout out 0 50

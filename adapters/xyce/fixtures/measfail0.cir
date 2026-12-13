@@ -1,0 +1,12 @@
+* A failed .measure with ".options measure measfail=0": Xyce writes a number for it in the measure file.
+* v(x) is 1 V and never reaches 2 V (when2 fails); the run ends at 1 us, before 5 us (late fails).
+* fixtures/README.md gives the command that made measfail0.mt0, measfail0.mt1 and measfail0.log from this deck.
+V1 x 0 1
+R1 x 0 1k tc1=0.01
+.step TEMP list 27 37
+.tran 0.1u 1u
+.measure tran when2 when V(x)=2
+.measure tran amps find I(V1) at=0.5u
+.measure tran late find V(x) at=5u default_val=7
+.options measure measfail=0
+.end

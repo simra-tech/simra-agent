@@ -11,10 +11,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emSParameters } from "@simra-tech/kernel";
+import { emSParameters, runExperiment } from "@simra-tech/kernel";
 
 const skip = !process.env.SIMRA_TEST_IMAGE && "SIMRA_TEST_IMAGE is not set";
 const gds = new URL("../adapters/openems/fixtures/line.gds", import.meta.url).pathname;
+// The stackup of the kit in the environment image (kit commit 63b8b4c4). An older revision of the kit has the file under
+// openems_ihp_sg13g2/workflow/: a run with that path fails here before the solver starts, and names this file.
+const STACKUP = "$PDK_ROOT/ihp-sg13g2/libs.tech/openems/XML_stackup/legacy/SG13G2_200um.xml";
+const OLD_STACKUP = "$PDK_ROOT/ihp-sg13g2/libs.tech/openems/openems_ihp_sg13g2/workflow/SG13G2_200um.xml";
 
 test("openEMS: a short TopMetal2 line on the IHP SG13G2 stackup gives a converged 2-port Touchstone file (container)", { skip, timeout: 2_400_000 }, async (t) => {
 	const root = mkdtempSync(join(realpathSync(tmpdir()), "simra-em-"));
@@ -25,7 +29,7 @@ test("openEMS: a short TopMetal2 line on the IHP SG13G2 stackup gives a converge
 	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ environments: { eda: config } }));
 	const inputs = {
 		gds: "line.gds",
-		stackup: "$PDK_ROOT/ihp-sg13g2/libs.tech/openems/openems_ihp_sg13g2/workflow/SG13G2_200um.xml",
+		stackup: STACKUP,
 		band_hz: [1e9, 60e9],
 		points: 60,
 		ports: [
@@ -43,6 +47,13 @@ test("openEMS: a short TopMetal2 line on the IHP SG13G2 stackup gives a converge
 		assert.equal(result.measurements[`end_criteria_reached_p${k}`].value, 1, `port ${k} converged`);
 		assert.ok(result.measurements[`energy_end_db_p${k}`].value <= -40, `port ${k} energy`);
 		t.diagnostic(`port ${k}: ${(result.report ?? []).join("; ")}`);
+		// The record of the solver run: one command per port run with argv, exit code and runtime, and the openEMS version.
+		assert.equal(result.commands.length, 1);
+		assert.ok(Array.isArray(result.commands[0].argv) && result.commands[0].argv.includes("--solve"), JSON.stringify(result.commands));
+		assert.equal(result.commands[0].exit_code, 0);
+		assert.ok(result.commands[0].runtime_s > 0);
+		assert.match(result.tool.openems, /^v?\d+\.\d+/);
+		assert.equal(result.tool.name, "simra-openems");
 	}
 	const rows = readFileSync(join(root, out.touchstone), "utf8").split("\n").filter((l) => l.trim() && !/^[!#]/.test(l)).map((l) => l.trim().split(/\s+/).map(Number));
 	assert.equal(rows.length, 60);
@@ -56,6 +67,26 @@ test("openEMS: a short TopMetal2 line on the IHP SG13G2 stackup gives a converge
 	}
 	const last = rows.at(-1);
 	t.diagnostic(`60 GHz: S11 ${db(last[1], last[2]).toFixed(2)} dB, S21 ${db(last[3], last[4]).toFixed(3)} dB`);
+});
+
+test("openEMS: a stackup path that the kit of the image does not have is refused, with the place of the file (container)", { skip, timeout: 600_000 }, async (t) => {
+	const root = mkdtempSync(join(realpathSync(tmpdir()), "simra-em-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	copyFileSync(gds, join(root, "line.gds"));
+	const env = { PDK_ROOT: "/foss/pdks", PDK: "ihp-sg13g2", HOME: "/tmp" };
+	const config = { kind: "container", engine: process.env.SIMRA_TEST_ENGINE ?? "podman", image: process.env.SIMRA_TEST_IMAGE, env };
+	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ environments: { eda: config } }));
+	const ports = [{ name: "in", x: 0, y: 0, from: "Metal1", to: "TopMetal2" }, { name: "out", x: 300, y: 0, from: "Metal1", to: "TopMetal2" }];
+	const run = (stackup) => runExperiment({ root, adapter: "openems", operation: "simulate", environment: "eda",
+		inputs: { gds: "line.gds", stackup, band_hz: [1e9, 60e9], points: 60, ports, dry_run: true } });
+	const old = (await run(OLD_STACKUP)).result;
+	assert.equal(old.status, "failed");
+	assert.match(old.diagnostics[0].message, /file not found: .*openems_ihp_sg13g2\/workflow\/SG13G2_200um\.xml/);
+	assert.match(old.diagnostics[0].message, /A file of this name is at: .*\/XML_stackup\/legacy\/SG13G2_200um\.xml/);
+	// Control: the path of this file and of the README gives a plan.
+	const now = (await run(STACKUP)).result;
+	assert.equal(now.status, "completed", JSON.stringify(now.diagnostics));
+	assert.ok(now.measurements.mesh_cells.value > 1000);
 });
 
 // Reference-plane shift (de-embedding) on real EM data: the 600 um line with 150 um removed at each port must equal
@@ -73,7 +104,7 @@ test("openEMS: the 600 um line with 150 um removed at each port equals the 300 u
 	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ environments: { eda: config } }));
 	const base = (file, length) => ({
 		gds: file,
-		stackup: "$PDK_ROOT/ihp-sg13g2/libs.tech/openems/openems_ihp_sg13g2/workflow/SG13G2_200um.xml",
+		stackup: STACKUP,
 		band_hz: [5e9, 60e9],
 		points: 12,
 		ports: [

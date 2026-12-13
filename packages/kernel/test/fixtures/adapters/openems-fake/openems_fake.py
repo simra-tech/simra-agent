@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fake openEMS adapter for the kernel tests of simra em: "simulate" writes a synthetic column file in the format of
 the real adapter (no solver); "merge" is the merge of the real adapter."""
+import hashlib
 import json
 import os
 import sys
@@ -22,7 +23,9 @@ def simulate(request):
            "f_hz": [1e9, 2e9], "columns": {str(k): {"re": re_, "im": [[0.0, 0.0]] * n}},
            "convergence": {str(k): {"end_criteria_reached": ok, "energy_end_db": -41.0 if ok else -13.5, "timesteps": 100,
                                     "cells": 10, "solve_s": 0.1}},
-           "cells": 10, "boundaries": oa.DEFAULT_BOUNDARIES, "end_criteria_db": -40.0}
+           "cells": 10, "boundaries": oa.DEFAULT_BOUNDARIES, "end_criteria_db": -40.0,
+           # the fingerprint of the model, as the real adapter writes it: equal for the port runs of one request
+           "model": {"sha256": hashlib.sha256(json.dumps(inputs["ports"], sort_keys=True).encode()).hexdigest()}}
     path = os.path.join(work, "columns.json")
     with open(path, "w") as fh:
         json.dump(doc, fh)

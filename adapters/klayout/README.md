@@ -18,6 +18,20 @@ Python and has no PDK facts. The deck commands, the report paths, the log texts 
 | `test_klayout_adapter.py` | host tests on the fixtures; the tests of `query` and `diff` need `klayout.db`, the tests of `render` also `klayout.lay`; they are skipped without the module |
 | `fixtures/` | marker databases, LVS logs and probe outputs from runs in the container image, and a small layer properties file with colours |
 
+## A run that stops at its inputs
+
+A request can fail before a deck or `klayout.db` runs: a layout or a netlist is not there, the rule set is not in the
+pack, KLayout is not found. The response is then failed, and the measurements of the operation are in it (`markers`,
+`rules_violated` and `runtime_s` for `drc`; `match`, the unmatched counts and `runtime_s` for `lvs`), each with the
+value `null`, the status `failed` and the reason (`not run: input 'gds': file not found: block.gds`). None is left out.
+When a named file is not there, `input_files` has the named files that exist and `complete: false`; the error
+diagnostic names the file that is not there.
+
+An input of the wrong JSON type (for example a list where the adapter reads an object) is the caller's error. The
+adapter checks the type of the inputs that are a name or a path (`gds`, `cell`, `netlist`, `rule_set`, `technology`, `against`) before it starts, writes a failed response that names the input
+(`input 'rule_set' must be a string, not a list`) and exits with 0. An exit code that is not 0, with a traceback and no
+response, stays the sign of a fault of the adapter itself.
+
 ## KLayout
 
 The adapter finds the KLayout binary in this order:
@@ -47,12 +61,20 @@ the exit code of the deck:
 
 1. The log must not have an `incomplete_texts` text of the pack (for example `generated an exception`).
 2. The marker database must exist, end with `</report-database>` and parse.
-3. Exit code 0 is a completed run when the pack has `exit_code_violations: null`, or when the report has no
+3. The marker database must have at least one rule. A deck writes one category for each rule that it evaluates,
+   also for a rule with no marker. A database with no category and no marker means that the deck evaluated no rule
+   (for example a deck with every rule group switched off). No marker is then not a clean layout.
+4. Exit code 0 is a completed run when the pack has `exit_code_violations: null`, or when the report has no
    markers. Exit code `exit_code_violations` is a completed run when the report has markers.
 
 Else the run is **not run**: `markers` and `rules_violated` are failed with the value `null`, the response is
 failed, and one error diagnostic starts with `not run:`. It gives the reason and the last lines of the deck log.
 A deck that printed a summary but did not write a complete report is not run.
+
+The first diagnostic (info) names the rule set and the number of rules in the marker database, for example
+`rule set main: ... The report has 256 rules`. `work/drc.json` has the same number as `rules_checked`. Compare it
+with the number that the rule set gives on a known layout: the adapter refuses a database with no rule, but it does
+not know how many rules a rule set must have.
 
 | Measurement | Contents |
 | --- | --- |
