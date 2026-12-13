@@ -6,11 +6,26 @@
 // If MODEL_API_KEY is set for the proxy, the proxy puts it in the Authorization header of each request.
 // Then the agent needs only a dummy key and never sees the real one.
 // MODEL_API_HEADERS (a JSON object) adds more headers to each request, for example the account of a subscription.
+// A request body with Content-Encoding zstd, gzip, deflate or br (pi compresses the calls to the Codex backend) is
+// decoded for the log only. The upstream gets the bytes as they came.
 //
 // Usage: node evals/model-proxy.mjs <port | socket path> <log.jsonl> [upstream]   (default upstream: https://api.deepseek.com)
 
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
+import * as zlib from "node:zlib";
+
+/** The text of a request body, decoded for the log. null when the encoding is unknown or the bytes do not decode. */
+function requestText(body, encoding) {
+	const decoders = { zstd: zlib.zstdDecompressSync, gzip: zlib.gunzipSync, deflate: zlib.inflateSync, br: zlib.brotliDecompressSync };
+	const name = String(encoding ?? "").trim().toLowerCase();
+	if (!name || name === "identity") return body.toString("utf8");
+	try {
+		return decoders[name] ? decoders[name](body).toString("utf8") : null;
+	} catch {
+		return null;
+	}
+}
 
 const [port, logPath, upstream = "https://api.deepseek.com"] = process.argv.slice(2);
 const key = process.env.MODEL_API_KEY;
@@ -42,8 +57,10 @@ const server = createServer(async (req, res) => {
 	for await (const c of req) chunks.push(c);
 	const body = Buffer.concat(chunks);
 	const entry = { time: new Date().toISOString(), method: req.method, path: req.url };
+	const text = requestText(body, req.headers["content-encoding"]);
+	if (text === null) entry.request_body = `not read (content-encoding ${req.headers["content-encoding"]})`;
 	try {
-		const j = JSON.parse(body.toString("utf8"));
+		const j = JSON.parse(text ?? "");
 		// Responses API: pi can send a fixed reasoning.effort and the thinking level in "configuration_update"
 		// input items. The last such item is the effort that applies.
 		// pi also sends its tools in "additional_tools" input items, not in the tools field.
