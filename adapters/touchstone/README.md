@@ -11,13 +11,20 @@ The adapter needs Python 3.6 or later and numpy. ngspice and Xyce are necessary 
 ## Method
 
 1. Read the file (Touchstone version 1 or 2, S-parameters, any format and unit; version 2 matrix order and
-   reference impedances).
+   reference impedances). Each frequency point starts on a new line and the frequencies increase. Noise data of a
+   2-port (one line of 5 numbers per frequency, after the network data or after `[Noise Data]`) is counted and
+   not used: a warning gives the count, and `fit.json` has it in `noise_data_points`.
 2. Refuse the run before the fit when the data does not support the use (input `uses`):
    - the data band does not cover the frequencies of the simulation (an extrapolation);
    - the simulation solves a DC point (every SPICE analysis does) and the data has no 0 Hz point, unless
      `dc_policy` is `"model"`.
-3. Fit a rational model with common poles (relaxed vector fitting, real arithmetic for complex pole pairs). The
-   order is the lowest even order that meets `limits.max_abs_ds`, unless `order` is given.
+3. Fit a rational model with common poles (relaxed vector fitting, real arithmetic for complex pole pairs).
+   Without `order`, the adapter searches the even orders from 2 to `max_order`. An order whose fit meets
+   `limits.max_abs_ds` goes through steps 4 and 8 and the checks. The search ends at the lowest order whose model
+   meets every acceptance criterion: the limits, the checks, and passivity after enforcement. An order whose model
+   is refused does not end the search; `fit.json` has its reason (`fit.search[].refused`). When no order gives such
+   a model, the run fails with the reason of the lowest order that met `limits.max_abs_ds`. With `order` there is
+   no search.
 4. Test passivity with the eigenvalues of the Hamiltonian matrix. When the test fails, limit D below 1, refit the
    residues, and change the residues by the smallest amount that removes the violation (residue perturbation).
    The change of the model at the data points is a measurement (`enforcement_max_abs_ds`).
@@ -46,25 +53,31 @@ The adapter needs Python 3.6 or later and numpy. ngspice and Xyce are necessary 
 
 | Condition | Result |
 | --- | --- |
+| the file is not valid: a frequency that does not increase, a point that does not start on a new line, numbers after the last full point, a line after the network data that is not noise data | failed: the file cannot be read, with the line and the reason |
+| noise data in the file | warning: the count, not used |
+| an input of the wrong type or value (for example `max_order: "four"`, `limits` as a list, `verify: "ngspice"`) | failed: the diagnostic names the input. The adapter writes the response and ends with exit code 0. An input given as `null` counts as left out; a limit given as `null` is refused |
 | no `uses` | refused: the adapter cannot check the band |
 | data band does not cover `uses` | refused, with the band of the data and the missing frequencies |
 | `uses.dc` true, no 0 Hz point, no `dc_policy` | refused |
 | fit error above the limit at `max_order` | failed, with the best error |
-| model not passive after enforcement | failed |
+| model not passive after enforcement | with `order`: failed. Without: the search goes to the next order; failed when no order to `max_order` gives an accepted model |
 | `uses.noise_band_hz` wider than 5 % of its centre | refused |
-| error in the band of use above `limits.use_max_abs_ds` or `limits.use_max_abs_db` | failed |
-| a band-of-use check (`checks`: Q or Re Z of a port or a port pair) above its `tol_rel` | failed |
+| error in the band of use above `limits.use_max_abs_ds` or `limits.use_max_abs_db` | as for a model that is not passive |
+| a band-of-use check (`checks`: Q or Re Z of a port or a port pair) above its `tol_rel` | as for a model that is not passive |
 | port noise differs from 4kT Re Z by more than 2 % | error diagnostic |
 | subcircuit differs from the model in a simulator | error diagnostic for that simulator |
 
 ## Tests
 
-- `test_touchstone_adapter.py` (8 tests, numpy only): parse and write, fit of a closed-form low-pass 2-port and a
-  3-port star, passivity enforcement, the refusals, and the subcircuit solved with a small nodal solver.
+- `test_touchstone_adapter.py` (numpy only; one test also needs ngspice, two need reference data): parse and
+  write, network and noise data, fit of a closed-form low-pass 2-port and a 3-port star, passivity enforcement, the
+  order search, the refusals, the malformed inputs, the band-of-use checks, and the subcircuit solved with a small
+  nodal solver.
 - `test/touchstone-fit.test.mjs`: the adapter through the kernel runner, 2-port and 3-port, re-simulated in ngspice
   and Xyce. The local case needs ngspice, Xyce and numpy on the host; the container case needs `SIMRA_TEST_IMAGE`.
-- `evals/rf-passive-gain`: a demo task that uses the subcircuit in a Xyce deck. In the reference run, the fit
-  has order 4 and a largest error of 5.9e-4; the re-simulation error is the same in ngspice and Xyce.
+- `evals/rf-passive-gain`: a demo task that uses the subcircuit in a Xyce deck. With the environment image
+  `main-601196d` the search takes order 6 for `match.s2p` (order 4 fits the data, and its model is not passive
+  after enforcement: margin −2.2e-6 at 0 Hz). The largest error is 5.2e-4, the same in ngspice and Xyce (simulated).
 
 ## Band-of-use checks
 
@@ -83,5 +96,6 @@ Input `checks`, a list of:
 | `band_hz` | `[f_lo, f_hi]`: the data points of this band are compared |
 | `tol_rel` | the largest permitted relative error of the model against the data |
 
-A check above its tolerance refuses the fit; the message gives both values and the frequency. Measurements:
+A check above its tolerance refuses the model of that order; the message gives both values and the frequency. The
+automatic order search then goes on to the next order (Method, step 3). Measurements:
 `check_<name>_max_rel_error`, `check_<name>_data`, `check_<name>_model` (at the worst point). `fit.json` has the list.

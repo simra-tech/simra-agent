@@ -30,8 +30,14 @@ def _numbers(text):
 
 
 def parse_touchstone(text, name):
-    """dict(version, nports, z0 (array), f (array, Hz), s (K, n, n) complex, noise) from Touchstone 1.x or 2.0 text.
-    Raises ValueError with a reason for a file that is not valid or not supported."""
+    """dict(version, nports, z0 (array), f (array, Hz), s (K, n, n) complex, noise, noise_points) from Touchstone 1.x or
+    2.0 text. Raises ValueError with a reason for a file that is not valid or not supported.
+
+    Network data: each frequency point starts on a new line and has 1 + 2 x (matrix entries) numbers, continued over
+    lines; the frequencies increase. Noise data (2-port only) is one line of 5 numbers per frequency: after the network
+    data of a version 1 file, from a frequency at or below the last network frequency, or after [Noise Data]. The
+    noise data is counted (noise_points), not used. A line of another form where the frequency does not increase is
+    an error: it is not read as noise data."""
     lines = [re.sub(r"!.*$", "", l).strip() for l in text.splitlines()]
     v2 = any(re.match(r"^\[version\]\s*2", l, re.I) for l in lines)
     unit, param, fmt, r = 1e9, "S", "MA", 50.0
@@ -44,8 +50,8 @@ def parse_touchstone(text, name):
         nports = int(m.group(1))
     section = "header" if v2 else "data"
     collecting = False
-    data = []
-    for line in lines:
+    data, starts, noise_points = [], {}, 0   # starts: index in data of the first number of a line -> line number
+    for number, line in enumerate(lines, 1):
         if not line:
             continue
         if line.startswith("#"):
@@ -87,14 +93,21 @@ def parse_touchstone(text, name):
                 raise ValueError("mixed-mode data is not supported")
             elif key == "NETWORK DATA":
                 section = "data"
-            elif key in ("NOISE DATA", "END"):
+            elif key == "NOISE DATA":
+                section = "noise"
+            elif key == "END":
                 section = "after"
             continue
         if collecting and reference is not None and len(reference) < nports:
             reference.extend(_numbers(line))
             continue
         if section == "data":
+            starts[len(data)] = number
             data.extend(_numbers(line))
+        elif section == "noise":
+            if len(_numbers(line)) != 5:
+                raise ValueError("line %d: a line of [Noise Data] has 5 numbers" % number)
+            noise_points += 1
     if param != "S":
         raise ValueError("parameter %s: only S-parameters are supported" % param)
     if nports < 1:
@@ -105,15 +118,20 @@ def parse_touchstone(text, name):
         raise ValueError("the reference impedances are not %d positive numbers" % n)
     pairs = n * n if matrix == "FULL" else n * (n + 1) // 2
     per = 1 + 2 * pairs
-    f, s, noise = [], [], False
+    f, s = [], []
     at = 0
-    while at + per <= len(data):
+    while at < len(data):
+        if at not in starts:
+            raise ValueError("line %d: the numbers after the data point at %g Hz do not start on a new line (a point of "
+                             "%d port%s has %d numbers)" % (starts[max(i for i in starts if i < at)], f[-1], n, "" if n == 1 else "s", per))
         freq = data[at] * unit
         if f and freq <= f[-1]:
-            if not v2 and n == 2:
-                noise = True
-                break
-            raise ValueError("the frequencies do not increase at %g Hz" % freq)
+            if v2 or n != 2:
+                raise ValueError("line %d: the frequencies do not increase at %g Hz" % (starts[at], freq))
+            noise_points = _noise_points(data, starts, at, unit, f[-1])
+            break
+        if at + per > len(data):
+            raise ValueError("the network data has %d numbers after the last full point" % (len(data) - at))
         point = np.zeros((n, n), dtype=complex)
         k = at + 1
         for i in range(n):
@@ -134,13 +152,28 @@ def parse_touchstone(text, name):
         f.append(freq)
         s.append(point)
         at += per
-    if not noise and at != len(data):
-        raise ValueError("the network data has %d numbers after the last full point" % (len(data) - at))
     if not f:
         raise ValueError("the file has no data points")
     if expected is not None and expected != len(f):
         raise ValueError("[Number of Frequencies] is %d, the file has %d points" % (expected, len(f)))
-    return {"version": 2 if v2 else 1, "nports": n, "z0": z0, "f": np.array(f), "s": np.array(s), "noise": noise}
+    return {"version": 2 if v2 else 1, "nports": n, "z0": z0, "f": np.array(f), "s": np.array(s),
+            "noise": noise_points > 0, "noise_points": noise_points}
+
+
+def _noise_points(data, starts, at, unit, f_last):
+    """The number of noise points of a version 1 2-port file, from the index `at` of data to its end: one line of 5
+    numbers per frequency (the frequency, the minimum noise figure, the magnitude and the angle of the optimum source
+    reflection, the noise resistance), the frequencies increase. Raises ValueError for a line of another form."""
+    edges = sorted(i for i in starts if i >= at) + [len(data)]
+    last = None
+    for a, b in zip(edges[:-1], edges[1:]):
+        if b - a != 5:
+            raise ValueError("line %d: the frequency %g Hz is not above the frequency before it (%g Hz), and the line is "
+                             "not noise data (5 numbers): it has %d numbers" % (starts[a], data[a] * unit, f_last, b - a))
+        if last is not None and data[a] <= last:
+            raise ValueError("line %d: the frequencies of the noise data do not increase at %g Hz" % (starts[a], data[a] * unit))
+        last = data[a]
+    return len(edges) - 1
 
 
 def read_touchstone(path):
