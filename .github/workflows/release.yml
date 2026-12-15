@@ -43,13 +43,11 @@ jobs:
           cache: npm
       - name: The tag is the version of package.json
         run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
-      # ngspice for the RC run of the binary tests. Best effort: that test skips without ngspice, so a slow package
-      # mirror (brew took over 20 minutes on macos-15-intel for rc.4) must not block a release.
+      # ngspice for the RC run of the binary tests. Not on Intel macOS: Homebrew has no prebuilt packages for it since
+      # September 2026, and building ngspice's dependencies from source ran past the job limit three times for rc.4.
+      # There the RC test reports as skipped.
       - name: ngspice
-        timeout-minutes: 5
-        continue-on-error: true
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
+        if: matrix.platform != 'darwin-x64'
         run: if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y --no-install-recommends ngspice; else brew install ngspice; fi
       - run: npm ci
       - run: sh packages/launcher/get-bun.sh "$RUNNER_TEMP/bun"
