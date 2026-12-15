@@ -401,6 +401,7 @@ test("a first-run Simra sign-in ends with the next step; a connector-only sign-i
 		if (req.url === "/pilot/device") return res.end(JSON.stringify({ user_code: "ABCDE12345", device_code: "d".repeat(40), expires_in: 60, interval: 1 }));
 		if (req.url === "/pilot/token") return res.end(JSON.stringify({ status: "ok", access: "simra-at-test", refresh: "simra-rt-test", expires_in: 900, inference }));
 		if (req.url === "/pilot/grants") return res.end(JSON.stringify({ inference, connectors: !inference }));
+		if (req.url === "/pilot/accept" || req.url === "/pilot/preflight") return res.end("{}");
 		if (req.url === "/pilot/connectors") return res.end(JSON.stringify({ version: "1.0.0", sha256, bytes: tarball.length }));
 		if (req.url === "/pilot/connectors/bundle") return res.writeHead(200, { "X-Simra-Connectors-Version": "1.0.0", "X-Simra-Connectors-Sha256": sha256 }).end(tarball);
 		res.writeHead(404).end("{}");
@@ -416,8 +417,25 @@ test("a first-run Simra sign-in ends with the next step; a connector-only sign-i
 	const ended = await run(hosted, [...signIn, ["Signed in. Run simra hosted", ""], ["a chip-design agent built on pi", ""]]);
 	assert.ok(!ended.ok && ended.out.includes("the program ended before 'a chip-design agent built on pi'"), ended.out);
 	assert.equal(JSON.parse(readFileSync(join(hosted, "auth.json"), "utf8")).simra.inference, true);
-	// The next plain start lands on the Simra model, the only one with a login: it says how hosted use starts.
-	assert.ok((await run(hosted, [["Run simra hosted to start", ""]])).ok);
+	// The next plain start lands on the Simra model, the only one with a login: a new session there is hosted, after the
+	// notice (the fake account has not accepted it).
+	assert.ok((await run(hosted, [["Accept hosted use?", ""]])).ok);
+	// A session on another model (a stored key that the provider rejects) switches with /simra, after it was used too.
+	const otherModel = () => {
+		const dir = tempDir(t, "agent");
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-flash" }));
+		const simraLogin = { type: "oauth", access: "simra-at-test", refresh: "simra-rt-test", expires: Date.now() + 600_000, service: `${url}/pilot`, inference: true };
+		writeFileSync(join(dir, "auth.json"), JSON.stringify({ deepseek: { type: "api_key", key: "hi" }, simra: simraLogin }));
+		return dir;
+	};
+	const proxy = { HTTPS_PROXY: "http://127.0.0.1:9" };
+	assert.ok((await run(otherModel(), [["a chip-design agent built on pi", "/simra\r"], ["Accept hosted use?", ""]], proxy)).ok);
+	const other = otherModel();
+	const used = await run(other, [["a chip-design agent built on pi", "hello\r"], ["rror", "/simra\r"], ["Accept hosted use?", "\r"], ["tool results recorded", ""]], proxy);
+	assert.ok(used.ok, used.out);
+	// The accepted hosted session makes Simra's model the default for the next start.
+	const switched = JSON.parse(readFileSync(join(other, "settings.json"), "utf8"));
+	assert.deepEqual([switched.defaultProvider, switched.defaultModel], ["simra", "simra-hosted"]);
 	inference = false;
 	const connectorAgent = tempDir(t, "agent");
 	const connectors = await run(connectorAgent, [...signIn, ["Installed Simra connectors 1.0.0.", ""], ["a chip-design agent built on pi", ""]]);
