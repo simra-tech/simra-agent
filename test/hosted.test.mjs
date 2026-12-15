@@ -45,7 +45,7 @@ test("device login uses Pi callbacks and honors cancellation", async (t) => {
 	const callbacks = {
 		onPrompt: async () => "engineer@example.test",
 		onDeviceCode: (info) => {
-			assert.equal(info.verificationUri, origin + "/pilot/verify");
+			assert.equal(info.verificationUri, origin + "/pilot/verify?code=CODE");
 			assert.equal(info.userCode, "CODE");
 		},
 	};
@@ -165,7 +165,7 @@ test(
 		]) {
 			const blocked = await run(["--provider", "simra", "--model", "simra-hosted", ...selection, "-p", "continue"]);
 			assert.notEqual(blocked.code, 0);
-			assert.match(blocked.output, /simra hosted/);
+			assert.match(blocked.output, /run \/simra/);
 			assert.deepEqual(
 				requests.filter((r) => r.path.startsWith("/pilot")),
 				[],
@@ -174,9 +174,14 @@ test(
 		const hosted = await run(["hosted", "-p", "new hosted prompt"]);
 		assert.equal(hosted.code, 0, hosted.output);
 		assert.match(hosted.output, /tool results recorded/);
+		// A new session on the Simra model is hosted without simra hosted: the default model after a Simra sign-in.
+		const plain = await run(["--provider", "simra", "--model", "simra-hosted", "-p", "plain hosted prompt"]);
+		assert.equal(plain.code, 0, plain.output);
+		assert.match(plain.output, /tool results recorded/);
 		const sent = requests.filter((r) => r.path === "/pilot/v1/chat/completions");
-		assert.equal(sent.length, 1, hosted.output);
-		assert.match(JSON.stringify(sent), /new hosted prompt/);
+		assert.equal(sent.length, 2, hosted.output + plain.output);
+		assert.match(JSON.stringify(sent[0]), /new hosted prompt/);
+		assert.match(JSON.stringify(sent[1]), /plain hosted prompt/);
 		assert.ok(!JSON.stringify(sent).includes(marker));
 	},
 );

@@ -366,29 +366,33 @@ function terminal(env, steps) {
 	return run.stdout;
 }
 
-test("the first run: a welcome, a model, an API key, then pi with the Simra header", { skip: skip || (!has("python3") && "python3 not on PATH"), timeout: 180_000 }, (t) => {
+test("the first run: a menu, a model, an API key, then pi with the Simra header", { skip: skip || (!has("python3") && "python3 not on PATH"), timeout: 180_000 }, (t) => {
 	const agentDir = tempDir(t, "agent");
-	terminal({ SIMRA_CODING_AGENT_DIR: agentDir, NODE_TEST_CONTEXT: "", NODE_ENV: "", SIMRA_NO_ANALYTICS: "", DO_NOT_TRACK: "" }, [
-		["Share usage metadata with Simra", "\r"],
-		["Welcome to Simra", "\r"],
-		["Paste an API key", "sk-simra-test\r"],
+	// The key check cannot reach the provider through a closed proxy port: the key is kept, with a line that says so.
+	terminal({ SIMRA_CODING_AGENT_DIR: agentDir, NODE_TEST_CONTEXT: "", NODE_ENV: "", SIMRA_NO_ANALYTICS: "", DO_NOT_TRACK: "", HTTPS_PROXY: "http://127.0.0.1:9" }, [
+		["Help improve Simra", "\u001b[B\r"],
+		["Connect a model to start", "\u001b[B\r"],
+		["Paste your DeepSeek API key", "sk-simra-test\r"],
+		["Could not reach DeepSeek to check the key", ""],
 		["a chip-design agent built on pi", ""],
 	]);
 	assert.equal(JSON.parse(readFileSync(join(agentDir, "analytics.json"), "utf8")).enabled, false);
 	assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8")).deepseek, { type: "api_key", key: "sk-simra-test" });
 	const settings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"));
 	assert.deepEqual([settings.defaultProvider, settings.defaultModel], ["deepseek", "deepseek-flash"]);
-	// The second start has no welcome.
-	assert.doesNotMatch(terminal({ SIMRA_CODING_AGENT_DIR: agentDir }, [["a chip-design agent built on pi", ""]]), /Welcome to Simra/);
-	// An auth.json without a credential (pi writes {} for simra update --models) does not skip the welcome.
+	// The second start has no menu.
+	assert.doesNotMatch(terminal({ SIMRA_CODING_AGENT_DIR: agentDir }, [["a chip-design agent built on pi", ""]]), /Connect a model to start/);
+	// Without a model the menu comes back: an auth.json without a credential (pi writes {} for simra update --models),
+	// the settings of an earlier start, or a key of another service in the environment.
 	const empty = tempDir(t, "agent");
 	writeFileSync(join(empty, "auth.json"), "{}");
-	terminal({ SIMRA_CODING_AGENT_DIR: empty }, [["Welcome to Simra", ""]]);
-	// A provider key in the environment skips the welcome.
-	assert.doesNotMatch(terminal({ SIMRA_CODING_AGENT_DIR: tempDir(t, "agent"), DEEPSEEK_API_KEY: "sk-env" }, [["a chip-design agent built on pi", ""]]), /Welcome to Simra/);
+	writeFileSync(join(empty, "settings.json"), "{}");
+	terminal({ SIMRA_CODING_AGENT_DIR: empty, STRIPE_API_KEY: "sk-other" }, [["Connect a model to start", ""]]);
+	// A provider key in the environment skips the menu.
+	assert.doesNotMatch(terminal({ SIMRA_CODING_AGENT_DIR: tempDir(t, "agent"), DEEPSEEK_API_KEY: "sk-env" }, [["a chip-design agent built on pi", ""]]), /Connect a model to start/);
 });
 
-test("a first-run Simra sign-in ends with the next step; a connector-only sign-in goes on into pi", { skip: skip || (!has("python3") && "python3 not on PATH"), timeout: 120_000 }, async (t) => {
+test("a first-run Simra sign-in makes the Simra model the default; a connector-only sign-in goes back to the menu", { skip: skip || (!has("python3") && "python3 not on PATH"), timeout: 120_000 }, async (t) => {
 	let inference = true;
 	// The connector bundle of a connector-only account: the fake adapter and bundle.json.
 	const stage = tempDir(t, "bundle");
@@ -411,16 +415,39 @@ test("a first-run Simra sign-in ends with the next step; a connector-only sign-i
 		promisify(execFile)("python3", ["-I", join(root, "test/fixtures/terminal.py"), JSON.stringify(steps), binary], {
 			cwd: tmpdir(), timeout: 60_000, env: { ...cleanEnv, PI_OFFLINE: "1", SIMRA_NO_ANALYTICS: "1", SIMRA_FLOW_URL: url, SIMRA_CODING_AGENT_DIR: agentDir, XDG_DATA_HOME: data, ...env },
 		}).then((r) => ({ ok: true, out: r.stdout }), (e) => ({ ok: false, out: `${e.stdout}${e.stderr}` }));
-	const signIn = [["Welcome to Simra", "\x1b[B\x1b[B\r"], ["Invited email", "invited@example.test\r"]];
+	const signIn = [["Connect a model to start", "\r"], ["Invited email", "invited@example.test\r"]];
 	const hosted = tempDir(t, "agent");
-	const ended = await run(hosted, [...signIn, ["Signed in. Run simra hosted", ""], ["a chip-design agent built on pi", ""]]);
-	assert.ok(!ended.ok && ended.out.includes("the program ended before 'a chip-design agent built on pi'"), ended.out);
+	// pi starts on the Simra model, and the new session asks for the hosted notice (the fake account has not accepted it).
+	const started = await run(hosted, [...signIn, ["Signed in. Simra's model is your default", ""], ["Accept hosted use?", ""]]);
+	assert.ok(started.ok, started.out);
+	assert.ok(started.out.includes("/pilot/verify?code=ABCDE12345"), started.out);
 	assert.equal(JSON.parse(readFileSync(join(hosted, "auth.json"), "utf8")).simra.inference, true);
-	// The next plain start lands on the Simra model, the only one with a login: it says how hosted use starts.
-	assert.ok((await run(hosted, [["Run simra hosted to start", ""]])).ok);
+	const settings = JSON.parse(readFileSync(join(hosted, "settings.json"), "utf8"));
+	assert.deepEqual([settings.defaultProvider, settings.defaultModel], ["simra", "simra-hosted"]);
+	// The next plain start is a hosted session too.
+	assert.ok((await run(hosted, [["Accept hosted use?", ""]])).ok);
+	// A session on another model (a stored key that the provider rejects) switches with /simra, after it was used too.
+	const otherModel = () => {
+		const dir = tempDir(t, "agent");
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-flash" }));
+		const simraLogin = { type: "oauth", access: "simra-at-test", refresh: "simra-rt-test", expires: Date.now() + 600_000, service: `${url}/pilot`, inference: true };
+		writeFileSync(join(dir, "auth.json"), JSON.stringify({ deepseek: { type: "api_key", key: "hi" }, simra: simraLogin }));
+		return dir;
+	};
+	const proxy = { HTTPS_PROXY: "http://127.0.0.1:9" };
+	assert.ok((await run(otherModel(), [["a chip-design agent built on pi", "/simra\r"], ["Accept hosted use?", ""]], proxy)).ok);
+	const other = otherModel();
+	const used = await run(other, [["a chip-design agent built on pi", "hello\r"], ["rror", "/simra\r"], ["Accept hosted use?", ""]], proxy);
+	assert.ok(used.ok, used.out);
+	// /simra also makes Simra's model the default for the next start.
+	const switched = JSON.parse(readFileSync(join(other, "settings.json"), "utf8"));
+	assert.deepEqual([switched.defaultProvider, switched.defaultModel], ["simra", "simra-hosted"]);
 	inference = false;
 	const connectorAgent = tempDir(t, "agent");
-	const connectors = await run(connectorAgent, [...signIn, ["Installed Simra connectors 1.0.0.", ""], ["a chip-design agent built on pi", ""]]);
+	const connectors = await run(connectorAgent, [
+		...signIn, ["Installed Simra connectors 1.0.0.", ""], ["connect a model for them", ""],
+		["Connect a model to start", "\x1b[B\x1b[B\x1b[B\r"], ["a chip-design agent built on pi", ""],
+	]);
 	assert.ok(connectors.ok, connectors.out);
 	assert.ok(existsSync(join(data, "simra", "connectors", "adapters", "fake", "adapter.json")));
 	const update = await promisify(execFile)(binary, ["update", "--connectors"], { timeout: 30_000, env: { ...cleanEnv, SIMRA_FLOW_URL: url, SIMRA_CODING_AGENT_DIR: connectorAgent, XDG_DATA_HOME: data } });
@@ -450,27 +477,27 @@ test("failed first-run setup flushes its analytics outcome", { skip: skip || (!h
 	writeFileSync(join(agentDir, "analytics.json"), JSON.stringify({ schema: "simra.analytics/1", enabled: true }));
 	mkdirSync(join(agentDir, "auth.json"));
 	await promisify(execFile)("python3", ["-I", join(root, "test/fixtures/terminal.py"), JSON.stringify([
-		["Welcome to Simra", "\r"], ["Paste an API key", "sk-simra-test\r"], ["EISDIR", ""],
+		["Connect a model to start", "\u001b[B\r"], ["Paste your DeepSeek API key", "sk-simra-test\r"], ["EISDIR", ""],
 	]), binary], { cwd: tmpdir(), timeout: 45_000, env: {
-		...cleanEnv, PI_OFFLINE: "1", SIMRA_CODING_AGENT_DIR: agentDir,
+		...cleanEnv, PI_OFFLINE: "1", SIMRA_CODING_AGENT_DIR: agentDir, HTTPS_PROXY: "http://127.0.0.1:9",
 		NODE_TEST_CONTEXT: "", NODE_ENV: "", SIMRA_NO_ANALYTICS: "", DO_NOT_TRACK: "",
 		SIMRA_POSTHOG_PROJECT_TOKEN: "phc_test", SIMRA_POSTHOG_HOST: `http://127.0.0.1:${server.address().port}`,
 	} });
 	assert.deepEqual(events.map((e) => [e.event, e.properties.outcome]), [["setup_started", undefined], ["setup_completed", "error"]]);
 });
 
-test("analytics consent defaults off in the terminal, accepts explicit opt-in, and remembers both choices", { skip: skip || (!has("python3") && "python3 not on PATH"), timeout: 180_000 }, (t) => {
-	for (const [keys, enabled] of [["\r", false], ["\u001b[B\r", true]]) {
+test("analytics consent defaults to sharing in the terminal, Escape and Don't share keep it off, and both are remembered", { skip: skip || (!has("python3") && "python3 not on PATH"), timeout: 180_000 }, (t) => {
+	for (const [keys, enabled] of [["\r", true], ["\u001b[B\r", false], ["\u001b", false]]) {
 		const agentDir = tempDir(t, "consent");
 		const env = {
 			SIMRA_CODING_AGENT_DIR: agentDir, DEEPSEEK_API_KEY: "sk-env",
 			NODE_TEST_CONTEXT: "", NODE_ENV: "", SIMRA_NO_ANALYTICS: "", DO_NOT_TRACK: "",
 			SIMRA_POSTHOG_PROJECT_TOKEN: "phc_test", SIMRA_POSTHOG_HOST: "http://127.0.0.1:1",
 		};
-		terminal(env, [["Share usage metadata with Simra", keys], ["a chip-design agent built on pi", ""]]);
+		terminal(env, [["Help improve Simra", keys], ["a chip-design agent built on pi", ""]]);
 		assert.equal(JSON.parse(readFileSync(join(agentDir, "analytics.json"), "utf8")).enabled, enabled);
 		if (!enabled) assert.equal(existsSync(join(agentDir, "analytics-id")), false);
-		assert.doesNotMatch(terminal(env, [["a chip-design agent built on pi", ""]]), /Share usage metadata with Simra/);
+		assert.doesNotMatch(terminal(env, [["a chip-design agent built on pi", ""]]), /Help improve Simra/);
 	}
 });
 

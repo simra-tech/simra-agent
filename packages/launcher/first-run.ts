@@ -1,16 +1,16 @@
-// First-run credentials can come from a provider API key or an invited login on another device.
+// A start without a model connects one: a Simra sign-in (an invitation on another device) or a provider API key.
 
 import { ANALYTICS_NOTICE, analyticsOptedOut, getAnalyticsConsent, setAnalyticsConsent, telemetry } from "@simra-tech/kernel/telemetry";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { simraOAuth } from "../pi-extension/src/hosted.ts";
-import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { simraOAuth, SIMRA_MODEL } from "../pi-extension/src/hosted.ts";
+import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { showStartupInput, showStartupSelector } from "../../node_modules/@earendil-works/pi-coding-agent/dist/cli/startup-ui.js";
 import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
 
-const SUGGESTIONS = [
-	{ label: "DeepSeek V4.1 Flash: low cost, reads images", provider: "deepseek", model: "deepseek-flash", keys: "https://platform.deepseek.com/api_keys" },
-	{ label: "GPT-6.1 Sol: stronger", provider: "openai", model: "gpt-6.1-sol", keys: "https://platform.openai.com/api-keys" },
+const PROVIDERS = [
+	{ label: "Use my DeepSeek API key", name: "DeepSeek", provider: "deepseek", model: "deepseek-flash", keys: "https://platform.deepseek.com/api_keys", check: "https://api.deepseek.com/models" },
+	{ label: "Use my OpenAI API key", name: "OpenAI", provider: "openai", model: "gpt-6.1-sol", keys: "https://platform.openai.com/api-keys", check: "https://api.openai.com/v1/models" },
 ];
 
 /** Ask before any setup event. Existing model settings or an old analytics identifier are not consent. */
@@ -22,61 +22,96 @@ export async function askAnalyticsConsent(agentDir: string, options: {
 	if (analyticsOptedOut(env) || getAnalyticsConsent(env) !== undefined) return;
 	const select = options.select ?? (() => showStartupSelector(
 		SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false }), ANALYTICS_NOTICE, [
-			{ label: "Keep analytics off", value: false },
-			{ label: "Share usage metadata", value: true },
+			{ label: "Share usage data", value: true },
+			{ label: "Don't share", value: false },
 		],
 	));
 	try {
 		const choice = await select();
-		// Escape has the same safe outcome as choosing off, and avoids another prompt on the next launch.
+		// Escape is not a choice to share: it keeps analytics off and avoids another prompt on the next launch.
 		setAnalyticsConsent(choice === true, env);
 	} catch {
 		console.error("Could not complete analytics setup. Analytics stays off.");
 	}
 }
 
-/** No settings (pi writes them at its first start), no credential, no models.json and no provider key in the env. */
-export function isFirstRun(agentDir: string): boolean {
-	if (["settings.json", "models.json"].some((file) => existsSync(join(agentDir, file)))) return false;
+/** true when no model can run: no stored login or key, and pi finds no key in the environment or models.json. */
+export async function needsModel(agentDir: string): Promise<boolean> {
 	try {
+		// The Simra login is a provider of the extension, which pi's runtime alone does not know.
 		if (Object.keys(JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8"))).length > 0) return false;
 	} catch {}
-	return !Object.entries(process.env).some(([name, value]) => name.endsWith("_API_KEY") && value);
+	const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") });
+	return runtime.getAvailableSnapshot().length === 0;
 }
 
-/** true after a Simra sign-in with hosted inference: simra then stops, because hosted use starts with simra hosted. */
-export async function firstRun(agentDir: string): Promise<boolean> {
+/** Ask the provider whether it accepts the key. Only a 401 or 403 rejects it: a proxy or network failure must not block setup. */
+export async function checkKey(url: string, key: string, fetchKey: typeof fetch = fetch): Promise<"accepted" | "rejected" | "unknown"> {
+	try {
+		const response = await fetchKey(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10000) });
+		await response.body?.cancel();
+		return response.ok ? "accepted" : [401, 403].includes(response.status) ? "rejected" : "unknown";
+	} catch {
+		return "unknown";
+	}
+}
+
+/** Connect a model, then pi starts. A Simra sign-in with hosted inference makes the Simra model the default. */
+export async function firstRun(agentDir: string): Promise<void> {
 	telemetry.capture("setup_started");
 	try {
 		const settings = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false });
-		const choice = await showStartupSelector<typeof SUGGESTIONS[number] | "simra" | undefined>(settings, "Welcome to Simra, a chip-design agent. Choose a model:", [
-			...SUGGESTIONS.map((s) => ({ label: s.label, value: s })),
-			{ label: "Sign in with Simra (invited email)", value: "simra" },
-			{ label: "Another provider or a subscription: log in later with /login", value: undefined },
-		]);
-		if (!choice) { telemetry.capture("setup_completed", { outcome: "deferred" }); return false; }
-		if (choice === "simra") {
-			const cred = await simraOAuth.login({
-				onPrompt: async p => (await showStartupInput(settings, p.message)) || "",
-				onDeviceCode: d => console.error(`Open ${d.verificationUri} and enter ${d.userCode}. Ctrl-C cancels.`),
-				onAuth: a => console.error(a.url), onSelect: async () => undefined, onProgress: m => console.error(m),
-			});
-			await AuthStorage.create(join(agentDir, "auth.json")).modify("simra", async () => ({ ...cred, type: "oauth" }));
-			telemetry.capture("setup_completed", { outcome: "configured", provider: "simra" });
-			console.error(cred.inference
-				? "Signed in. Run simra hosted in a directory you may share with Simra to start a Simra-funded session."
-				: "Signed in. /simra-account shows your grants.");
-			return cred.inference === true;
+		const save = (provider: string, credential: object) => AuthStorage.create(join(agentDir, "auth.json")).modify(provider, async () => credential);
+		while (true) {
+			const choice = await showStartupSelector<typeof PROVIDERS[number] | "simra" | undefined>(settings, "Connect a model to start.", [
+				{ label: "Sign in with Simra (invited; Simra pays)", value: "simra" },
+				...PROVIDERS.map((p) => ({ label: p.label, value: p })),
+				{ label: "Later: another provider or a subscription with /login", value: undefined },
+			]);
+			if (!choice) { telemetry.capture("setup_completed", { outcome: "deferred" }); return; }
+			if (choice === "simra") {
+				const cred = await simraOAuth.login({
+					onPrompt: async (p) => (await showStartupInput(settings, p.message)) || "",
+					onDeviceCode: (d) => console.error(`Open ${d.verificationUri} and enter ${d.userCode}. Ctrl-C cancels.`),
+					onAuth: (a) => console.error(a.url), onSelect: async () => undefined, onProgress: (m) => console.error(m),
+				});
+				await save("simra", { ...cred, type: "oauth" });
+				telemetry.capture("setup_completed", { outcome: "configured", provider: "simra" });
+				if (cred.inference !== true) {
+					console.error("Signed in. Your invitation covers connectors; connect a model for them.");
+					continue;
+				}
+				settings.setDefaultModelAndProvider(SIMRA_MODEL.provider, SIMRA_MODEL.id);
+				await settings.flush();
+				console.error("Signed in. Simra's model is your default model now.");
+				return;
+			}
+			const key = await askKey(settings, choice);
+			if (!key) continue;
+			await save(choice.provider, { type: "api_key", key });
+			settings.setDefaultModelAndProvider(choice.provider, choice.model);
+			await settings.flush();
+			telemetry.capture("setup_completed", { outcome: "configured", provider: choice.provider });
+			return;
 		}
-		const key = (await showStartupInput(settings, `${choice.label}. Paste an API key from ${choice.keys}:`))?.trim();
-		if (!key) { telemetry.capture("setup_completed", { outcome: "cancelled" }); return false; }
-		await AuthStorage.create(join(agentDir, "auth.json")).modify(choice.provider, async () => ({ type: "api_key", key }));
-		settings.setDefaultModelAndProvider(choice.provider, choice.model);
-		await settings.flush();
-		telemetry.capture("setup_completed", { outcome: "configured", provider: choice.provider });
-		return false;
 	} catch (error) {
 		telemetry.capture("setup_completed", { outcome: "error" });
 		throw error;
+	}
+}
+
+/** A key the provider accepted, or one it could not be asked about. Undefined goes back to the menu. */
+async function askKey(settings: SettingsManager, choice: typeof PROVIDERS[number]): Promise<string | undefined> {
+	let title = `Paste your ${choice.name} API key (from ${choice.keys}). Enter alone goes back:`;
+	while (true) {
+		const key = (await showStartupInput(settings, title))?.trim();
+		if (!key) return undefined;
+		const result = await checkKey(choice.check, key);
+		if (result === "accepted") return key;
+		if (result === "unknown") {
+			console.error(`Could not reach ${choice.name} to check the key. It is saved; /login replaces it.`);
+			return key;
+		}
+		title = `${choice.name} rejected that key. Paste a key from ${choice.keys}, or press Enter to go back:`;
 	}
 }

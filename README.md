@@ -136,10 +136,11 @@ The machine also needs the EDA tools that the adapters run (for example ngspice,
 
 ## Analytics and privacy
 
-Analytics is off until you explicitly opt in. When you first start `simra` without arguments in a terminal,
-it explains what sharing includes and asks for your choice. The default is **Keep analytics off**. Enter or
-Escape keeps it off. Existing settings, API credentials and an old analytics identifier do not imply consent.
-Headless runs never prompt and remain off unless you already saved an opt-in.
+Analytics is off until you choose. When you first start `simra` without arguments in a terminal, it explains
+what sharing includes and asks for your choice. The preselected option is **Share usage data**; **Don't share**
+and Escape keep it off. Existing settings, API credentials and an old analytics identifier do not imply consent.
+Headless runs never prompt and remain off unless you already saved an opt-in. The analytics service (PostHog) is
+hosted in the EU.
 
 You can inspect or change your preference at any time:
 
@@ -211,17 +212,21 @@ The `simra` binary has the kernel CLI and pi with the Simra extension in one fil
 Settings, logins and sessions are in `~/.config/simra` (`$XDG_CONFIG_HOME/simra`; set `SIMRA_CODING_AGENT_DIR` for
 another folder). The settings of a project are in `.simra/` in the project.
 
-The first start in a terminal, without a model login, shows a short welcome. Choose a model (DeepSeek V4.1 Flash:
-low cost, reads images; or GPT-6.1 Sol: stronger) and paste its API key. To use another provider or a subscription,
-type `/login` in simra. When a provider key is set in the environment (for example `DEEPSEEK_API_KEY`), there is no
-welcome.
+A start in a terminal without a model shows **Connect a model to start**. Choose **Sign in with Simra** (an
+invitation; Simra pays), or your DeepSeek or OpenAI API key. simra asks the provider whether it accepts the key
+before it saves it. To use another provider or a subscription, choose **Later** and type `/login` in simra. A stored
+login, a provider key in the environment (for example `DEEPSEEK_API_KEY`) or a `models.json` skips the menu. When a
+provider rejects a stored key, simra says how to replace it.
+
+`/feedback` sends a problem report or a suggestion to the Simra team, with the session transcript if you agree.
+pi's `/bug` reports to the pi developers.
 
 ### Invited accounts
 
-1. Choose **Sign in with Simra** on first run, or enter `/login simra`. Enter your invited email. Open the verification URL on any device, enter the terminal code and authorize it with the emailed code.
+1. Choose **Sign in with Simra** in the start menu, or enter `/login simra`. Enter your invited email. Open the verification URL on any device, enter the terminal code and authorize it with the emailed code.
 2. Use `/simra-account` to see your grants. A connector-only invitation works without hosted inference.
-3. In a directory authorized for sharing, run `simra hosted`. Read and accept the hosted-use notice before the first prompt. Simra records prompts, responses and tool outputs sent to the model. Project instructions and files read here can enter the model context.
-4. After acceptance, use `simra hosted -p "prompt"` for a fresh print-mode session. Resume private work with your own provider. Select your own provider explicitly if funding runs out.
+3. Work in a directory authorized for sharing. A sign-in from the start menu makes the Simra model the default, so `simra` starts a Simra-funded session. After `/login simra` in a session on another model, run `/simra`: it makes the Simra model the default and starts a new session. Read and accept the hosted-use notice before the first prompt. Simra records prompts, responses and tool outputs sent to the model. Project instructions and files read here can enter the model context.
+4. Hosted use starts only in a new session: a resumed or forked session stays private. `simra hosted -p "prompt"` runs one print-mode prompt. To work with your own provider again, select it with `/model`. Select it too if funding runs out.
 5. Use `/logout` and select Simra to remove the local login. Ask the operator to revoke a lost terminal. Usage analytics keeps its separate opt-in.
 
 Once a day, `simra` checks for a newer release and shows `simra <version> is available: run simra update`. It does

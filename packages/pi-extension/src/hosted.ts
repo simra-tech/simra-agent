@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, SettingsManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Model, OAuthCredentials, OAuthLoginCallbacks } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { installConnectors } from "./connectors.ts";
@@ -7,11 +7,13 @@ import { installConnectors } from "./connectors.ts";
 const DEFAULT_ORIGIN = "https://chipoai--flowfoundry-server-server-serve.modal.run";
 const PROVIDER = "simra";
 const MODEL = "simra-hosted";
+/** The model that a Simra sign-in with hosted inference makes the default. */
+export const SIMRA_MODEL = { provider: PROVIDER, id: MODEL };
 const VERSION = "hosted-1";
 const RECORDING = "Simra-funded · hosted requests and tool results recorded";
 const NOTICE =
 	"Simra pays for this model. Prompts and tool outputs go to Simra and can go to its model provider. Commercial tools can return licensed foundry rules, layer names or limits. Use hosted inference only when you are authorized to share all of that material. Simra retains hosted requests and responses, including the tool results sent to the model, for staff review and evaluation creation with no automatic expiry. For confidential work, select your own inference. You can request removal of a trace and its linked evaluations. Project instructions and files read in this work directory can enter the model context.";
-const START = "Run simra hosted to start a fresh recorded session in an authorized work directory.";
+const START = "Simra's model starts in a new session: run /simra.";
 
 export function service() {
 	const url = new URL(process.env.SIMRA_FLOW_URL || DEFAULT_ORIGIN);
@@ -71,6 +73,8 @@ function checkIssuer(credentials: OAuthCredentials) {
 let connectorNotice: string | undefined;
 /** true once the tools are registered: connectors installed later need a restart. */
 let registered = false;
+/** Set by /simra for the new session it starts; module state, because pi builds new extension instances for it. */
+let switchToSimra = false;
 
 export const simraOAuth = {
 	name: "Sign in with Simra",
@@ -81,7 +85,7 @@ export const simraOAuth = {
 		const device = await call("/device", undefined, { email }, callbacks.signal);
 		callbacks.onDeviceCode({
 			userCode: device.user_code,
-			verificationUri: service() + "/verify",
+			verificationUri: `${service()}/verify?code=${encodeURIComponent(device.user_code)}`,
 			intervalSeconds: device.interval,
 			expiresInSeconds: device.expires_in,
 		});
@@ -115,7 +119,7 @@ export const simraOAuth = {
 	},
 };
 
-export function registerHosted(pi: ExtensionAPI, freshId?: string) {
+export function registerHosted(pi: ExtensionAPI) {
 	registered = true;
 	const showNotice = (ctx: ExtensionContext) => {
 		if (connectorNotice && ctx.hasUI) ctx.ui.notify(connectorNotice, "info");
@@ -141,15 +145,60 @@ export function registerHosted(pi: ExtensionAPI, freshId?: string) {
 		active = undefined;
 		display(ctx, false);
 	}
+	/** Nothing of this session went to another model, and it continues no earlier session. */
+	const empty = (ctx: ExtensionContext) =>
+		!ctx.sessionManager.getHeader()?.parentSession &&
+		!ctx.sessionManager.getEntries().some((e) => !["model_change", "thinking_level_change"].includes(e.type));
+	let starting: { id: string; done: Promise<void> } | undefined;
+	/** Hosted use starts in an empty session on the Simra model, after the account has accepted the notice. */
+	function activate(ctx: ExtensionContext): Promise<void> {
+		const id = ctx.sessionManager.getSessionId();
+		if (active === id || ctx.model?.provider !== PROVIDER) return Promise.resolve();
+		// session_start and /simra can both ask for the same new session: one notice, one preflight.
+		if (starting?.id !== id) {
+			const entry = { id, done: start(ctx, id).finally(() => starting === entry && (starting = undefined)) };
+			starting = entry;
+		}
+		return starting.done;
+	}
+	async function start(ctx: ExtensionContext, id: string) {
+		if (!empty(ctx)) {
+			if (ctx.hasUI) ctx.ui.notify(START, "info");
+			return;
+		}
+		const startingGeneration = generation;
+		const key = await accountKey(ctx);
+		if (!key) throw Error("Use /login simra first");
+		const grants = await call("/grants", key);
+		if (!grants.inference) throw Error("No hosted inference grant");
+		if (!grants.accepted) {
+			if (!ctx.hasUI || !(await ctx.ui.confirm("Accept hosted use?", NOTICE))) {
+				console.error("Hosted notice acceptance required. Start simra in a terminal to read and accept it.");
+				return;
+			}
+			await call("/accept", key, { version: VERSION });
+		}
+		await call("/preflight", key);
+		if (generation !== startingGeneration || ctx.sessionManager.getSessionId() !== id || !empty(ctx)) return;
+		active = id;
+		display(ctx, true);
+		console.error(RECORDING + ". Project instructions and files read here can enter model context.");
+	}
 	pi.registerProvider(PROVIDER, {
 		name: "Simra",
 		oauth: {
 			...simraOAuth,
+			async login(callbacks) {
+				const credentials = await simraOAuth.login(callbacks);
+				// pi keeps the model of a running session after a login; say how the Simra model starts.
+				if (credentials.inference) connectorNotice = [connectorNotice, "Signed in to Simra. Run /simra to start a Simra-funded session."].filter(Boolean).join(" ");
+				return credentials;
+			},
 			modifyModels(models, credential) {
 				return credential.inference === false ? [] : models;
 			},
 			refreshToken(credentials, signal) {
-				if (!active && !resolvingAccount && !freshId) throw Error(START);
+				if (!active && !resolvingAccount) throw Error(START);
 				return simraOAuth.refreshToken(credentials, signal);
 			},
 		},
@@ -195,55 +244,61 @@ export function registerHosted(pi: ExtensionAPI, freshId?: string) {
 	pi.on("session_start", async (event, ctx) => {
 		showNotice(ctx);
 		clear(ctx);
-		const candidate = freshId;
-		const startingGeneration = generation;
-		freshId = undefined;
-		// pi starts a plain session on the Simra model when it is the only one with a login: say how hosted use starts.
-		if (!candidate && ctx.model?.provider === PROVIDER && ctx.hasUI) ctx.ui.notify(START, "info");
-		if (
-			!candidate ||
-			event.reason !== "startup" ||
-			ctx.sessionManager.getSessionId() !== candidate ||
-			ctx.model?.provider !== PROVIDER ||
-			ctx.sessionManager.getHeader()?.parentSession ||
-			ctx.sessionManager.getEntries().some((e) => !["model_change", "thinking_level_change"].includes(e.type))
-		)
-			return;
-		const key = await accountKey(ctx);
-		if (!key) throw Error("Use /login simra first");
-		const grants = await call("/grants", key);
-		if (!grants.inference) throw Error("No hosted inference grant");
-		if (!grants.accepted) {
-			if (!ctx.hasUI || !(await ctx.ui.confirm("Accept hosted use?", NOTICE))) {
-				console.error("Hosted notice acceptance required. Run simra hosted interactively.");
-				return;
-			}
-			await call("/accept", key, { version: VERSION });
-		}
-		await call("/preflight", key);
-		if (generation !== startingGeneration) return;
-		active = candidate;
-		display(ctx, true);
-		console.error(RECORDING + ". Project instructions and files read here can enter model context.");
+		const select = switchToSimra && event.reason === "new" && ctx.model?.provider !== PROVIDER && ctx.modelRegistry.find(PROVIDER, MODEL);
+		switchToSimra = false;
+		// model_select starts hosted use in this empty session.
+		if (select) await pi.setModel(select);
+		// A resumed or forked session holds earlier work: it never becomes hosted.
+		else if (["startup", "new"].includes(event.reason)) await activate(ctx);
+		else if (ctx.model?.provider === PROVIDER && ctx.hasUI) ctx.ui.notify(START, "info");
 	});
-	pi.on("model_select", (event, ctx) => {
+	pi.on("model_select", async (event, ctx) => {
 		if (event.model.provider !== PROVIDER) {
 			const wasRecording = Boolean(active);
 			clear(ctx);
 			if (wasRecording) ctx.ui.setStatus("simra-hosted", event.model.provider + " · hosted recording off");
-		} else if (!active && ctx.hasUI) ctx.ui.notify(START, "info");
+		} else await activate(ctx);
 	});
 	pi.on("session_shutdown", (_event, ctx) => clear(ctx));
+	// A rejected key: say how to replace it, and that the Simra model is there when signed in.
+	pi.on("message_end", async (event, ctx) => {
+		const message = event.message as { role?: string; provider?: string; stopReason?: string; errorMessage?: string };
+		if (message.role !== "assistant" || message.stopReason !== "error" || message.provider === PROVIDER || !ctx.hasUI) return;
+		if (!/\b(401|403)\b|authenticat|api key/i.test(message.errorMessage ?? "")) return;
+		const simra = ctx.modelRegistry.find(PROVIDER, MODEL) && ctx.modelRegistry.getProviderAuthStatus(PROVIDER).configured;
+		ctx.ui.notify(`${message.provider} did not accept the API key. /login replaces it${simra ? "; /simra starts a Simra-funded session" : "; /login simra signs in with Simra"}.`, "warning");
+	});
+	pi.registerCommand("simra", {
+		description: "Start a new Simra-funded, recorded session",
+		handler: async (_args, ctx) => {
+			const model = ctx.modelRegistry.find(PROVIDER, MODEL);
+			if (!model || !(await accountKey(ctx))) return ctx.ui.notify("Use /login simra first", "info");
+			// A running turn (a retry after a rejected key, for example) stops first.
+			if (!ctx.isIdle()) {
+				ctx.abort();
+				await ctx.waitForIdle();
+			}
+			// Simra's model becomes the default, so that the next simra start is hosted too.
+			const settings = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: false });
+			settings.setDefaultModelAndProvider(PROVIDER, MODEL);
+			await settings.flush();
+			if (empty(ctx)) {
+				if (ctx.model?.provider === PROVIDER) await activate(ctx);
+				else if (!(await pi.setModel(model))) ctx.ui.notify("The Simra model is not available. /simra-account shows your grants.", "warning");
+				return;
+			}
+			// After newSession this pi and ctx are stale: the new session's session_start selects the model and starts hosted use.
+			switchToSimra = true;
+			await ctx.newSession();
+		},
+	});
 	pi.registerCommand("simra-account", {
 		description: "Show Simra invitation grants",
 		handler: async (_args, ctx) => {
 			const key = await accountKey(ctx);
 			if (!key) return ctx.ui.notify("Use /login simra", "info");
 			const g = await call("/grants", key);
-			ctx.ui.notify(
-				`Hosted inference: ${g.inference ? "granted. " + START : "off"}. Connectors: ${g.connectors ? "granted" : "off"}.`,
-				"info",
-			);
+			ctx.ui.notify(`Hosted inference: ${g.inference ? "granted" : "off"}. Connectors: ${g.connectors ? "granted" : "off"}.`, "info");
 		},
 	});
 }
