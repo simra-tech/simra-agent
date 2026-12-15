@@ -220,8 +220,8 @@ welcome.
 
 1. Choose **Sign in with Simra** on first run, or enter `/login simra`. Enter your invited email. Open the verification URL on any device, enter the terminal code and authorize it with the emailed code.
 2. Use `/simra-account` to see your grants. A connector-only invitation works without hosted inference.
-3. In a directory authorized for sharing, run `simra hosted`. Read and accept the hosted-use notice before the first prompt. Simra records prompts, responses and tool outputs sent to the model. Project instructions and files read here can enter the model context.
-4. After acceptance, use `simra hosted -p "prompt"` for a fresh print-mode session. Resume private work with your own provider. Select your own provider explicitly if funding runs out.
+3. Work in a directory authorized for sharing. A new session on the Simra model is Simra-funded, so after a sign-in `simra` starts one. After `/login simra` in a session on another model, run `/simra` to start a new session on the Simra model. Read and accept the hosted-use notice before the first prompt. The acceptance holds for your account: every new session on the Simra model is then recorded, and the status line says so. A hosted session makes the Simra model the default. Simra records prompts, responses and tool outputs sent to the model. Project instructions and files read here can enter the model context.
+4. Hosted use starts only in a new session: a resumed or forked session stays private. `simra hosted -p "prompt"` runs one print-mode prompt. To work with your own provider again, select it with `/model`. Select it too if funding runs out.
 5. Use `/logout` and select Simra to remove the local login. Ask the operator to revoke a lost terminal. Usage analytics keeps its separate opt-in.
 
 Once a day, `simra` checks for a newer release and shows `simra <version> is available: run simra update`. It does

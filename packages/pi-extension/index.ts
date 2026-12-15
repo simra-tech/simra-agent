@@ -475,8 +475,8 @@ export function leanContext<T extends Msg>(messages: T[]): T[] {
 
 export const STATE_NOTE_MAX = 3000;
 
-export default function simra(pi: ExtensionAPI, freshHostedId?: string) {
-	registerHosted(pi, freshHostedId);
+export default function simra(pi: ExtensionAPI) {
+	registerHosted(pi);
 	registerAnalytics(pi);
 
 	// The known gaps of a simulator (workaround registry), shown with the first result of each adapter and PDK in a session.
