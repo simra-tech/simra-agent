@@ -89,10 +89,19 @@ export const simraOAuth = {
 			intervalSeconds: device.interval,
 			expiresInSeconds: device.expires_in,
 		});
-		const signal = AbortSignal.any([AbortSignal.timeout(device.expires_in * 1000), ...(callbacks.signal ? [callbacks.signal] : [])]);
-		while (true) {
+		const expiry = AbortSignal.timeout(device.expires_in * 1000);
+		const signal = AbortSignal.any([expiry, ...(callbacks.signal ? [callbacks.signal] : [])]);
+		const poll = async () => {
 			await sleep(device.interval * 1000, undefined, { signal });
-			const token = await call("/token", undefined, { credential: device.device_code }, signal);
+			return call("/token", undefined, { credential: device.device_code }, signal);
+		};
+		while (true) {
+			const token = await poll().catch((error) => {
+				// The code ran out before the browser approved it: say so, not "The operation was aborted".
+				if (expiry.aborted && !callbacks.signal?.aborted)
+					throw Error(`The sign-in code expired after ${Math.round(device.expires_in / 60)} minutes. Sign in again for a new code.`);
+				throw error;
+			});
 			if (token.status === "pending") continue;
 			const credentials = stored(token);
 			// An account with the connector grant gets its connector bundle at sign-in. The login dialog closes at once, so
