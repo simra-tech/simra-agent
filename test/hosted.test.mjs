@@ -33,6 +33,20 @@ async function fixture(t) {
 	return { origin: "http://127.0.0.1:" + server.address().port, requests };
 }
 
+test("a device code that runs out says that it expired", async (t) => {
+	const server = createServer((req, res) => {
+		res.writeHead(200, { "content-type": "application/json" });
+		if (req.url === "/pilot/device") return res.end(JSON.stringify({ device_code: "d", user_code: "CODE", expires_in: 0.3, interval: 0.05 }));
+		res.end(JSON.stringify({ status: "pending" }));
+	});
+	await new Promise((r) => server.listen(0, "127.0.0.1", r));
+	t.after(() => server.close());
+	const old = process.env.SIMRA_FLOW_URL;
+	process.env.SIMRA_FLOW_URL = "http://127.0.0.1:" + server.address().port;
+	t.after(() => (old === undefined ? delete process.env.SIMRA_FLOW_URL : (process.env.SIMRA_FLOW_URL = old)));
+	await assert.rejects(simraOAuth.login({ onPrompt: async () => "engineer@example.test", onDeviceCode: () => {} }), /code expired/);
+});
+
 test("device login uses Pi callbacks and honors cancellation", async (t) => {
 	const { origin, requests } = await fixture(t);
 	const old = process.env.SIMRA_FLOW_URL;
