@@ -78,6 +78,7 @@ import {
 } from "@simra-tech/kernel";
 import pkg from "./package.json" with { type: "json" };
 import { telemetry } from "@simra-tech/kernel/telemetry";
+import { registerFeedback } from "./src/feedback.ts";
 import { registerHosted } from "./src/hosted.ts";
 import { registerAnalytics } from "./src/analytics.ts";
 
@@ -477,6 +478,7 @@ export const STATE_NOTE_MAX = 3000;
 
 export default function simra(pi: ExtensionAPI) {
 	registerHosted(pi);
+	registerFeedback(pi, versions);
 	registerAnalytics(pi);
 
 	// The known gaps of a simulator (workaround registry), shown with the first result of each adapter and PDK in a session.
