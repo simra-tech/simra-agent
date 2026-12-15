@@ -4,7 +4,7 @@ import type { Model, OAuthCredentials, OAuthLoginCallbacks } from "@earendil-wor
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { installConnectors } from "./connectors.ts";
 
-const DEFAULT_ORIGIN = "https://chipoai--flowfoundry-server-server-serve.modal.run";
+const DEFAULT_ORIGIN = "https://api.simratech.com";
 const PROVIDER = "simra";
 const MODEL = "simra-hosted";
 /** The model that a Simra sign-in with hosted inference makes the default. */
