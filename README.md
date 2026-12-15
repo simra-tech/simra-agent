@@ -136,10 +136,11 @@ The machine also needs the EDA tools that the adapters run (for example ngspice,
 
 ## Analytics and privacy
 
-Analytics is off until you explicitly opt in. When you first start `simra` without arguments in a terminal,
-it explains what sharing includes and asks for your choice. The default is **Keep analytics off**. Enter or
-Escape keeps it off. Existing settings, API credentials and an old analytics identifier do not imply consent.
-Headless runs never prompt and remain off unless you already saved an opt-in.
+Analytics is off until you choose. When you first start `simra` without arguments in a terminal, it explains
+what sharing includes and asks for your choice. The preselected option is **Share usage data**; **Don't share**
+and Escape keep it off. Existing settings, API credentials and an old analytics identifier do not imply consent.
+Headless runs never prompt and remain off unless you already saved an opt-in. The analytics service (PostHog) is
+hosted in the EU.
 
 You can inspect or change your preference at any time:
 
@@ -211,14 +212,15 @@ The `simra` binary has the kernel CLI and pi with the Simra extension in one fil
 Settings, logins and sessions are in `~/.config/simra` (`$XDG_CONFIG_HOME/simra`; set `SIMRA_CODING_AGENT_DIR` for
 another folder). The settings of a project are in `.simra/` in the project.
 
-The first start in a terminal, without a model login, shows a short welcome. Choose a model (DeepSeek V4.1 Flash:
-low cost, reads images; or GPT-6.1 Sol: stronger) and paste its API key. To use another provider or a subscription,
-type `/login` in simra. When a provider key is set in the environment (for example `DEEPSEEK_API_KEY`), there is no
-welcome.
+A start in a terminal without a model shows **Connect a model to start**. Choose **Sign in with Simra** (an
+invitation; Simra pays), or your DeepSeek or OpenAI API key. simra asks the provider whether it accepts the key
+before it saves it. To use another provider or a subscription, choose **Later** and type `/login` in simra. A stored
+login, a provider key in the environment (for example `DEEPSEEK_API_KEY`) or a model with its key in `models.json`
+skips the menu. When a provider rejects a stored key, simra says how to replace it.
 
 ### Invited accounts
 
-1. Choose **Sign in with Simra** on first run, or enter `/login simra`. Enter your invited email. Open the verification URL on any device, enter the terminal code and authorize it with the emailed code.
+1. Choose **Sign in with Simra** in the start menu, or enter `/login simra`. Enter your invited email. Open the verification URL on any device, enter the terminal code and authorize it with the emailed code.
 2. Use `/simra-account` to see your grants. A connector-only invitation works without hosted inference.
 3. Work in a directory authorized for sharing. A new session on the Simra model is Simra-funded, so after a sign-in `simra` starts one. After `/login simra` in a session on another model, run `/simra` to start a new session on the Simra model. Read and accept the hosted-use notice before the first prompt. The acceptance holds for your account: every new session on the Simra model is then recorded, and the status line says so. A hosted session makes the Simra model the default. Simra records prompts, responses and tool outputs sent to the model. Project instructions and files read here can enter the model context.
 4. Hosted use starts only in a new session: a resumed or forked session stays private. `simra hosted -p "prompt"` runs one print-mode prompt. To work with your own provider again, select it with `/model`. Select it too if funding runs out.
