@@ -14,6 +14,7 @@ const RECORDING = "Simra-funded · hosted requests and tool results recorded";
 const NOTICE =
 	"Simra pays for this model. Prompts and tool outputs go to Simra and can go to its model provider. Commercial tools can return licensed foundry rules, layer names or limits. Use hosted inference only when you are authorized to share all of that material. Simra retains hosted requests and responses, including the tool results sent to the model, for staff review and evaluation creation with no automatic expiry. For confidential work, select your own inference. You can request removal of a trace and its linked evaluations. Project instructions and files read in this work directory can enter the model context.";
 const START = "Simra's model starts only in a new session: run /simra (in a terminal: simra hosted).";
+const EXPIRED = "The sign-in code expired. Sign in again for a new code.";
 
 export function service() {
 	const url = new URL(process.env.SIMRA_FLOW_URL || DEFAULT_ORIGIN);
@@ -49,7 +50,9 @@ export async function call(path: string, token?: string, data?: object, signal?:
 	if (result === undefined)
 		throw Error(`${new URL(service()).origin} gave no Simra answer (HTTP ${response.status}). Check the proxy settings or SIMRA_FLOW_URL.`);
 	if (!response.ok)
-		throw Error(typeof result?.detail === "string" ? result.detail : "Simra authorization failed or expired. Retry /login simra.");
+		throw Object.assign(Error(typeof result?.detail === "string" ? result.detail : "Simra authorization failed or expired. Retry /login simra."), {
+			status: result?.status,
+		});
 	return result;
 }
 
@@ -66,7 +69,7 @@ function stored(result: { access: string; refresh: string; expires_in: number; i
 }
 
 function checkIssuer(credentials: OAuthCredentials) {
-	if (credentials.service !== service()) throw Error("Simra service changed. Sign in again.");
+	if (credentials.service !== service()) throw Error("Simra service changed. Sign in again with /login simra.");
 }
 
 /** The result of the connector install at sign-in, until a session shows it. */
@@ -97,9 +100,8 @@ export const simraOAuth = {
 		};
 		while (true) {
 			const token = await poll().catch((error) => {
-				// The code ran out before the browser approved it: say so, not "The operation was aborted".
-				if (expiry.aborted && !callbacks.signal?.aborted)
-					throw Error(`The sign-in code expired after ${Math.round(device.expires_in / 60)} minutes. Sign in again for a new code.`);
+				// The code ran out before the browser approved it (here or on the service): say so, not "The operation was aborted".
+				if (!callbacks.signal?.aborted && (expiry.aborted || error.status === "expired")) throw Error(EXPIRED);
 				throw error;
 			});
 			if (token.status === "pending") continue;
@@ -176,11 +178,11 @@ export function registerHosted(pi: ExtensionAPI) {
 			return;
 		}
 		const startingGeneration = generation;
-		const key = await accountKey(ctx);
-		if (!key) throw Error("Use /login simra first");
-		const grants = await call("/grants", key);
-		if (!grants.inference) throw Error("No hosted inference grant");
 		const say = (message: string) => (ctx.hasUI ? ctx.ui.notify(message, "info") : console.error(message));
+		const key = await accountKey(ctx);
+		if (!key) return say("Sign in with /login simra to use Simra's model.");
+		const grants = await call("/grants", key);
+		if (!grants.inference) return say("Your Simra invitation has no hosted model. /model picks another model.");
 		if (!grants.accepted) {
 			if (!ctx.hasUI) return say("Accept the hosted notice first: run simra in a terminal and sign in.");
 			if (!(await ctx.ui.confirm("Accept hosted use?", NOTICE)))
@@ -213,6 +215,8 @@ export function registerHosted(pi: ExtensionAPI) {
 				return credential.inference === false ? [] : models;
 			},
 			refreshToken(credentials, signal) {
+				// A login against another service address needs a new sign-in, whatever the session.
+				checkIssuer(credentials);
 				if (!active && !resolvingAccount) throw Error(START);
 				return simraOAuth.refreshToken(credentials, signal);
 			},
@@ -287,7 +291,7 @@ export function registerHosted(pi: ExtensionAPI) {
 		description: "Start a new Simra-funded, recorded session",
 		handler: async (_args, ctx) => {
 			const model = ctx.modelRegistry.find(PROVIDER, MODEL);
-			if (!model || !(await accountKey(ctx))) return ctx.ui.notify("Use /login simra first", "info");
+			if (!model || !(await accountKey(ctx))) return ctx.ui.notify("Sign in with /login simra first.", "info");
 			// A running turn (a retry after a rejected key, for example) stops first.
 			if (!ctx.isIdle()) {
 				ctx.abort();
