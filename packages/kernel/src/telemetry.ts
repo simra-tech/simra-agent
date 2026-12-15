@@ -32,7 +32,7 @@ const schemas = {
 	cli_started: { command: choice("run", "wait", "show", "list", "record", "check", "pdf", "pack"), headless: boolean },
 	cli_completed: { command: choice("run", "wait", "show", "list", "record", "check", "pdf", "pack"), duration_ms: number, exit_code: number },
 	setup_started: {},
-	setup_completed: { outcome: choice("configured", "deferred", "cancelled", "error"), provider: category("deepseek", "openai") },
+	setup_completed: { outcome: choice("configured", "deferred", "cancelled", "error"), provider: category("deepseek", "openai", "simra") },
 	session_started: { reason: choice("startup", "reload", "new", "resume", "fork"), mode: choice("tui", "rpc", "json", "print") },
 	session_ended: { duration_ms: number },
 	model_selected: { source: choice("set", "cycle", "restore", "startup") },
@@ -119,7 +119,7 @@ function identity(env: NodeJS.ProcessEnv): string {
 	return id;
 }
 
-export const ANALYTICS_NOTICE = "Share usage metadata with Simra via PostHog? Simra version, OS/CPU type, commands, session mode, model, token/cost totals, tool/adapter categories, setup steps, run outcomes and timings. A random installation ID links runs. Prompts, designs, file contents and tool inputs/outputs are excluded. Change later: simra analytics on/off. Environment opt-outs always win.";
+export const ANALYTICS_NOTICE = "Help improve Simra by sharing usage data: versions, OS and CPU type, commands, session modes, setup choices, models, tool and adapter categories, token and cost totals, outcomes and timings, linked by a random install ID. Never your prompts, designs, files or tool inputs and outputs. Stored securely in the EU. Change it any time with simra analytics off.";
 
 /** Shared by the CLI and extensions. Adapters report through their parent; they never export their JSON payloads. */
 export function createTelemetry(options: {
