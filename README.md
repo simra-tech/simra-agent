@@ -218,6 +218,9 @@ before it saves it. To use another provider or a subscription, choose **Later** 
 login, a provider key in the environment (for example `DEEPSEEK_API_KEY`) or a model with its key in `models.json`
 skips the menu. When a provider rejects a stored key, simra says how to replace it.
 
+`/feedback` sends a problem report or a suggestion to the Simra team, with the session transcript if you agree.
+pi's `/bug` reports to the pi developers.
+
 ### Invited accounts
 
 1. Choose **Sign in with Simra** in the start menu, or enter `/login simra`. Enter your invited email. Open the verification URL on any device, enter the terminal code and authorize it with the emailed code.
