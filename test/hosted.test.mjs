@@ -35,15 +35,20 @@ async function fixture(t) {
 
 test("a device code that runs out says that it expired", async (t) => {
 	const server = createServer((req, res) => {
-		res.writeHead(200, { "content-type": "application/json" });
-		if (req.url === "/pilot/device") return res.end(JSON.stringify({ device_code: "d", user_code: "CODE", expires_in: 0.3, interval: 0.05 }));
-		res.end(JSON.stringify({ status: "pending" }));
+		const reply = (status, value) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+		if (req.url === "/pilot/device") return reply(200, { device_code: "d", user_code: "CODE", expires_in: serverFirst ? 60 : 0.3, interval: 0.05 });
+		// The service's own clock can end the code first: 403 {"status": "expired"}.
+		if (serverFirst) return reply(403, { status: "expired" });
+		reply(202, { status: "pending" });
 	});
+	let serverFirst = false;
 	await new Promise((r) => server.listen(0, "127.0.0.1", r));
 	t.after(() => server.close());
 	const old = process.env.SIMRA_FLOW_URL;
 	process.env.SIMRA_FLOW_URL = "http://127.0.0.1:" + server.address().port;
 	t.after(() => (old === undefined ? delete process.env.SIMRA_FLOW_URL : (process.env.SIMRA_FLOW_URL = old)));
+	await assert.rejects(simraOAuth.login({ onPrompt: async () => "engineer@example.test", onDeviceCode: () => {} }), /code expired/);
+	serverFirst = true;
 	await assert.rejects(simraOAuth.login({ onPrompt: async () => "engineer@example.test", onDeviceCode: () => {} }), /code expired/);
 });
 

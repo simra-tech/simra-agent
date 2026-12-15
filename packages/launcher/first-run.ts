@@ -3,7 +3,7 @@
 import { ANALYTICS_NOTICE, analyticsOptedOut, getAnalyticsConsent, setAnalyticsConsent, telemetry } from "@simra-tech/kernel/telemetry";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { simraOAuth, SIMRA_MODEL } from "../pi-extension/src/hosted.ts";
+import { service, simraOAuth, SIMRA_MODEL } from "../pi-extension/src/hosted.ts";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { showStartupInput, showStartupSelector } from "../../node_modules/@earendil-works/pi-coding-agent/dist/cli/startup-ui.js";
 import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
@@ -39,9 +39,11 @@ export async function askAnalyticsConsent(agentDir: string, options: {
 export async function needsModel(agentDir: string): Promise<boolean> {
 	try {
 		// The Simra login is a provider of the extension, which pi's runtime alone does not know. A connector-only Simra
-		// login gives no model.
-		const stored = Object.entries(JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8")) as Record<string, { inference?: boolean }>);
-		if (stored.some(([provider, credential]) => !(provider === SIMRA_MODEL.provider && credential.inference === false))) return false;
+		// login, or one for an earlier service address, gives no model.
+		const stored = Object.entries(JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8")) as Record<string, { inference?: boolean; service?: string }>);
+		const usable = ([provider, c]: [string, { inference?: boolean; service?: string }]) =>
+			provider !== SIMRA_MODEL.provider || (c.inference !== false && c.service === service());
+		if (stored.some(usable)) return false;
 	} catch {}
 	const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") });
 	return runtime.getAvailableSnapshot().length === 0;

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { checkKey, needsModel } from "../first-run.ts";
+import { service } from "../../pi-extension/src/hosted.ts";
 
 test("only a 401 rejects a key; a 403 or a failure to ask keeps it", async () => {
 	const answer = (status: number) => (async () => new Response("{}", { status })) as typeof fetch;
@@ -36,6 +37,9 @@ test("a start needs a model until a login, a provider key or models.json gives o
 	// The Simra login is a provider of the extension: a stored credential counts, unless it is connector-only.
 	writeFileSync(join(dir, "auth.json"), JSON.stringify({ simra: { type: "oauth", access: "a", refresh: "r", expires: 0, inference: false } }));
 	assert.equal(await needsModel(dir), true);
-	writeFileSync(join(dir, "auth.json"), JSON.stringify({ simra: { type: "oauth", access: "a", refresh: "r", expires: 0, inference: true } }));
+	writeFileSync(join(dir, "auth.json"), JSON.stringify({ simra: { type: "oauth", access: "a", refresh: "r", expires: 0, inference: true, service: service() } }));
 	assert.equal(await needsModel(dir), false);
+	// A login for an earlier service address must sign in again: the menu offers it.
+	writeFileSync(join(dir, "auth.json"), JSON.stringify({ simra: { type: "oauth", access: "a", refresh: "r", expires: 0, inference: true, service: "https://old.example/pilot" } }));
+	assert.equal(await needsModel(dir), true);
 });
