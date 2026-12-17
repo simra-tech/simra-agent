@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { answerConsistency, validateRequirements } from "@simra-tech/kernel";
 import { makePdf } from "../../kernel/test/pdf-fixture.ts";
-import simra, { endGuardItems, endGuardMessage, END_GUARD_TYPE, checkHints, leanContext, netlistsOf, readsOutputs, readPath, readsRecords, REQUIREMENTS_EXAMPLE, sessionClock } from "../index.ts";
+import simra, { adapterOperations, manualSummary, endGuardItems, endGuardMessage, END_GUARD_TYPE, checkHints, leanContext, netlistsOf, readsOutputs, readPath, readsRecords, REQUIREMENTS_EXAMPLE, sessionClock } from "../index.ts";
 
 const extension = (api: Parameters<typeof simra>[0]) => simra(Object.assign({ registerProvider: () => {} }, api));
 
@@ -37,6 +37,67 @@ test("the adapter list of run_experiment has the adapters of the user's director
 	writeFileSync(join(data, "simra", "adapters", "broken", "adapter.json"), "{}");
 	assert.match(description(), /adapter "fake", operation "run"/);
 	assert.match(description(), /adapter "ngspice", operation "simulate"/);
+});
+
+test("run_experiment lists one line per operation; adapter_docs gives the full manual", async (t) => {
+	const tools = new Map<string, any>();
+	extension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {}, on: () => {} } as any);
+	const run = tools.get("run_experiment");
+	const docs = tools.get("adapter_docs");
+	// The manuals of every operation were 50k characters of the built-in adapters alone, in every request.
+	assert.ok(run.description.length < 15000, `run_experiment description has ${run.description.length} characters`);
+	const operations = adapterOperations();
+	for (const o of operations) assert.ok(run.description.includes(`adapter "${o.adapter}", operation "${o.operation}": `), `${o.adapter} ${o.operation}`);
+	const simulate = operations.find((o) => o.adapter === "ngspice" && o.operation === "simulate")!;
+	assert.ok(!run.description.includes(simulate.manual));
+	assert.match(run.description, /adapter "ngspice", operation "simulate": Run one ngspice batch simulation \(ngspice -b\) of a deck\.\n/);
+
+	const root = mkdtempSync(join(tmpdir(), "simra-ext-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	writeFileSync(join(root, "simra.config.json"), JSON.stringify({ adapter_dirs: [fakeAdapters] }));
+	const text = async (params: object) => (await docs.execute("docs", params, undefined, undefined, { cwd: root })).content[0].text as string;
+	assert.ok((await text({ adapter: "ngspice", operations: ["simulate"] })).includes(simulate.manual));
+	// The adapters of the design's simra.config.json are found too; without operations, all of them.
+	const fake = await text({ adapter: "fake" });
+	assert.match(fake, /operation "run":\nTest adapter\. inputs\.mode selects the behaviour\./);
+	assert.match(fake, /operation "pack_check"/);
+	// A wrong name gets the valid ones.
+	assert.match(await text({ adapter: "nope" }), /^No adapter "nope"\. Adapters: .*fake.*ngspice/);
+	assert.match(await text({ adapter: "fake", operations: ["walk", "run"] }), /^No operation "walk" in adapter "fake"\. Operations: run, check_design, pack_propose, pack_check\.\n\nadapter "fake", operation "run"/);
+
+	// A run that fails (an adapter rejects wrong inputs this way) or ends with error names the manual of its operation.
+	for (const [mode, status] of [["failed", "failed"], ["invalid-json", "error"]]) {
+		const failed = await run.execute("call", { adapter: "fake", operation: "run", inputs: { mode }, purpose: "test" }, undefined, undefined, { cwd: root });
+		assert.equal(failed.details.status, status);
+		assert.match(failed.content[0].text, /manual: adapter_docs with adapter "fake" and operations \["run"\]$/);
+	}
+	const ok = await run.execute("call", { adapter: "fake", operation: "run", inputs: { mode: "ok" }, purpose: "test" }, undefined, undefined, { cwd: root });
+	assert.doesNotMatch(ok.content[0].text, /adapter_docs/);
+});
+
+test("the index line of an operation is the first sentence of its manual and its 'Use it' sentence, at most 240 characters", (t) => {
+	assert.equal(manualSummary("Run one ngspice batch simulation (ngspice -b) of a deck. Inputs: deck (path)."), "Run one ngspice batch simulation (ngspice -b) of a deck.");
+	assert.equal(manualSummary("Check the design, e.g. a netlist. More."), "Check the design, e.g. a netlist.");
+	assert.equal(manualSummary("Read a log. Inputs: log. Use it when a repair fails, before you name a cause. More."), "Read a log. Use it when a repair fails, before you name a cause.");
+	assert.equal(manualSummary("No sentence end"), "No sentence end");
+	assert.equal(manualSummary(""), "");
+	const long = manualSummary(`${"word ".repeat(80)}end. Next.`);
+	assert.equal(long.length, 240);
+	assert.ok(long.endsWith("..."));
+	// A user adapter whose operation has no description must not stop the extension from loading.
+	const data = mkdtempSync(join(tmpdir(), "simra-ext-data-"));
+	const saved = process.env.XDG_DATA_HOME;
+	t.after(() => {
+		if (saved === undefined) delete process.env.XDG_DATA_HOME;
+		else process.env.XDG_DATA_HOME = saved;
+		rmSync(data, { recursive: true, force: true });
+	});
+	process.env.XDG_DATA_HOME = data;
+	mkdirSync(join(data, "simra", "adapters", "bare"), { recursive: true });
+	writeFileSync(join(data, "simra", "adapters", "bare", "adapter.json"), JSON.stringify({ contract: "simra.adapter/0", name: "bare", version: "0", command: ["true"], operations: { run: {} } }));
+	const tools = new Map<string, any>();
+	extension({ registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {}, on: () => {} } as any);
+	assert.match(tools.get("run_experiment").description, /adapter "bare", operation "run": \n/);
 });
 
 test("run_experiment runs the adapter and names the records", async (t) => {
