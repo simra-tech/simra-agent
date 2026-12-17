@@ -16,7 +16,8 @@ The first targets are analog and mixed-signal design with an open PDK and open-s
 **Stage 1. One capability: recorded simulation runs.**
 
 - The tool `run_experiment` (pi extension) and the command `simra run` (plain CLI) run one simulation through
-  an adapter.
+  an adapter. The description of `run_experiment` lists one line per adapter operation; the tool `adapter_docs`
+  gives the full manual (inputs and outputs) of an operation, so that the manuals are not in every request.
 - A run can be detached: `run_experiment` with `detached: true` (pi) or `simra run --detach` (CLI) starts the run in
   a supervisor process and returns at once. The tool `wait_experiments` (pi) and the command `simra wait` (CLI)
   wait for one or more runs in one call. The summary of a run gives the runtimes of the earlier runs of the same

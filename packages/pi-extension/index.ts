@@ -36,6 +36,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	adapterSearchPath,
+	loadConfig,
 	designRecord,
 	formatWorkarounds,
 	runPdk,
@@ -116,29 +117,54 @@ export function imageParts(root: string, result: Pick<ResultRecord, "outputs">):
 }
 
 /**
- * One line per operation of the user's and the built-in adapters, for the tool description. A name found twice is the
- * first one, as in the runner. A manifest that does not parse is left out: the other tools must still register.
+ * The operations of the adapters in the runner's search order: the configured ones, the user's, the connector bundle's
+ * and the built-in ones. A name found twice is the first one, as in the runner. A manifest that does not parse is left
+ * out: the other tools must still register.
  */
-function adapterCatalog(): string {
-	const lines: string[] = [];
+export function adapterOperations(configured: string[] = []): { adapter: string; operation: string; manual: string }[] {
+	const operations: { adapter: string; operation: string; manual: string }[] = [];
 	const seen = new Set<string>();
-	for (const base of adapterSearchPath([])) {
+	for (const base of adapterSearchPath(configured)) {
 		for (const name of existsSync(base) ? readdirSync(base).sort() : []) {
 			const path = join(base, name, "adapter.json");
 			if (seen.has(name) || !existsSync(path)) continue;
 			seen.add(name);
 			try {
 				const manifest = JSON.parse(readFileSync(path, "utf8")) as AdapterManifest;
-				for (const [op, { description }] of Object.entries(manifest.operations)) {
-					lines.push(`- adapter "${manifest.name}", operation "${op}": ${description}`);
+				if (seen.has(`manifest:${manifest.name}`)) continue;
+				seen.add(`manifest:${manifest.name}`);
+				for (const [operation, op] of Object.entries(manifest.operations)) {
+					// A manifest without a description must not stop the extension from loading.
+					operations.push({ adapter: manifest.name, operation, manual: typeof op?.description === "string" ? op.description : "" });
 				}
 			} catch {
 				// not an adapter
 			}
 		}
 	}
-	return lines.join("\n");
+	return operations;
 }
+
+/**
+ * One line of the index in the run_experiment description: the first sentence of a manual (what the operation does)
+ * and its first "Use it ..." sentence (when to run it), at most 240 characters.
+ */
+export function manualSummary(manual: string): string {
+	const text = manual.replace(/\s+/g, " ").trim();
+	const sentences = text.match(/.*?[.!?](?=\s+[A-Z(]|$)/g)?.map((s) => s.trim()) ?? [text];
+	const when = sentences.slice(1).find((s) => /^Use (it|this|them)\b/.test(s));
+	const line = [sentences[0] ?? "", when].filter(Boolean).join(" ");
+	return line.length <= 240 ? line : `${line.slice(0, 237).trimEnd()}...`;
+}
+
+/** One line per operation. The full manual (the inputs) comes from adapter_docs, so that it is not in every request. */
+function adapterIndex(): string {
+	return adapterOperations()
+		.map((o) => `- adapter "${o.adapter}", operation "${o.operation}": ${manualSummary(o.manual)}`)
+		.join("\n");
+}
+
+const DOCS_HINT = "adapter_docs gives the manual of an adapter operation: its inputs and outputs.";
 
 /** The example in the check_requirements description: two corners, one AC experiment (one deck per corner), two requirements. */
 export const REQUIREMENTS_EXAMPLE = JSON.stringify({
@@ -790,12 +816,15 @@ export default function simra(pi: ExtensionAPI) {
 			"When earlier runs of the same adapter and operation exist in the design root, the summary gives their shortest and",
 			"longest runtime (line 'estimate:').",
 			"Environments are defined in simra.config.json in the design root ('local' always exists).",
+			"Before the first run of an operation, read its manual with adapter_docs: the list below has one line per operation,",
+			"the manual names the inputs.",
 			"Available adapters:",
-			adapterCatalog(),
+			adapterIndex(),
 		].join("\n"),
 		promptSnippet: "run and record one simulation through a Simra adapter",
 		promptGuidelines: [
 			"Run simulations with run_experiment, not with a direct shell command, so that each run is recorded.",
+			"Before the first run_experiment of an adapter operation in a session, read its manual with adapter_docs (several operations in one call).",
 			"Run DRC and LVS with run_experiment (adapter klayout, operations drc and lvs), not with a DRC or LVS shell script. Report a DRC or LVS that did not run as not run, not as a pass.",
 			"To read a layout, use run_experiment with adapter klayout, operation query, and put several questions in one call. To see what an edit or a commit changed, use operation diff (against a file or git:<ref>). Write Python only to change a layout.",
 			"To see a region of a layout or a DRC marker, use run_experiment with adapter klayout, operation render (a box, or a drc experiment id and a rule): the picture comes with the result. Use it when the marker boxes and the shapes do not tell which edge to move, not for every marker.",
@@ -806,7 +835,7 @@ export default function simra(pi: ExtensionAPI) {
 		parameters: Type.Object({
 			adapter: Type.String({ description: 'Adapter name, for example "ngspice"' }),
 			operation: Type.String({ description: 'Adapter operation, for example "simulate"' }),
-			inputs: Type.Record(Type.String(), Type.Unknown(), { description: "Adapter inputs (see the adapter list)" }),
+			inputs: Type.Record(Type.String(), Type.Unknown(), { description: "Adapter inputs (adapter_docs gives them)" }),
 			purpose: Type.String({ description: "Why you run this experiment, in one sentence" }),
 			environment: Type.Optional(Type.String({ description: 'Environment name from simra.config.json (default "local")' })),
 			timeout_s: Type.Optional(Type.Number({ description: "Stop the run after this many seconds (default 3600)" })),
@@ -831,8 +860,10 @@ export default function simra(pi: ExtensionAPI) {
 				return { content: [{ type: "text", text }], details: { id: started.id, status: "running" } };
 			}
 			const outcome = await runExperiment({ ...opts, signal });
+			// An adapter rejects wrong inputs with status failed (an adapter crash gives error): point to the manual.
+			const manual = ["failed", "error"].includes(outcome.result.status) ? `\nmanual: adapter_docs with adapter "${params.adapter}" and operations ["${params.operation}"]` : "";
 			return {
-				content: [{ type: "text", text: formatOutcome(root, outcome.experiment, outcome.result, outcome.estimate) + gapNote(root, [params.adapter], params.environment, params.inputs) }, ...imageParts(root, outcome.result)],
+				content: [{ type: "text", text: formatOutcome(root, outcome.experiment, outcome.result, outcome.estimate) + gapNote(root, [params.adapter], params.environment, params.inputs) + manual }, ...imageParts(root, outcome.result)],
 				details: { id: outcome.id, status: outcome.result.status, measurements: outcome.result.measurements },
 			};
 		},
@@ -873,6 +904,7 @@ export default function simra(pi: ExtensionAPI) {
 		description: [
 			"Run N experiments (jobs) and wait for all of them in one call. Each job is a run_experiment request (adapter,",
 			"operation, inputs, purpose, environment, timeout_s). Each job runs detached and is recorded as run_experiment records it.",
+			DOCS_HINT,
 			"cpus is a CPU pool (for example \"122-125\"): it is split into slots, one job per slot at a time, and each job is pinned",
 			"to the CPUs of its slot. timeout_s of a job is its wall-time watchdog (default 3600 s): a job without a result in that",
 			"time is stopped (also its container) and has the status timeout. The call gives one line per job: status, experiment",
@@ -941,6 +973,7 @@ export default function simra(pi: ExtensionAPI) {
 		label: "EM S-parameters",
 		description: [
 			"S-parameters of a layout cell with openEMS (adapter openems): one simulate job per port (only that port excited) on a",
+			"(adapter_docs with adapter openems gives the full manual of simulate: input formats, mesh limits, boundaries.)",
 			"CPU pool, then a merge to a Touchstone file <cell>.s<N>p. inputs are the inputs of the operation simulate: gds, cell,",
 			"stackup (openEMS stackup XML; for IHP SG13G2 $PDK_ROOT/ihp-sg13g2/libs.tech/openems/openems_ihp_sg13g2/workflow/SG13G2_200um.xml),",
 			"ports [{name, x, y (um, a number or [a, b]), from, to (conductor layers, or bottom), r_ohm}], band_hz [f_lo, f_hi], points,",
@@ -972,6 +1005,37 @@ export default function simra(pi: ExtensionAPI) {
 				content: [{ type: "text", text }],
 				details: { touchstone: out.touchstone, problems: out.problems, points, jobs: out.ports.jobs.map((o) => ({ id: o.id, status: o.status })), merge: out.merge?.id ?? null },
 			};
+		},
+	});
+	pi.registerTool({
+		name: "adapter_docs",
+		label: "Adapter manual",
+		description: [
+			"Give the full manual of adapter operations: what the operation runs, its inputs, its outputs and measurements.",
+			"run_experiment lists one line per operation; read the manual here before the first run of an operation.",
+			"Without operations, it gives every operation of the adapter. It runs nothing.",
+		].join("\n"),
+		promptSnippet: "read the manual (inputs, outputs) of an adapter operation",
+		parameters: Type.Object({
+			adapter: Type.String({ description: 'Adapter name, for example "ngspice"' }),
+			operations: Type.Optional(Type.Array(Type.String(), { description: 'Operation names, for example ["simulate"] (default: all)' })),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const root = findRoot(ctx.cwd) ?? ctx.cwd;
+			const all = adapterOperations(loadConfig(root).adapter_dirs ?? []);
+			const own = all.filter((o) => o.adapter === params.adapter);
+			if (own.length === 0) {
+				const names = [...new Set(all.map((o) => o.adapter))].join(", ");
+				return { content: [{ type: "text", text: `No adapter "${params.adapter}". Adapters: ${names}.` }], details: { found: 0 } };
+			}
+			const wanted = params.operations?.length ? params.operations : own.map((o) => o.operation);
+			const parts = wanted.map((name) => {
+				const op = own.find((o) => o.operation === name);
+				return op
+					? `adapter "${op.adapter}", operation "${op.operation}":\n${op.manual}`
+					: `No operation "${name}" in adapter "${params.adapter}". Operations: ${own.map((o) => o.operation).join(", ")}.`;
+			});
+			return { content: [{ type: "text", text: parts.join("\n\n") }], details: { found: parts.length } };
 		},
 	});
 	pi.registerTool({
@@ -1074,6 +1138,7 @@ export default function simra(pi: ExtensionAPI) {
 		label: "Check requirements",
 		description: [
 			"Check the design against requirements.json in the design root (schema simra.requirements/0).",
+			DOCS_HINT,
 			"The file names the conditions (for example corners), one experiment template per measurement setup, and the",
 			"requirements (measurement, op <=, >= or between, limit, conditions). The check runs each experiment it needs once per",
 			"condition with the same runner as run_experiment, compares every measurement with its limit, and writes",

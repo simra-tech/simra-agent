@@ -22,7 +22,7 @@ const boolean: Rule = (v) => typeof v === "boolean" ? v : undefined;
 const uuid: Rule = (v) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v) ? v : undefined;
 const adapter = category("ngspice", "klayout");
 const operation = category("simulate", "operating_point", "check_design", "lint", "drc", "lvs", "query", "diff", "render", "pack_propose", "pack_check");
-const tool = category("read", "write", "edit", "bash", "grep", "find", "ls", "codemode", "run_experiment", "wait_experiments", "check_requirements", "design_record");
+const tool = category("read", "write", "edit", "bash", "grep", "find", "ls", "codemode", "run_experiment", "wait_experiments", "check_requirements", "design_record", "adapter_docs");
 const execution = choice("blocking", "detached");
 const status = choice("completed", "failed", "timeout", "cancelled", "error");
 const ai = { $ai_trace_id: uuid, $ai_span_id: uuid, $ai_parent_id: uuid, $ai_latency: number, $ai_is_error: boolean };
