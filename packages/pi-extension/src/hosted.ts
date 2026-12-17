@@ -36,7 +36,7 @@ export async function call(path: string, token?: string, data?: object, signal?:
 		redirect: "error",
 		headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data ? { "Content-Type": "application/json" } : {}) },
 		body: data ? JSON.stringify(data) : undefined,
-		signal: AbortSignal.any([AbortSignal.timeout(20000), ...(signal ? [signal] : [])]),
+		signal: AbortSignal.any([AbortSignal.timeout(45000), ...(signal ? [signal] : [])]),
 	}).catch((error) => {
 		if (signal?.aborted) throw error;
 		throw Error("Simra service unavailable. Retry or choose your own provider.");

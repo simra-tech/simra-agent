@@ -93,7 +93,7 @@ export async function connectorAccess(agentDir: string): Promise<string | undefi
 	const credential = await AuthStorage.create(path).modify("simra", async (current) => {
 		// Five minutes of validity left at least, as pi does: enough for the download.
 		if (current?.type !== "oauth" || current.expires > Date.now() + 300_000) return undefined;
-		return { ...(await simraOAuth.refreshToken(current, AbortSignal.timeout(20_000))), type: "oauth" };
+		return { ...(await simraOAuth.refreshToken(current, AbortSignal.timeout(45_000))), type: "oauth" };
 	});
 	return credential?.type === "oauth" ? simraOAuth.getApiKey(credential) : undefined;
 }
